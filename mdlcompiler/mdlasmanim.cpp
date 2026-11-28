@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cctype>
 #include <map>
+#include <unordered_map>
+#include <unordered_set>
 #include <set>
 
 namespace pulse::mdlasm {
@@ -161,7 +163,12 @@ namespace {
 class Emitter
 {
 public:
-    explicit Emitter(const Document& document) : document_(document) {}
+    // The nodes and the link into each input, indexed once: a graph of a thousand slots is read many times per emit.
+    explicit Emitter(const Document& document) : document_(document)
+    {
+        for (const auto& node : document.animNodes) nodes_.emplace(node.uid, &node);
+        for (const auto& link : document.animLinks) inputs_.emplace(std::pair{link.to, link.toSocket}, &link);
+    }
 
     AnimScript run()
     {
@@ -173,13 +180,69 @@ public:
         while (!pending_.empty()) {
             const Uid uid = pending_.back();
             pending_.pop_back();
-            if (const auto* node = document_.findAnimNode(uid)) sequenceOf(*node);
+            if (const auto* node = find(uid)) sequenceOf(*node);
         }
         return std::move(script_);
     }
 
 private:
     void problem(Uid node, std::string message) { script_.problems.push_back({node, std::move(message)}); }
+
+    const AnimNode* find(Uid uid) const
+    {
+        const auto found = nodes_.find(uid);
+        return found == nodes_.end() ? nullptr : found->second;
+    }
+
+    // The node feeding an input, null when the input is free or its source is muted.
+    const AnimNode* input(const AnimNode& node, int socket) const
+    {
+        const auto found = inputs_.find({node.uid, socket});
+        const auto* source = found == inputs_.end() ? nullptr : find(found->second->from);
+        return source && !source->muted ? source : nullptr;
+    }
+
+    int linked(Uid uid, int first) const
+    {
+        int count = 0;
+        for (auto it = inputs_.lower_bound({uid, first}); it != inputs_.end() && it->first.first == uid; ++it) ++count;
+        return count;
+    }
+
+    // animEntries over the index.
+    std::vector<Uid> entries(const AnimNode& node, AnimNodeType type) const
+    {
+        if (node.type != AnimNodeType::Sequence && node.type != AnimNodeType::Animation) return {};
+
+        const int first = animOrderedFirst(node.type);
+        std::vector<Uid> found;
+        for (int i = 0; i < linked(node.uid, first); ++i) {
+            const auto* source = input(node, first + i);
+            if (source && source->type == type) found.push_back(source->uid);
+        }
+        return found;
+    }
+
+    void addAnim(AnimScriptAnim anim)
+    {
+        animNames_.emplace(lowered(anim.anim.name), anim.node);
+        script_.anims.push_back(std::move(anim));
+    }
+
+    void addSequence(AnimScriptSequence sequence)
+    {
+        sequenceNames_.insert(lowered(sequence.sequence.name));
+        script_.sequences.push_back(std::move(sequence));
+    }
+
+    // Another node's animation already took the name.
+    bool animTaken(const std::string& name, Uid node) const
+    {
+        const auto found = animNames_.find(lowered(name));
+        return found != animNames_.end() && found->second != node;
+    }
+
+    bool sequenceTaken(const std::string& name) const { return sequenceNames_.contains(lowered(name)); }
 
     void listOut(Uid out)
     {
@@ -189,7 +252,7 @@ private:
         std::ranges::stable_sort(listed, [](const AnimLink* a, const AnimLink* b) { return a->toSocket < b->toSocket; });
 
         for (const auto* link : listed) {
-            const auto* node = document_.findAnimNode(link->from);
+            const auto* node = find(link->from);
             if (!node || node->muted) continue;
 
             switch (node->type) {
@@ -262,7 +325,7 @@ private:
     // The Pose Param node linked to an input, or null.
     const AnimNode* poseSource(const AnimNode& node, int socket) const
     {
-        const auto* source = inputNode(document_, node, socket);
+        const auto* source = input(node, socket);
         return source && source->type == AnimNodeType::PoseParam ? source : nullptr;
     }
 
@@ -364,7 +427,7 @@ private:
     std::vector<AnimIkRule> ikRules(const AnimNode& node) const
     {
         std::vector<AnimIkRule> rules;
-        for (const Uid uid : animEntries(document_, node, AnimNodeType::IkRule)) rules.push_back(document_.findAnimNode(uid)->ikRule);
+        for (const Uid uid : entries(node, AnimNodeType::IkRule)) rules.push_back(find(uid)->ikRule);
         return rules;
     }
 
@@ -385,7 +448,7 @@ private:
         while (current && current->type == AnimNodeType::Command) {
             if (!seen.insert(current->uid).second) return nullptr;
             commands.push_back(current);
-            current = inputNode(document_, *current, 0);
+            current = input(*current, 0);
         }
         std::ranges::reverse(commands);
         return current && current->type == AnimNodeType::Clip ? current : nullptr;
@@ -394,7 +457,7 @@ private:
     // The animation a command names as its reference: a named animation, or a clip written as one of its own.
     std::string referenceName(const AnimNode& command)
     {
-        const auto* ref = inputNode(document_, command, 1);
+        const auto* ref = input(command, 1);
         if (!ref) {
             problem(command.uid, "Connect the reference clip.");
             return {};
@@ -416,7 +479,7 @@ private:
         anim.name = name;
         fillClip(anim, *clip);
         for (const auto* inner : commands) anim.cmds.push_back(commandOf(*inner));
-        script_.anims.push_back({std::move(anim), clip->uid, clip->clip.bindPose ? 0 : clip->clip.source});
+        addAnim({std::move(anim), clip->uid, clip->clip.bindPose ? 0 : clip->clip.source});
         referenced_[ref->uid] = int(script_.anims.size()) - 1;
         return name;
     }
@@ -447,7 +510,7 @@ private:
         anim.ikrules = ikRules(node);
         checkProps(node, node.animation);
 
-        const auto* weights = inputNode(document_, node, 1);
+        const auto* weights = input(node, 1);
         if (weights && weights->type == AnimNodeType::WeightList) {
             weightList(*weights);
             anim.cmds.push_back({AnimCommand::Weights, weights->name});
@@ -460,7 +523,7 @@ private:
         }
 
         Uid source = 0;
-        const auto* top = inputNode(document_, node, 0);
+        const auto* top = input(node, 0);
         if (!top) {
             problem(node.uid, "Connect an Anim Clip.");
         } else {
@@ -475,11 +538,10 @@ private:
             }
         }
 
-        for (const auto& existing : script_.anims)
-            if (sameName(existing.anim.name, anim.name) && existing.node != node.uid)
-                problem(node.uid, "Another animation is named \"" + anim.name + "\".");
+        if (animTaken(anim.name, node.uid))
+            problem(node.uid, "Another animation is named \"" + anim.name + "\".");
 
-        script_.anims.push_back({std::move(anim), node.uid, source});
+        addAnim({std::move(anim), node.uid, source});
         return named_[node.uid] = int(script_.anims.size()) - 1;
     }
 
@@ -500,7 +562,7 @@ private:
         while (current && current->type == AnimNodeType::Layer) {
             if (!seen.insert(current->uid).second) return nullptr;
             layers.push_back(current);
-            current = inputNode(document_, *current, 0);
+            current = input(*current, 0);
         }
         std::ranges::reverse(layers);
         return current && current->type == AnimNodeType::Sequence ? current : nullptr;
@@ -532,9 +594,8 @@ private:
         out.node = node.uid;
         out.members = {node.uid};
 
-        for (const auto& existing : script_.sequences)
-            if (sameName(existing.sequence.name, node.name)) problem(node.uid, "Another sequence is named \"" + node.name + "\".");
-        script_.sequences.push_back(std::move(out));
+        if (sequenceTaken(node.name)) problem(node.uid, "Another sequence is named \"" + node.name + "\".");
+        addSequence(std::move(out));
     }
 
     // A `$declareanimation` slot: an empty override animation an included model's animation of that name fills.
@@ -549,9 +610,8 @@ private:
         anim.isDeclare = true;
         anim.flags = kOverride;
 
-        for (const auto& existing : script_.anims)
-            if (sameName(existing.anim.name, node.name)) problem(node.uid, "Another animation is named \"" + node.name + "\".");
-        script_.anims.push_back({std::move(anim), node.uid, 0});
+        if (animTaken(node.name, node.uid)) problem(node.uid, "Another animation is named \"" + node.name + "\".");
+        addAnim({std::move(anim), node.uid, 0});
         return named_[node.uid] = int(script_.anims.size()) - 1;
     }
 
@@ -565,8 +625,7 @@ private:
         out.members = animUpstream(document_, root.uid);
         out.members.push_back(root.uid);
 
-        for (const auto& existing : script_.sequences)
-            if (sameName(existing.sequence.name, seq.name)) problem(root.uid, "Another sequence is named \"" + seq.name + "\".");
+        if (sequenceTaken(seq.name)) problem(root.uid, "Another sequence is named \"" + seq.name + "\".");
 
         seq.fadeintime = data.fadeIn;
         seq.fadeouttime = data.fadeOut;
@@ -594,15 +653,15 @@ private:
             seq.activityname = data.activity;
             seq.actweight = data.activityWeight != 0 ? data.activityWeight : -1;
         }
-        for (const Uid uid : animEntries(document_, root, AnimNodeType::ActivityModifier))
-            seq.activitymodifiers.push_back(lowered(document_.findAnimNode(uid)->name));
+        for (const Uid uid : entries(root, AnimNodeType::ActivityModifier))
+            seq.activitymodifiers.push_back(lowered(find(uid)->name));
         seq.events = data.events;
         seq.animtags = data.animTags;
-        for (const Uid uid : animEntries(document_, root, AnimNodeType::KeyValues)) {
+        for (const Uid uid : entries(root, AnimNodeType::KeyValues)) {
             if (!seq.keyvalues.empty()) seq.keyvalues += '\n';
-            seq.keyvalues += document_.findAnimNode(uid)->text;
+            seq.keyvalues += find(uid)->text;
         }
-        for (const Uid uid : animEntries(document_, root, AnimNodeType::IkLock)) seq.iklocks.push_back(document_.findAnimNode(uid)->ikLock);
+        for (const Uid uid : entries(root, AnimNodeType::IkLock)) seq.iklocks.push_back(find(uid)->ikLock);
 
         if (!data.entryNode.empty() || !data.exitNode.empty()) {
             seq.entrynode = xnode(data.entryNode.empty() ? data.exitNode : data.entryNode);
@@ -618,7 +677,7 @@ private:
 
             std::vector<const AnimNode*> inner;
             // A declared slot is layered by name; the included model's sequence fills it.
-            const auto* target = inputNode(document_, *layer, 1);
+            const auto* target = input(*layer, 1);
             const bool declaredTarget = target && target->type == AnimNodeType::DeclareSequence;
             const auto* targetRoot = target && !declaredTarget ? rootOf(*target, inner) : nullptr;
             if (!targetRoot && !declaredTarget) {
@@ -660,14 +719,14 @@ private:
 
         std::ranges::sort(out.members);
         out.members.erase(std::unique(out.members.begin(), out.members.end()), out.members.end());
-        script_.sequences.push_back(std::move(out));
+        addSequence(std::move(out));
     }
 
     // The animations of the sequence: one for a clip, the grid cells for a Blend or Walk node.
     void cells(const AnimNode& root, AnimScriptSequence& out)
     {
         auto& seq = out.sequence;
-        const auto* top = inputNode(document_, root, 0);
+        const auto* top = input(root, 0);
         if (!top) {
             problem(root.uid, "Connect a clip.");
             return;
@@ -732,10 +791,10 @@ private:
             constexpr int Column[9] = {1, 2, 2, 1, 0, 0, 0, 1, 2};
             constexpr int Row[9] = {1, 1, 2, 2, 2, 1, 0, 0, 0};
             sources.assign(9, nullptr);
-            for (int input = 0; input < 9; ++input) {
-                const int column = walk.swapAxes ? Row[input] : Column[input];
-                const int row = walk.swapAxes ? Column[input] : Row[input];
-                sources[std::size_t(row * 3 + column)] = inputNode(document_, node, input);
+            for (int cell = 0; cell < 9; ++cell) {
+                const int column = walk.swapAxes ? Row[cell] : Column[cell];
+                const int row = walk.swapAxes ? Column[cell] : Row[cell];
+                sources[std::size_t(row * 3 + column)] = input(node, cell);
             }
             return;
         }
@@ -755,7 +814,7 @@ private:
         seq.paramcenter = blend.center;
 
         const int first = animOrderedFirst(node.type);
-        for (int i = 0; i < linkedInputCount(document_, node.uid, first); ++i) sources.push_back(inputNode(document_, node, first + i));
+        for (int i = 0; i < linked(node.uid, first); ++i) sources.push_back(input(node, first + i));
 
         const int count = int(sources.size());
         if (blend.blendWidth > 0 && count % blend.blendWidth != 0)
@@ -790,7 +849,7 @@ private:
             anim.ikrules = ikRules(root);
             checkProps(root, root.sequence.anim);
 
-            const auto* weights = inputNode(document_, root, 1);
+            const auto* weights = input(root, 1);
             if (weights && weights->type == AnimNodeType::WeightList) {
                 weightList(*weights);
                 anim.cmds.push_back({AnimCommand::Weights, weights->name});
@@ -822,11 +881,15 @@ private:
             for (const auto* command : commands) anim.cmds.push_back(commandOf(*command));
         }
 
-        script_.anims.push_back({std::move(anim), clip->uid, sourceUid});
+        addAnim({std::move(anim), clip->uid, sourceUid});
         return int(script_.anims.size()) - 1;
     }
 
     const Document& document_;
+    std::unordered_map<Uid, const AnimNode*> nodes_;
+    std::map<std::pair<Uid, int>, const AnimLink*> inputs_;
+    std::unordered_map<std::string, Uid> animNames_;
+    std::unordered_set<std::string> sequenceNames_;
     AnimScript script_;
     std::map<Uid, int> named_, weights_, referenced_;
     std::set<std::string> declared_;

@@ -47,6 +47,7 @@ constexpr std::uint32_t BonesChunk = tag('B', 'D', 'E', 'F');
 
 constexpr std::uint32_t RealignsChunk = tag('R', 'L', 'G', 'N');
 constexpr std::uint32_t HierarchiesChunk = tag('H', 'R', 'C', 'H');
+constexpr std::uint32_t BoneContentsChunk = tag('B', 'C', 'N', 'T');
 
 constexpr std::uint32_t AttachmentsChunk = tag('A', 'T', 'T', 'C');
 
@@ -86,6 +87,8 @@ constexpr std::uint32_t AnimNodesChunk = tag('A', 'N', 'O', 'D');
 
 constexpr std::uint32_t AnimLinksChunk = tag('A', 'L', 'N', 'K');
 constexpr std::uint32_t PoseParamsChunk = tag('P', 'P', 'R', 'M');
+// Editor-only graph canvas views; nothing in it compiles.
+constexpr std::uint32_t GraphViewsChunk = tag('G', 'V', 'E', 'W');
 
 enum class MaterialRecord : std::uint32_t { Directory, Rename, Collapse };
 
@@ -204,6 +207,7 @@ ModelDefinition readDefinition(core::BinaryReader& in)
         const auto deflection = in.read<float>();
         if (std::isfinite(deflection)) d.eyeMaxDeflection = std::clamp(deflection, 0.0f, 89.0f);
     }
+    if (in.remaining() >= sizeof(std::int32_t)) d.contents = in.read<std::int32_t>();
     return d;
 }
 
@@ -410,6 +414,18 @@ HierarchyNode readHierarchy(core::BinaryReader& in)
     return node;
 }
 
+BoneContentsNode readBoneContents(core::BinaryReader& in)
+{
+    BoneContentsNode node;
+    node.uid = in.read<Uid>();
+    if (!node.uid) throw std::runtime_error("Invalid bone contents id.");
+
+    node.enabled = in.read<bool>();
+    node.bone = in.text();
+    node.contents = in.read<std::int32_t>();
+    return node;
+}
+
 RealignNode readRealign(core::BinaryReader& in)
 {
     RealignNode node;
@@ -449,6 +465,7 @@ Attachment readAttachment(core::BinaryReader& in)
     attachment.absolute = in.read<bool>();
     attachment.rigid = in.read<bool>();
     attachment.worldAlign = in.read<bool>();
+    if (in.remaining()) attachment.declare = in.read<bool>();
     if (!attachment.uid) throw std::runtime_error("Invalid attachment ID.");
     return attachment;
 }
@@ -1224,6 +1241,7 @@ void attachFolders(Document& document, const std::vector<StoredFolder>& stored)
             assign(document.bones, folder.uid, members);
             assign(document.realigns, folder.uid, members);
             assign(document.hierarchies, folder.uid, members);
+            assign(document.boneContents, folder.uid, members);
             break;
         case FolderKind::Attachment: assign(document.attachments, folder.uid, members); break;
         case FolderKind::HitboxSet: assign(document.hitboxSets, folder.uid, members); break;
@@ -1317,6 +1335,7 @@ void visitFolderMembers(Document& document, Visit&& visit)
     for (auto& node : document.bones) visit(node, FolderKind::BoneDefinition);
     for (auto& node : document.realigns) visit(node, FolderKind::BoneDefinition);
     for (auto& node : document.hierarchies) visit(node, FolderKind::BoneDefinition);
+    for (auto& node : document.boneContents) visit(node, FolderKind::BoneDefinition);
     for (auto& node : document.attachments) visit(node, FolderKind::Attachment);
     for (auto& node : document.hitboxSets) visit(node, FolderKind::HitboxSet);
     for (auto& node : document.physicsNodes) visit(node, FolderKind::Physics);
@@ -1356,7 +1375,8 @@ bool known(std::uint32_t type)
            type == BoneMarkupChunk || type == EyeballsChunk || type == EyelidsChunk || type == PrefabsChunk ||
            type == LodsChunk || type == LodSettingsChunk || type == FlexNodesChunk || type == FlexLinksChunk ||
            type == FlexWrinklesChunk || type == FlexVarsChunk || type == FlexSplitsChunk || type == AnimNodesChunk ||
-           type == AnimLinksChunk || type == PoseParamsChunk || type == RealignsChunk || type == HierarchiesChunk;
+           type == AnimLinksChunk || type == PoseParamsChunk || type == RealignsChunk || type == HierarchiesChunk ||
+           type == BoneContentsChunk;
 }
 
 Document readDocument(core::ChunkReader& reader)
@@ -1372,6 +1392,7 @@ Document readDocument(core::ChunkReader& reader)
         throw std::runtime_error("This model assembly uses an older format. Open and save it in PulseStudio.");
 
     for (const auto& chunk : reader.chunks()) {
+        if (chunk.type == GraphViewsChunk) continue;
         if (!known(chunk.type)) {
             if (chunk.flags & core::ChunkRequired)
                 throw std::runtime_error("This model assembly needs a newer PulseModel (section \"" +
@@ -1430,6 +1451,10 @@ Document readDocument(core::ChunkReader& reader)
             } else if (chunk.type == HierarchiesChunk) {
                 readRecords(in, "hierarchy", [&](core::BinaryReader& record) {
                     document.hierarchies.push_back(readHierarchy(record));
+                });
+            } else if (chunk.type == BoneContentsChunk) {
+                readRecords(in, "bone contents", [&](core::BinaryReader& record) {
+                    document.boneContents.push_back(readBoneContents(record));
                 });
             } else if (chunk.type == PhysicsNodesChunk) {
                 readRecords(in, "physics", [&](core::BinaryReader& record) { document.physicsNodes.push_back(readPhysicsNode(record)); });
@@ -1539,6 +1564,7 @@ Document readDocument(core::ChunkReader& reader)
     keepOwnSwitch(document.bones);
     keepOwnSwitch(document.realigns);
     keepOwnSwitch(document.hierarchies);
+    keepOwnSwitch(document.boneContents);
     keepOwnSwitch(document.attachments);
     keepOwnSwitch(document.hitboxSets);
     keepOwnSwitch(document.physicsNodes);

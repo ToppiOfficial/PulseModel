@@ -27,7 +27,7 @@ namespace pulse::mdlasm {
 
 namespace limits = pulse::limits;
 
-inline constexpr int kFormatVersion = 5;
+inline constexpr int kFormatVersion = 6;
 
 using Uid = std::uint64_t;
 
@@ -97,6 +97,7 @@ struct ModelDefinition
 {
     std::string name;        // $modelname
     std::string surfaceProp; // $surfaceprop
+    std::int32_t contents = 1; // $contents flag word, CONTENTS_SOLID by default
 
     float scale = 1.0f;             // $scale
     math::Vector3 origin;           // $origin, source axes
@@ -240,6 +241,20 @@ struct HierarchyNode
     bool targetsBone() const { return enabled && !bone.empty(); }
 };
 
+// One `$jointcontents`: the flag word of `bone` and the children without their own. A later node on the
+// same bone replaces it.
+struct BoneContentsNode
+{
+    Uid uid = 0;
+    std::string bone;
+    std::int32_t contents = 1;
+    bool enabled = true;
+    Uid folder = 0;
+    bool userEnabled = true;
+
+    bool targetsBone() const { return enabled && !bone.empty(); }
+};
+
 struct Attachment
 {
     Uid uid = 0;
@@ -247,6 +262,7 @@ struct Attachment
     math::Vector3 origin, angles;
     bool enabled = true;
     bool absolute = false, rigid = false, worldAlign = false, anglesSet = false;
+    bool declare = false; // a Declare Attachment: `$declareattachment` of `name`, no point of its own
     Uid folder = 0;
     bool userEnabled = true;
 };
@@ -838,6 +854,7 @@ struct Document
     std::vector<BoneDefinition> bones;
     std::vector<RealignNode> realigns;
     std::vector<HierarchyNode> hierarchies;
+    std::vector<BoneContentsNode> boneContents;
     std::vector<Attachment> attachments;
     std::vector<Eyeball> eyeballs; // order is the eyeball index
     std::vector<EyelidNode> eyelids;

@@ -3614,8 +3614,13 @@ bool ParseKeyValues(Ctx& c, const Token& cmd, std::string& out,
                 modelKey[level] = Lower(value) == "model";
                 expectKey[level] = false;
             } else {
-                if (normalizeModelPaths && modelKey[level])
+                // backslashes stop gib physics from restoring on save load
+                if (normalizeModelPaths && modelKey[level] &&
+                    value.find('\\') != std::string::npos) {
+                    pulse::diag::WarnAt({c.Path(), t->line}, cmd.text + " model \"" + value +
+                                        "\" uses backslashes - converted to forward slashes");
                     std::replace(value.begin(), value.end(), '\\', '/');
+                }
                 expectKey[level] = true;
                 modelKey[level] = false;
             }
@@ -5289,15 +5294,22 @@ bool ApplyAttachment(Ctx& c, Ctx::PendingAttachment a) {
 // DMX attachment between two scripted ones. Useful when a game or mod addresses attachments by
 // index instead of by name. A slot nothing ever fills is dropped with a warning.
 bool CmdDeclareAttachment(Ctx& c, const Token& cmd) {
-    Ctx::PendingAttachment a;
-    if (!c.Want("a name", cmd, a.name))
+    std::string name;
+    if (!c.Want("a name", cmd, name))
         return false;
+    ApplyDeclareAttachment(c, std::move(name));
+    return true;
+}
+
+// Shared by both loaders.
+void ApplyDeclareAttachment(Ctx& c, std::string name) {
+    Ctx::PendingAttachment a;
+    a.name = std::move(name);
     // the bit never reaches the output - a slot is either replaced by its
     // definition or dropped, so `filled` is what the rest of the code tests
     a.type |= cm::kAttachIsDeclared;
     a.filled = false;
     c.attachments.push_back(std::move(a));
-    return true;
 }
 
 // Build the attachment matrices once the script is fully read. Clause order in

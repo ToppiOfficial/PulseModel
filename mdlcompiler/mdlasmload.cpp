@@ -93,6 +93,7 @@ bool Definition(Load& l) {
 
     if (!def.surfaceProp.empty())
         c.in.surfaceprop = def.surfaceProp;
+    c.in.contents = def.contents;
     c.in.scale = def.scale;
     c.in.adjust = def.origin;
     c.in.archetype = def.archetype;
@@ -265,6 +266,24 @@ bool Hierarchies(Load& l) {
     return true;
 }
 
+// The Bone Contents nodes in list order; a later node on the same bone replaces the word like
+// $jointcontents. ApplyJointContents resolves them once the bone table is final.
+bool BoneContents(Load& l) {
+    auto& list = l.c.in.jointContents;
+    for (const md::BoneContentsNode& node : l.d.boneContents) {
+        if (!node.targetsBone()) continue;
+
+        const auto same = std::ranges::find_if(list, [&](const auto& entry) {
+            return _stricmp(entry.first.c_str(), node.bone.c_str()) == 0;
+        });
+        if (same != list.end())
+            same->second = node.contents;
+        else
+            list.emplace_back(node.bone, node.contents);
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // Render meshes and model groups
 // ---------------------------------------------------------------------------
@@ -408,6 +427,13 @@ bool Groups(Load& l) {
 bool Attachments(Load& l) {
     for (const md::Attachment& attachment : l.d.attachments) {
         if (!attachment.enabled) continue;
+
+        if (attachment.declare) {
+            const int line = l.Node("Declare Attachment: " + Quoted(attachment.name));
+            if (attachment.name.empty()) return l.c.Fail(line, "a declare attachment needs a name");
+            ApplyDeclareAttachment(l.c, attachment.name);
+            continue;
+        }
 
         const int line = l.Node("Attachment: " + Quoted(attachment.name));
         Ctx::PendingAttachment a;
@@ -1227,6 +1253,7 @@ constexpr Pass kPasses[] = {
     RealignBones,
     NoRealign,
     Hierarchies,
+    BoneContents,
     Meshes,
     Groups,
     Lods,

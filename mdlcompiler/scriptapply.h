@@ -39,6 +39,7 @@ cm::BoneMarkup& FindOrAddMarkup(Ctx& c, const std::string& name);
 // Attachments, hitboxes and bone markup. AddTrigger appends one $driverbone trigger (degrees in,
 // scaled position).
 bool ApplyAttachment(Ctx& c, Ctx::PendingAttachment a);
+void ApplyDeclareAttachment(Ctx& c, std::string name);
 bool ApplyHbox(Ctx& c, int line, cm::HitboxSet& set, cm::HitBox hb);
 bool ApplyHitboxSet(Ctx& c, int line, cm::HitboxSet set);
 bool ApplyJiggleBone(Ctx& c, int line, cm::JiggleBone jb);
