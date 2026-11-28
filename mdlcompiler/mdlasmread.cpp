@@ -528,7 +528,7 @@ PrefabNode readPrefab(core::BinaryReader& in)
     node.uid = in.read<Uid>();
     node.name = in.text();
     node.enabled = in.read<bool>();
-    node.kind = readEnum<PrefabKind>(in, std::uint32_t(PrefabKind::Physics));
+    node.kind = readEnum<PrefabKind>(in, std::uint32_t(PrefabKind::Assembly));
     node.source = in.read<Uid>();
     node.jigglebones = in.read<bool>();
     node.proceduralbones = in.read<bool>();
@@ -543,6 +543,10 @@ PrefabNode readPrefab(core::BinaryReader& in)
             rename.to = in.text();
             node.hitboxSetRenames.push_back(std::move(rename));
         }
+    if (in.remaining()) {
+        node.path = in.text();
+        node.scope = readEnum<PrefabScope>(in, std::uint32_t(PrefabScope::Physics));
+    }
     if (!node.uid) throw std::runtime_error("Invalid prefab ID.");
     return node;
 }
@@ -809,7 +813,7 @@ AnimNode readAnimNode(core::BinaryReader& in)
 {
     AnimNode node;
     node.uid = in.read<Uid>();
-    node.type = readEnum<AnimNodeType>(in, std::uint32_t(AnimNodeType::KeyValues));
+    node.type = readEnum<AnimNodeType>(in, std::uint32_t(AnimNodeType::PrefabOut));
     node.x = in.read<float>();
     node.y = in.read<float>();
     node.muted = in.read<bool>();
@@ -907,6 +911,9 @@ AnimNode readAnimNode(core::BinaryReader& in)
     case AnimNodeType::IkRule:
         core::parseRecord(in.text(), [&](core::BinaryReader& record) { node.ikRule = readIkRule(record); });
         break;
+    case AnimNodeType::PrefabOut:
+        for (auto remaining = in.count(4); remaining; --remaining) node.prefabOuts.push_back(in.read<std::int32_t>());
+        break;
     }
     return node;
 }
@@ -938,7 +945,7 @@ FlexNode readFlexNode(core::BinaryReader& in)
 {
     FlexNode node;
     node.uid = in.read<Uid>();
-    node.type = readEnum<FlexNodeType>(in, std::uint32_t(FlexNodeType::Eyelid));
+    node.type = readEnum<FlexNodeType>(in, std::uint32_t(FlexNodeType::Prefab));
     node.x = in.read<float>();
     node.y = in.read<float>();
     node.muted = in.read<bool>();
@@ -1224,6 +1231,7 @@ StoredFolder readFolder(core::BinaryReader& in)
 
     for (auto members = in.count(sizeof(Uid)); members; --members) stored.members.push_back(in.read<Uid>());
     if (in.remaining()) folder.parent = in.read<Uid>();
+    if (in.remaining()) folder.position = in.read<std::uint32_t>();
     return stored;
 }
 
@@ -1248,6 +1256,10 @@ void attachFolders(Document& document, const std::vector<StoredFolder>& stored)
         case FolderKind::Physics: assign(document.physicsNodes, folder.uid, members); break;
         case FolderKind::BoneMarkup: assign(document.boneMarkups, folder.uid, members); break;
         }
+        for (auto& node : document.prefabs)
+            if (node.kind == PrefabKind::Assembly && PrefabFolderKind(node.scope) == folder.kind &&
+                std::ranges::find(members, node.uid) != members.end())
+                node.folder = folder.uid;
     }
 }
 
@@ -1340,6 +1352,8 @@ void visitFolderMembers(Document& document, Visit&& visit)
     for (auto& node : document.hitboxSets) visit(node, FolderKind::HitboxSet);
     for (auto& node : document.physicsNodes) visit(node, FolderKind::Physics);
     for (auto& node : document.boneMarkups) visit(node, FolderKind::BoneMarkup);
+    for (auto& node : document.prefabs)
+        if (const auto kind = node.kind == PrefabKind::Assembly ? PrefabFolderKind(node.scope) : std::nullopt) visit(node, *kind);
 }
 
 // Reads a count-prefixed list of records. A record that fails stops the compile: Studio writes only
@@ -1569,6 +1583,7 @@ Document readDocument(core::ChunkReader& reader)
     keepOwnSwitch(document.hitboxSets);
     keepOwnSwitch(document.physicsNodes);
     keepOwnSwitch(document.boneMarkups);
+    keepOwnSwitch(document.prefabs);
     attachFolders(document, folders);
     document.refreshEnabled();
     return document;
@@ -1579,7 +1594,10 @@ Document readDocument(core::ChunkReader& reader)
 const SourceFile* Document::findSource(Uid uid) const
 {
     const auto found = std::ranges::find(sources, uid, &SourceFile::uid);
-    return found == sources.end() ? nullptr : &*found;
+    if (found != sources.end()) return &*found;
+
+    const auto inherited = inheritedSources.find(uid);
+    return inherited == inheritedSources.end() ? nullptr : inherited->second;
 }
 
 const MeshEntry* Document::findMesh(Uid uid) const
@@ -1624,8 +1642,22 @@ bool Document::folderActive(Uid uid) const
     return true;
 }
 
+bool Document::folderWithin(Uid uid, Uid ancestor) const
+{
+    for (auto depth = folders.size() + 1; uid && depth; --depth) {
+        if (uid == ancestor) return true;
+
+        const auto* folder = findFolder(uid);
+        if (!folder) return false;
+
+        uid = folder->parent;
+    }
+    return false;
+}
+
 void Document::refreshEnabled()
 {
+    for (auto& node : prefabs) node.enabled = node.userEnabled;
     visitFolderMembers(*this, [&](auto& node, FolderKind kind) {
         const auto* folder = node.folder ? findFolder(node.folder) : nullptr;
         if (folder && folder->kind != kind) node.folder = 0;

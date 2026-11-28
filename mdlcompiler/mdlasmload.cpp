@@ -5,6 +5,7 @@
 // and attachments finish last (FinishScript). A new node is one decoder, one pass and one table row.
 
 #include "mdlasmload.h"
+#include "mdlasmprefab.h"
 
 #include <algorithm>
 #include <cmath>
@@ -69,14 +70,15 @@ pm::matrix3x4 Sextet(const pm::Vector3& origin, const pm::Vector3& angles) {
 
 std::string Quoted(const std::string& name) { return "'" + name + "'"; }
 
-// The name a command refers to an embedded source by. It keeps the original extension.
-std::string VirtualName(const md::SourceFile& source) {
+// The name a command refers to an embedded source by: `uid` is the one the node references, which differs from the
+// source's own for a source a prefab file holds. It keeps the original extension.
+std::string VirtualName(md::Uid uid, const md::SourceFile& source) {
     std::string file = pulse::FilePath(source.path).filename().string();
     const std::string extension = pulse::FilePath(file).extension().string();
     if (extension.empty() || (_stricmp(extension.c_str(), ".dmx") != 0 && _stricmp(extension.c_str(), ".smd") != 0 &&
                               _stricmp(extension.c_str(), ".fbx") != 0))
         file += ".dmx";
-    return std::string(kPrefix) + std::to_string(source.uid) + "/" + file;
+    return std::string(kPrefix) + std::to_string(uid) + "/" + file;
 }
 
 // ---------------------------------------------------------------------------
@@ -371,7 +373,7 @@ bool Meshes(Load& l) {
         }
         RequestStreams(edit.filter, edit.editBlocks);
 
-        if (!ApplyRenderMesh(c, line, source.name, VirtualName(*file), edit))
+        if (!ApplyRenderMesh(c, line, source.name, VirtualName(entry.source, *file), edit))
             return false;
     }
     return true;
@@ -932,7 +934,7 @@ bool PhysicsShapeOf(Load& l, int line, const md::PhysicsShape& shape) {
         const md::SourceFile* file = l.d.findSource(shape.source);
         if (!file) return c.Fail(line, "$physicsshape fromfile: the shape has no source");
         mode = "fromfile";
-        ref = VirtualName(*file);
+        ref = VirtualName(shape.source, *file);
         sh.kind = cm::PhysicsShapeKind::FromFile;
         sh.importType = shape.importType;
         sh.concave = shape.concave;
@@ -1095,10 +1097,10 @@ bool Prefabs(Load& l) {
             HitboxImport hitboxes;
             for (const md::HitboxSetRename& rename : node.hitboxSetRenames)
                 if (rename.enabled && rename.complete()) hitboxes.renames.emplace_back(rename.from, rename.to);
-            if (!ApplyDataModelJoints(c, line, VirtualName(*file), node.jigglebones, node.proceduralbones,
+            if (!ApplyDataModelJoints(c, line, VirtualName(node.source, *file), node.jigglebones, node.proceduralbones,
                                       node.hitboxes, node.attachments, &hitboxes))
                 return false;
-        } else if (!ApplyDataModelPhysics(c, line, VirtualName(*file))) {
+        } else if (!ApplyDataModelPhysics(c, line, VirtualName(node.source, *file))) {
             return false;
         }
     }
@@ -1203,7 +1205,7 @@ bool Animations(Load& l) {
             const md::SourceFile* source = l.d.findSource(script.anims[i].source);
             if (!source)
                 return c.Fail(node, "the animation source is missing");
-            anim.source = LoadAnimationSource(c, node, VirtualName(*source));
+            anim.source = LoadAnimationSource(c, node, VirtualName(script.anims[i].source, *source));
             if (!anim.source)
                 return false;
         }
@@ -1272,17 +1274,32 @@ constexpr Pass kPasses[] = {
 } // namespace
 
 bool IsMdlAsmPath(const char* path) {
-    return _stricmp(pulse::FilePath(path).extension().string().c_str(), ".mdlasm") == 0;
+    const auto file = pulse::FilePath(path);
+    return _stricmp(file.extension().string().c_str(), ".mdlasm") == 0 || md::IsPrefabPath(file);
 }
 
 bool LoadMdlAsm(const char* rawPath, compile::CompileInput& out, std::string* err) {
     const std::filesystem::path path = std::filesystem::absolute(pulse::FilePath(rawPath)).lexically_normal();
+
+    if (md::IsPrefabPath(path)) {
+        if (err) *err = path.filename().string() + ": a prefab is not compiled on its own; compile an assembly that imports it.";
+        return false;
+    }
 
     md::Document document;
     try {
         document = md::LoadDocument(path.string());
     } catch (const std::exception& error) {
         if (err) *err = path.filename().string() + ": " + error.what();
+        return false;
+    }
+
+    // Prefab files are read from disk beside the assembly; a missing or broken one fails the compile.
+    const md::PrefabResult prefabs = md::MergePrefabs(document, path);
+    for (const auto& file : prefabs.files)
+        if (std::filesystem::is_regular_file(file)) pulse::dependencies::Note(file.string(), pulse::dependencies::Kind::Script);
+    if (!prefabs.problems.empty()) {
+        if (err) *err = path.filename().string() + ": " + prefabs.problems.front();
         return false;
     }
     for (const std::string& tag : document.unknownChunks)
@@ -1299,7 +1316,9 @@ bool LoadMdlAsm(const char* rawPath, compile::CompileInput& out, std::string* er
     c.sourceDirStack.push_back(c.scriptDir);
     c.nodeLabels.push_back(std::string());
     for (const md::SourceFile& source : document.sources)
-        if (source.bytes) c.memorySources[VirtualName(source)] = source.bytes;
+        if (source.bytes) c.memorySources[VirtualName(source.uid, source)] = source.bytes;
+    for (const auto& [uid, source] : document.inheritedSources)
+        if (source->bytes) c.memorySources[VirtualName(uid, *source)] = source->bytes;
     out.mdlPath = rawPath;
 
     Load load{c, document};

@@ -10,7 +10,9 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -27,7 +29,7 @@ namespace pulse::mdlasm {
 
 namespace limits = pulse::limits;
 
-inline constexpr int kFormatVersion = 6;
+inline constexpr int kFormatVersion = 7;
 
 using Uid = std::uint64_t;
 
@@ -529,7 +531,14 @@ struct BoneMarkupNode
 
 // A Prefabs entry: a DMX whose rig is read in place of authoring it. Joints is `$datamodeljoints` (the four toggles
 // pick what it imports; all off imports nothing), Physics is `$datamodelphysics`. Both follow their file.
-enum class PrefabKind : std::uint32_t { Joints, Physics };
+// Assembly imports the nodes of another .mdlasm or .mdlasm_prefab (mdlasmprefab.h).
+enum class PrefabKind : std::uint32_t { Joints, Physics, Assembly };
+
+// The Outliner category an Assembly prefab sits in, which is what it imports; All is the Prefabs band.
+enum class PrefabScope : std::uint32_t
+{
+    All, Meshes, ModelGroups, MaterialMarkup, Lods, Skeleton, BoneMarkup, Attachments, Eyeballs, Hitboxes, Physics
+};
 
 // $renamehboxset on a Joints entry: a hitbox set of its file imported under another name.
 struct HitboxSetRename
@@ -549,8 +558,13 @@ struct PrefabNode
     Uid source = 0;
     bool jigglebones = true, proceduralbones = true, hitboxes = true, attachments = true;
     std::vector<HitboxSetRename> hitboxSetRenames;
+    // Assembly only: the file, relative to the folder of the file holding this node, with forward slashes.
+    std::string path;
+    PrefabScope scope = PrefabScope::All;
+    Uid folder = 0;
+    bool userEnabled = true;
 
-    bool imports() const { return enabled && source; }
+    bool imports() const { return enabled && (kind == PrefabKind::Assembly ? !path.empty() : source != 0); }
 };
 
 
@@ -624,7 +638,9 @@ enum class FlexNodeType : std::uint32_t
     // Retired node of the first Flex Graph files; loading turns each into a FlexSplit and drops the node.
     MorphSplit,
     // Rig nodes: what the game's flex ops do (combo, dominate, 2-way, n-way, eyelid), written as the rule math they equal.
-    Combination, Dominate, TwoWay, NWay, Eyelid
+    Combination, Dominate, TwoWay, NWay, Eyelid,
+    // Brings the flex graph of the assembly file `name` names; merged before the graph compiles (mdlasmprefab.h).
+    Prefab
 };
 
 inline constexpr std::size_t FlexNodeValues = 5;
@@ -676,6 +692,21 @@ struct FlexSplit
 
 enum class FolderKind : std::uint32_t { Mesh, ModelGroup, BoneDefinition, Attachment, HitboxSet, Physics, BoneMarkup };
 
+// The folders an Assembly prefab of this scope can sit in; none for bands without folders.
+inline std::optional<FolderKind> PrefabFolderKind(PrefabScope scope)
+{
+    switch (scope) {
+    case PrefabScope::Meshes: return FolderKind::Mesh;
+    case PrefabScope::ModelGroups: return FolderKind::ModelGroup;
+    case PrefabScope::Skeleton: return FolderKind::BoneDefinition;
+    case PrefabScope::BoneMarkup: return FolderKind::BoneMarkup;
+    case PrefabScope::Attachments: return FolderKind::Attachment;
+    case PrefabScope::Hitboxes: return FolderKind::HitboxSet;
+    case PrefabScope::Physics: return FolderKind::Physics;
+    default: return std::nullopt;
+    }
+}
+
 struct Folder
 {
     Uid uid = 0;
@@ -683,6 +714,8 @@ struct Folder
     FolderKind kind = FolderKind::Mesh;
     bool enabled = true;
     Uid parent = 0;
+    // How many of the parent's member nodes the Outliner lists before this folder; orders Assembly prefabs.
+    std::uint32_t position = 0;
 };
 
 
@@ -692,7 +725,9 @@ using AnimIkRule = compile::CompileInput::InIkRule;
 enum class AnimNodeType : std::uint32_t
 {
     Out, Clip, Animation, Sequence, WeightList, Command, Blend, Walk, Layer, PoseParam, ActivityModifier, IkLock, IkRule,
-    IncludeModel, DeclareSequence, DeclareAnimation, KeyValues
+    IncludeModel, DeclareSequence, DeclareAnimation, KeyValues,
+    // The Animation Outs of the assembly file `name` names, in this node's place; merged before the emit.
+    PrefabOut
 };
 
 // What a socket carries. Animation is a named `$animation`, usable wherever a clip is and as a reference.
@@ -826,6 +861,8 @@ struct AnimNode
     compile::IkLock ikLock; // its `name` is the IK chain
     AnimIkRule ikRule;
     std::string text; // Key Values: the block contents, kept verbatim
+    // Prefab Out: the prefab Out number (1-based) each input replaces, in input order.
+    std::vector<int> prefabOuts;
 };
 
 // One declared pose parameter (`$poseparameter`). The order is the index the compiled model gives it.
@@ -878,11 +915,17 @@ struct Document
     // Chunk tags this reader does not know and skipped; reported so nothing is dropped silently.
     std::vector<std::string> unknownChunks;
 
+    // Set by MergePrefabs: the prefab files merged in, kept for the sources they embed, which stay in their file.
+    std::vector<std::shared_ptr<const Document>> prefabFiles;
+    std::map<Uid, const SourceFile*> inheritedSources; // by the uid the merged nodes reference, nested ones included
+
+    // Also finds the sources inherited from prefab files.
     const SourceFile* findSource(Uid uid) const;
     const MeshEntry* findMesh(Uid uid) const;
     const Folder* findFolder(Uid uid) const;
     const FlexNode* findFlexNode(Uid uid) const;
     const AnimNode* findAnimNode(Uid uid) const;
+    bool folderWithin(Uid folder, Uid ancestor) const;
     HitboxSet* findHitboxSet(Uid uid);
     bool folderActive(Uid folder) const;
     // Sets every node's `enabled` from its own switch and its folders'.

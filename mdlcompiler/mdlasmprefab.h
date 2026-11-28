@@ -1,0 +1,43 @@
+// mdlasmprefab.h - Assembly prefabs: the nodes of other .mdlasm / .mdlasm_prefab files merged into a document.
+//
+// Mirrors Studio's libs/modeleditor/src/assembly.cpp, so the compiled model is what the Model Assembler previews:
+// - Local nodes come first, then each enabled Assembly prefab in list order; a prefab in a band imports only that
+//   band's category, one in the Prefabs band imports every category.
+// - A name already taken by an enabled node (local, or an earlier prefab's import) keeps that node and drops the
+//   prefab's. An enabled folder of the same kind and name drops the prefab folder with everything in it first.
+// - Unnamed nodes, Declare Attachments, Bone Hierarchy and Bone Contents never conflict and always import.
+// - The Animation and Flex graphs import only through a Prefab Out or Prefab Flex node.
+// - Embedded sources stay in the prefab file; the merged document's findSource reaches them (inheritedSources).
+// - Prefab paths are relative to the file holding the node; a prefab's own prefabs resolve against its folder.
+
+#ifndef PULSEMODEL_MDLASMPREFAB_H
+#define PULSEMODEL_MDLASMPREFAB_H
+
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "mdlasmdoc.h"
+
+namespace pulse::mdlasm {
+
+// True for a .mdlasm_prefab file, which is imported by assemblies and never compiled itself.
+bool IsPrefabPath(const std::filesystem::path& path);
+
+// The uid a node of `prefab`'s file has in the merged document.
+Uid ImportedNodeUid(Uid prefab, Uid original);
+
+struct PrefabResult
+{
+    // One sentence per prefab node that could not import, led by the node.
+    std::vector<std::string> problems;
+    // Every prefab file read, nested ones included.
+    std::vector<std::filesystem::path> files;
+};
+
+// Merges every prefab of `document` (read from `ownPath`) into it.
+PrefabResult MergePrefabs(Document& document, const std::filesystem::path& ownPath);
+
+} // namespace pulse::mdlasm
+
+#endif // PULSEMODEL_MDLASMPREFAB_H

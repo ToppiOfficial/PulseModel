@@ -440,6 +440,7 @@ private:
     }
 
     // Walks the commands from `top` back to the clip; returns the clip node and the commands in script order.
+    // A No Animation with no clip linked ends the chain itself and stands on the bind pose.
     const AnimNode* chain(const AnimNode& top, std::vector<const AnimNode*>& commands)
     {
         const AnimNode* current = &top;
@@ -448,11 +449,19 @@ private:
         while (current && current->type == AnimNodeType::Command) {
             if (!seen.insert(current->uid).second) return nullptr;
             commands.push_back(current);
-            current = input(*current, 0);
+
+            const auto* next = input(*current, 0);
+            if (!next && current->command.kind == AnimCommand::NoAnim) break;
+            current = next;
         }
         std::ranges::reverse(commands);
-        return current && current->type == AnimNodeType::Clip ? current : nullptr;
+        if (!current) return nullptr;
+        return current->type == AnimNodeType::Clip || current->type == AnimNodeType::Command ? current : nullptr;
     }
+
+    static bool bindPoseClip(const AnimNode& clip) { return clip.type == AnimNodeType::Command || clip.clip.bindPose; }
+
+    static Uid clipSource(const AnimNode& clip) { return bindPoseClip(clip) ? 0 : clip.clip.source; }
 
     // The animation a command names as its reference: a named animation, or a clip written as one of its own.
     std::string referenceName(const AnimNode& command)
@@ -471,6 +480,11 @@ private:
             return {};
         }
 
+        if (clip->type != AnimNodeType::Clip) {
+            problem(command.uid, "The reference clip needs an Anim Clip to name it.");
+            return {};
+        }
+
         const std::string name = clip->name;
         const auto found = referenced_.find(ref->uid);
         if (found != referenced_.end()) return script_.anims[std::size_t(found->second)].anim.name;
@@ -479,14 +493,16 @@ private:
         anim.name = name;
         fillClip(anim, *clip);
         for (const auto* inner : commands) anim.cmds.push_back(commandOf(*inner));
-        addAnim({std::move(anim), clip->uid, clip->clip.bindPose ? 0 : clip->clip.source});
+        addAnim({std::move(anim), clip->uid, clipSource(*clip)});
         referenced_[ref->uid] = int(script_.anims.size()) - 1;
         return name;
     }
 
     static void fillClip(compile::CompileInput::InAnim& anim, const AnimNode& clip)
     {
-        anim.bindpose = clip.clip.bindPose;
+        anim.bindpose = bindPoseClip(clip);
+        if (clip.type != AnimNodeType::Clip) return;
+
         anim.blockname = clip.clip.clip;
         anim.startframe = clip.clip.startFrame;
         anim.endframe = clip.clip.bindPose ? 0 : clip.clip.endFrame;
@@ -533,7 +549,7 @@ private:
                 problem(node.uid, "The clip does not lead back to an Anim Clip.");
             } else {
                 fillClip(anim, *clip);
-                source = clip->clip.bindPose ? 0 : clip->clip.source;
+                source = clipSource(*clip);
                 for (const auto* command : commands) anim.cmds.push_back(commandOf(*command));
             }
         }
@@ -841,7 +857,7 @@ private:
 
         compile::CompileInput::InAnim anim;
         fillClip(anim, *clip);
-        const Uid sourceUid = clip->clip.bindPose ? 0 : clip->clip.source;
+        const Uid sourceUid = clipSource(*clip);
 
         if (index == 0) {
             anim.name = "@" + seq.name;
