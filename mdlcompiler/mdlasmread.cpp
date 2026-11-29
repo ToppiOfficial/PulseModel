@@ -570,7 +570,7 @@ PrefabNode readPrefab(core::BinaryReader& in)
         }
     if (in.remaining()) {
         node.path = in.text();
-        node.scope = readEnum<PrefabScope>(in, std::uint32_t(PrefabScope::TextureGroups));
+        node.scope = readEnum<PrefabScope>(in, kPrefabScopeLast);
     }
     if (!node.uid) throw std::runtime_error("Invalid prefab ID.");
     return node;
@@ -1236,7 +1236,7 @@ StoredFolder readFolder(core::BinaryReader& in)
     auto& folder = stored.folder;
     folder.uid = in.read<Uid>();
     folder.name = in.text();
-    folder.kind = readEnum<FolderKind>(in, std::uint32_t(FolderKind::TextureGroup));
+    folder.kind = readEnum<FolderKind>(in, kFolderKindLast);
     folder.enabled = in.read<bool>();
     if (!folder.uid) throw std::runtime_error("Invalid folder ID.");
 
@@ -1261,12 +1261,14 @@ void attachFolders(Document& document, const std::vector<StoredFolder>& stored)
             assign(document.bones, folder.uid, members);
             assign(document.realigns, folder.uid, members);
             assign(document.hierarchies, folder.uid, members);
-            assign(document.boneContents, folder.uid, members);
             break;
         case FolderKind::Attachment: assign(document.attachments, folder.uid, members); break;
         case FolderKind::HitboxSet: assign(document.hitboxSets, folder.uid, members); break;
         case FolderKind::Physics: assign(document.physicsNodes, folder.uid, members); break;
-        case FolderKind::BoneMarkup: assign(document.boneMarkups, folder.uid, members); break;
+        case FolderKind::BoneMarkup: assign(document.boneContents, folder.uid, members); break;
+        case FolderKind::ProceduralBone:
+        case FolderKind::Jigglebone:
+        case FolderKind::IkData: assign(document.boneMarkups, folder.uid, members); break;
         }
         for (auto& node : document.prefabs)
             if (node.kind == PrefabKind::Assembly && PrefabFolderKind(node.scope) == folder.kind &&
@@ -1360,11 +1362,11 @@ void visitFolderMembers(Document& document, Visit&& visit)
     for (auto& node : document.bones) visit(node, FolderKind::BoneDefinition);
     for (auto& node : document.realigns) visit(node, FolderKind::BoneDefinition);
     for (auto& node : document.hierarchies) visit(node, FolderKind::BoneDefinition);
-    for (auto& node : document.boneContents) visit(node, FolderKind::BoneDefinition);
+    for (auto& node : document.boneContents) visit(node, FolderKind::BoneMarkup);
     for (auto& node : document.attachments) visit(node, FolderKind::Attachment);
     for (auto& node : document.hitboxSets) visit(node, FolderKind::HitboxSet);
     for (auto& node : document.physicsNodes) visit(node, FolderKind::Physics);
-    for (auto& node : document.boneMarkups) visit(node, FolderKind::BoneMarkup);
+    for (auto& node : document.boneMarkups) visit(node, MarkupFolderKind(node));
     for (auto& node : document.prefabs)
         if (const auto kind = node.kind == PrefabKind::Assembly ? PrefabFolderKind(node.scope) : std::nullopt) visit(node, *kind);
 }
@@ -1415,7 +1417,7 @@ Document readDocument(core::ChunkReader& reader)
     std::set<Uid> hitboxIds;
     const std::uint32_t version = reader.documentVersion();
 
-    if (version < 8)
+    if (version < kOldestFormat)
         throw std::runtime_error("This model assembly uses an older format. Open and save it in PulseStudio.");
 
     for (const auto& chunk : reader.chunks()) {

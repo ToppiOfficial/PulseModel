@@ -29,7 +29,9 @@ namespace pulse::mdlasm {
 
 namespace limits = pulse::limits;
 
-inline constexpr int kFormatVersion = 8;
+inline constexpr int kFormatVersion = 10;
+// The oldest format read; Studio mirrors it as CompilerOldestFormat (assembly.cpp).
+inline constexpr std::uint32_t kOldestFormat = 10;
 
 using Uid = std::uint64_t;
 
@@ -527,8 +529,8 @@ struct IkSettings
     float lockPosition = 1, lockRotation = 0.1f;
 };
 
-// One entry of the Bone Markup List: a bone is exactly one of a jigglebone, a procedural bone or an IK chain end,
-// and no bone has two entries.
+// An entry of the Jigglebones, Procedural Bones or IK Data category, by its kind. They share one list, and no bone has
+// two entries across the three.
 struct BoneMarkupNode
 {
     Uid uid = 0;
@@ -550,9 +552,21 @@ enum class PrefabKind : std::uint32_t { Joints, Physics, Assembly };
 // The Outliner category an Assembly prefab sits in, which is what it imports; All is the Prefabs band.
 enum class PrefabScope : std::uint32_t
 {
-    All, Meshes, ModelGroups, MaterialMarkup, Lods, Skeleton, BoneMarkup, Attachments, Eyeballs, Hitboxes, Physics,
-    TextureGroups
+    All, Meshes, ModelGroups, MaterialMarkup, Lods, Skeleton, ProceduralBones, Attachments, Eyeballs, Hitboxes, Physics,
+    TextureGroups, Jigglebones, IkData, BoneMarkup
 };
+inline constexpr std::uint32_t kPrefabScopeLast = std::uint32_t(PrefabScope::BoneMarkup);
+
+// The category an entry is listed in.
+inline PrefabScope MarkupScope(const BoneMarkupNode& node)
+{
+    switch (node.kind()) {
+    case BoneMarkupKind::Jiggle: return PrefabScope::Jigglebones;
+    case BoneMarkupKind::Procedural: return PrefabScope::ProceduralBones;
+    case BoneMarkupKind::Ik: return PrefabScope::IkData;
+    }
+    return PrefabScope::ProceduralBones;
+}
 
 // $renamehboxset on a Joints entry: a hitbox set of its file imported under another name.
 struct HitboxSetRename
@@ -684,8 +698,20 @@ struct FlexSplit
 
 enum class FolderKind : std::uint32_t
 {
-    Mesh, ModelGroup, BoneDefinition, Attachment, HitboxSet, Physics, BoneMarkup, TextureGroup
+    Mesh, ModelGroup, BoneDefinition, Attachment, HitboxSet, Physics, ProceduralBone, TextureGroup, Jigglebone,
+    IkData, BoneMarkup
 };
+inline constexpr std::uint32_t kFolderKindLast = std::uint32_t(FolderKind::BoneMarkup);
+
+inline FolderKind MarkupFolderKind(const BoneMarkupNode& node)
+{
+    switch (node.kind()) {
+    case BoneMarkupKind::Jiggle: return FolderKind::Jigglebone;
+    case BoneMarkupKind::Procedural: return FolderKind::ProceduralBone;
+    case BoneMarkupKind::Ik: return FolderKind::IkData;
+    }
+    return FolderKind::ProceduralBone;
+}
 
 // The folders an Assembly prefab of this scope can sit in; none for bands without folders.
 inline std::optional<FolderKind> PrefabFolderKind(PrefabScope scope)
@@ -696,6 +722,9 @@ inline std::optional<FolderKind> PrefabFolderKind(PrefabScope scope)
     case PrefabScope::TextureGroups: return FolderKind::TextureGroup;
     case PrefabScope::Skeleton: return FolderKind::BoneDefinition;
     case PrefabScope::BoneMarkup: return FolderKind::BoneMarkup;
+    case PrefabScope::ProceduralBones: return FolderKind::ProceduralBone;
+    case PrefabScope::IkData: return FolderKind::IkData;
+    case PrefabScope::Jigglebones: return FolderKind::Jigglebone;
     case PrefabScope::Attachments: return FolderKind::Attachment;
     case PrefabScope::Hitboxes: return FolderKind::HitboxSet;
     case PrefabScope::Physics: return FolderKind::Physics;

@@ -191,9 +191,13 @@ void ImportOutliner(Document& merged, const Document& source, const PrefabNode& 
         importer.Nodes(merged.bones, source.bones, [](const BoneDefinition& bone) { return bone.bone; });
         importer.Nodes(merged.realigns, source.realigns, name);
         importer.Nodes(merged.hierarchies, source.hierarchies, unnamed);
-        importer.Nodes(merged.boneContents, source.boneContents, unnamed);
     }
-    if (has(PrefabScope::BoneMarkup)) {
+    if (has(PrefabScope::BoneMarkup)) importer.Nodes(merged.boneContents, source.boneContents, unnamed);
+    if (has(PrefabScope::ProceduralBones) || has(PrefabScope::Jigglebones) || has(PrefabScope::IkData)) {
+        std::vector<BoneMarkupNode> entries;
+        for (const auto& entry : source.boneMarkups)
+            if (has(MarkupScope(entry))) entries.push_back(entry);
+
         const std::function<bool(const BoneMarkupNode&)> chainTaken = [&](const BoneMarkupNode& entry) {
             const auto* ik = std::get_if<IkSettings>(&entry.value);
             if (!ik || ik->chain.empty()) return false;
@@ -202,7 +206,7 @@ void ImportOutliner(Document& merged, const Document& source, const PrefabNode& 
                 return other.enabled && otherIk && SameName(otherIk->chain, ik->chain);
             });
         };
-        importer.Nodes(merged.boneMarkups, source.boneMarkups, [](const BoneMarkupNode& entry) { return entry.bone; },
+        importer.Nodes(merged.boneMarkups, entries, [](const BoneMarkupNode& entry) { return entry.bone; },
                        [](BoneMarkupNode&) {}, chainTaken);
     }
     if (has(PrefabScope::Attachments))
@@ -395,11 +399,12 @@ std::vector<Uid> FolderMembers(const Document& document, FolderKind kind, Uid pa
     add(document.bones, FolderKind::BoneDefinition);
     add(document.realigns, FolderKind::BoneDefinition);
     add(document.hierarchies, FolderKind::BoneDefinition);
-    add(document.boneContents, FolderKind::BoneDefinition);
+    add(document.boneContents, FolderKind::BoneMarkup);
     add(document.attachments, FolderKind::Attachment);
     add(document.hitboxSets, FolderKind::HitboxSet);
     add(document.physicsNodes, FolderKind::Physics);
-    add(document.boneMarkups, FolderKind::BoneMarkup);
+    for (const auto& node : document.boneMarkups)
+        if (MarkupFolderKind(node) == kind && node.folder == parent) members.push_back(node.uid);
     for (const auto& node : document.prefabs)
         if (node.kind == PrefabKind::Assembly && PrefabFolderKind(node.scope) == kind && node.folder == parent)
             members.push_back(node.uid);
@@ -429,8 +434,7 @@ void PrefabsUnder(const Document& document, FolderKind kind, Uid parent, std::ve
 std::vector<const PrefabNode*> PrefabOrder(const Document& document)
 {
     std::vector<const PrefabNode*> order;
-    constexpr auto last = std::uint32_t(PrefabScope::TextureGroups);
-    for (auto scope = std::uint32_t(PrefabScope::Meshes); scope <= last; ++scope) {
+    for (auto scope = std::uint32_t(PrefabScope::Meshes); scope <= kPrefabScopeLast; ++scope) {
         if (const auto kind = PrefabFolderKind(PrefabScope(scope))) {
             PrefabsUnder(document, *kind, 0, order);
             continue;

@@ -637,7 +637,10 @@ bool BoneMarkups(Load& l) {
     for (const md::BoneMarkupNode& node : l.d.boneMarkups) {
         if (!node.targetsBone()) continue;
 
-        const int line = l.Node("Bone Markup: " + Quoted(node.bone));
+        const char* type = node.kind() == md::BoneMarkupKind::Jiggle ? "Jigglebone: "
+                         : node.kind() == md::BoneMarkupKind::Procedural ? "Procedural Bone: "
+                                                                         : "IK Chain: ";
+        const int line = l.Node(type + Quoted(node.bone));
         bool ok = true;
         if (const auto* jiggle = std::get_if<md::JiggleSettings>(&node.value)) {
             ok = ApplyJiggleBone(c, line, JiggleOf(*jiggle, node.bone));
