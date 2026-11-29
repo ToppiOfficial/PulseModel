@@ -3176,15 +3176,32 @@ src::Source* GenerateDecimatedSource(Ctx& ctx, SmallMeshCache& smallCache, const
     return pDst;
 }
 
-// A .mdlasm LOD: the full-detail source simplified as a whole with the node's settings.
-src::Source* GenerateSimplifiedSource(Ctx& ctx, const src::Source* pSrc, const src::SimplifySettings& settings,
-                                      int lodID) {
+// A .mdlasm LOD: the full-detail source without the removed components, simplified as a whole with the node's
+// settings.
+src::Source* GenerateSimplifiedSource(Ctx& ctx, const src::Source* pSrc, const ScriptLod& lod, int lodID) {
     auto owned = std::make_unique<src::Source>(*pSrc);
     src::Source* pDst = owned.get();
     pDst->isActiveModel = false;
     ctx.in->sources.push_back(std::move(owned));
 
-    const src::SimplifyResult r = src::SimplifyModel(*pDst, settings);
+    const src::MaterialTable& mats = ctx.in->mats;
+    std::vector<bool> materials(pDst->mesh.size(), false);
+    for (int mi = 0; mi < pDst->nummeshes; ++mi) {
+        const int matID = pDst->meshindex[mi];
+        if (matID < 0 || matID >= static_cast<int>(mats.materialToTexture.size()))
+            continue;
+        const std::string base = FileBaseName(mats.textures[mats.materialToTexture[matID]].name);
+        for (const std::string& name : lod.removedMaterials)
+            if (_stricmp(FileBaseName(name).c_str(), base.c_str()) == 0)
+                materials[matID] = true;
+    }
+    std::vector<bool> parts(pDst->mergedParts.size(), false);
+    for (size_t i = 0; i < parts.size(); ++i)
+        parts[i] = std::find(lod.removedSources.begin(), lod.removedSources.end(), pDst->mergedParts[i]) !=
+                   lod.removedSources.end();
+    src::RemoveFaces(*pDst, materials, parts);
+
+    const src::SimplifyResult r = src::SimplifyModel(*pDst, *lod.simplify);
     std::printf("LOD %d \"%s\": %d -> %d triangles, error %g\n", lodID, pSrc->filename.c_str(),
                 r.trianglesBefore, r.trianglesAfter, r.error);
     if (r.droppedTriangles)
@@ -3207,7 +3224,9 @@ void GetLodSources(Ctx& ctx, SmallMeshCache& smallCache, Model& model) {
     for (int lodID = 0; lodID < nNumLODs; lodID++) {
         const ScriptLod& lod = m.scriptLods[lodID];
         if (lod.simplify) {
-            model.lodSources[lodID] = GenerateSimplifiedSource(ctx, model.source, *lod.simplify, lodID);
+            const bool removed = std::find(lod.removedSources.begin(), lod.removedSources.end(), model.source) !=
+                                 lod.removedSources.end();
+            model.lodSources[lodID] = removed ? nullptr : GenerateSimplifiedSource(ctx, model.source, lod, lodID);
             continue;
         }
         src::Source* pSource = nullptr;
@@ -11518,6 +11537,19 @@ bool Compile(CompileInput& input, CompiledModel& out, std::string* err) {
         out.gflags |= STUDIOHDR_FLAGS_HASSHADOWLOD;
         if (out.scriptLods.back().useShadowLodMaterials)
             out.gflags |= STUDIOHDR_FLAGS_USE_SHADOWLOD_MATERIALS;
+    }
+    // .mdlasm Remove Components name materials by file base name; one no model wears is refused.
+    for (size_t lodID = 0; lodID < out.scriptLods.size(); ++lodID) {
+        for (const std::string& name : out.scriptLods[lodID].removedMaterials) {
+            const std::string base = FileBaseName(name);
+            const bool worn = std::any_of(input.mats.textures.begin(), input.mats.textures.end(),
+                [&](const auto& texture) { return _stricmp(FileBaseName(texture.name).c_str(), base.c_str()) == 0; });
+            if (worn)
+                continue;
+            const std::string label = out.scriptLods[lodID].IsShadow() ? "Shadow LOD" : "LOD " + std::to_string(lodID);
+            if (err) *err = label + ": removes material \"" + name + "\", which no mesh wears";
+            return false;
+        }
     }
     { PULSE_TIME_PASS("LoadLodSources"); LoadLodSources(ctx); }
 

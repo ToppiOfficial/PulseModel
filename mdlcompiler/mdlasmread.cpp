@@ -90,6 +90,8 @@ constexpr std::uint32_t AnimLinksChunk = tag('A', 'L', 'N', 'K');
 constexpr std::uint32_t PoseParamsChunk = tag('P', 'P', 'R', 'M');
 // Editor-only graph canvas views; nothing in it compiles.
 constexpr std::uint32_t GraphViewsChunk = tag('G', 'V', 'E', 'W');
+// Editor-only node comments; nothing in it compiles.
+constexpr std::uint32_t NotesChunk = tag('N', 'O', 'T', 'E');
 
 enum class MaterialRecord : std::uint32_t { Directory, Rename, Collapse };
 
@@ -209,6 +211,7 @@ ModelDefinition readDefinition(core::BinaryReader& in)
         if (std::isfinite(deflection)) d.eyeMaxDeflection = std::clamp(deflection, 0.0f, 89.0f);
     }
     if (in.remaining() >= sizeof(std::int32_t)) d.contents = in.read<std::int32_t>();
+    if (in.remaining()) d.rootBone = in.text();
     return d;
 }
 
@@ -609,6 +612,13 @@ LodNode readLod(core::BinaryReader& in)
     node.visualizeEdges = in.read<bool>();
     s.acrossSeams = in.read<bool>();
     s.lockBorder = in.read<bool>();
+
+    if (in.remaining())
+        for (auto count = in.count(12); count; --count) {
+            auto& component = node.removeComponents.emplace_back();
+            component.kind = readEnum<LodComponentKind>(in, std::uint32_t(LodComponentKind::Mesh));
+            component.name = in.text();
+        }
 
     for (const auto value : {node.switchValue, s.targetTriangles, s.maxError, s.normalWeight, s.uvWeight, s.jointWeight,
                              s.weldTolerance})
@@ -1409,7 +1419,7 @@ Document readDocument(core::ChunkReader& reader)
         throw std::runtime_error("This model assembly uses an older format. Open and save it in PulseStudio.");
 
     for (const auto& chunk : reader.chunks()) {
-        if (chunk.type == GraphViewsChunk) continue;
+        if (chunk.type == GraphViewsChunk || chunk.type == NotesChunk) continue;
         if (!known(chunk.type)) {
             if (chunk.flags & core::ChunkRequired)
                 throw std::runtime_error("This model assembly needs a newer PulseModel (section \"" +

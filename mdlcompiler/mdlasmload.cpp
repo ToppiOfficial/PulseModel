@@ -101,6 +101,7 @@ bool Definition(Load& l) {
     c.in.archetype = def.archetype;
     c.in.fitBoneWeightPoses = def.weightFitPoses;
     c.in.boneCullType = def.boneCullMethod;
+    c.in.primaryRootBone = def.rootBone;
 
     // Auto leaves the rotation to the DMX up axis, like a script with no rotation command.
     constexpr float quarter = pm::kPiF / 2.0f;
@@ -756,6 +757,15 @@ bool BoneMarkups(Load& l) {
 // Level of detail
 // ---------------------------------------------------------------------------
 
+// A render mesh by its own name (matched without case, as the document does), else a source file name or a fused
+// choice by its name.
+source::Source* ModelNamed(Ctx& c, const std::string& name) {
+    for (const auto& [alias, source] : c.rendermeshes)
+        if (_stricmp(alias.c_str(), name.c_str()) == 0)
+            return source;
+    return FindModelSource(c, name);
+}
+
 // Why the node's simplify settings would not compile, or empty. Studio's Validation shows the same sentences.
 std::string SimplifyProblem(const source::SimplifySettings& s) {
     if (!(s.targetTriangles > 0.0f && s.targetTriangles <= 1.0f))
@@ -796,6 +806,20 @@ bool Lods(Load& l) {
         if (const std::string problem = SimplifyProblem(node->simplify); !problem.empty())
             return c.Fail(line, problem);
         lod.simplify = node->simplify;
+
+        // Empty entries are skipped; materials are checked once every source has registered its materials.
+        for (const md::LodComponent& component : node->removeComponents) {
+            if (component.name.empty())
+                continue;
+            if (component.kind == md::LodComponentKind::Material) {
+                lod.removedMaterials.push_back(component.name);
+                continue;
+            }
+            const source::Source* source = ModelNamed(c, component.name);
+            if (!source)
+                return c.Fail(line, "removes mesh " + Quoted(component.name) + ", which is not a mesh of this model");
+            lod.removedSources.push_back(source);
+        }
 
         if (!ApplyLod(c, line, std::move(lod)))
             return false;

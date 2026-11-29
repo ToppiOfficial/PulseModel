@@ -916,6 +916,10 @@ struct ScriptLod {
     bool skeletalAwareDecimation = false; // use_skeletalaware_decimation
     float decimateAllFactor = -1.0f; // decimateallmodel, <= 0 = unset
     std::optional<source::SimplifySettings> simplify; // .mdlasm whole-model simplification; a .qc never sets it
+    // .mdlasm Remove Components, applied before `simplify`: models or fused parts left out, and material names
+    // (matched by file base name, any case) whose faces leave every model.
+    std::vector<const source::Source*> removedSources;
+    std::vector<std::string> removedMaterials;
     bool IsShadow() const { return switchValue < 0.0f; }
     bool HasDecimateAll() const { return decimateAllFactor > 0.0f; }
 };

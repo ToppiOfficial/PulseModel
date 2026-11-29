@@ -128,6 +128,7 @@ struct ModelDefinition
         DefinitionNode::BoundingBox, DefinitionNode::ViewBox, DefinitionNode::LightingOrigin};
     int weightFitPoses = limits::kWeightFitPoses;
     compile::BoneCullType boneCullMethod = compile::BoneCullType::Aggressive;
+    std::string rootBone;           // $root; empty = bone 0
 };
 
 // One `$rendermesh`: the embedded source it reads and its edit options.
@@ -581,7 +582,17 @@ struct PrefabNode
 };
 
 
-// One LOD after the implicit root LOD: every model simplified as a whole with `simplify`.
+// A Remove Components entry: a material (by name) or a mesh (a render mesh, its source file or a fused choice).
+enum class LodComponentKind : std::uint32_t { Material, Mesh };
+
+struct LodComponent
+{
+    LodComponentKind kind = LodComponentKind::Material;
+    std::string name;
+};
+
+// One LOD after the implicit root LOD: every model without the removed components, simplified as a whole with
+// `simplify`.
 struct LodNode
 {
     Uid uid = 0;
@@ -594,6 +605,7 @@ struct LodNode
 
     source::SimplifySettings simplify;
     bool visualizeEdges = false; // Studio preview only
+    std::vector<LodComponent> removeComponents;
 };
 
 // `$minlod` and `$allowrootlods`.

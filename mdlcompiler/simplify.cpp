@@ -273,6 +273,38 @@ int removeCoplanarIslands(std::vector<unsigned int>& indices, const std::vector<
 
 } // namespace
 
+void RemoveFaces(Source& model, const std::vector<bool>& materials, const std::vector<bool>& parts)
+{
+    const auto partRemoved = [&](const SrcMesh& mesh, const SrcFace& face) {
+        const std::size_t vertex = std::size_t(mesh.vertexoffset) + face.a;
+        if (vertex >= model.vertexPart.size()) return false;
+
+        const int part = model.vertexPart[vertex];
+        return part >= 0 && std::size_t(part) < parts.size() && parts[std::size_t(part)];
+    };
+
+    std::vector<SrcFace> faces;
+    std::vector<uint16_t> tags;
+    const bool tagged = !model.faceTag.empty();
+    for (int mi = 0; mi < model.nummeshes; ++mi) {
+        const int material = model.meshindex[std::size_t(mi)];
+        SrcMesh& mesh = model.mesh[std::size_t(material)];
+        const bool dropped = std::size_t(material) < materials.size() && materials[std::size_t(material)];
+        const int first = mesh.faceoffset, count = mesh.numfaces;
+
+        mesh.faceoffset = int(faces.size());
+        for (int f = first; f < first + count && !dropped; ++f) {
+            if (partRemoved(mesh, model.face[std::size_t(f)])) continue;
+
+            faces.push_back(model.face[std::size_t(f)]);
+            if (tagged) tags.push_back(model.faceTag[std::size_t(f)]);
+        }
+        mesh.numfaces = int(faces.size()) - mesh.faceoffset;
+    }
+    model.face = std::move(faces);
+    model.faceTag = std::move(tags);
+}
+
 SimplifyResult SimplifyModel(Source& model, const SimplifySettings& settings, std::vector<SimplifyMark>* marks)
 {
     PULSE_PERF("lod", "SimplifyModel");

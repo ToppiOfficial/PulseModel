@@ -26,7 +26,7 @@ struct SimplifySettings
     float jointWeight = 1.0f;
     Regularize regularize = Regularize::Normal;
     bool recomputeVertices = false;
-    bool prunePieces = true;
+    bool prunePieces = false;
     bool removeSmallComponents = false;
     bool removeCoplanarIslands = false;
     bool weldVertices = true;
@@ -54,6 +54,10 @@ struct SimplifyResult
     int droppedTriangles = 0; // corners that could not be re-pointed; their triangles are dropped
     int removedIslands = 0;   // Remove Coplanar Islands
 };
+
+// Drops, in place, the faces of the materials flagged in `materials` (by material id) and the faces of a fused source
+// whose first corner came from a part flagged in `parts` (by index into Source::mergedParts). The vertex pool stays.
+void RemoveFaces(Source& model, const std::vector<bool>& materials, const std::vector<bool>& parts);
 
 // Simplifies every material of `model` in one pass, in place. Runs on Source::vertex (bind space, before
 // RemapVerticesToGlobalBones). Without recomputeVertices only the faces change; with it the kept vertices may move.
