@@ -3176,9 +3176,29 @@ src::Source* GenerateDecimatedSource(Ctx& ctx, SmallMeshCache& smallCache, const
     return pDst;
 }
 
+// A .mdlasm LOD: the full-detail source simplified as a whole with the node's settings.
+src::Source* GenerateSimplifiedSource(Ctx& ctx, const src::Source* pSrc, const src::SimplifySettings& settings,
+                                      int lodID) {
+    auto owned = std::make_unique<src::Source>(*pSrc);
+    src::Source* pDst = owned.get();
+    pDst->isActiveModel = false;
+    ctx.in->sources.push_back(std::move(owned));
+
+    const src::SimplifyResult r = src::SimplifyModel(*pDst, settings);
+    std::printf("LOD %d \"%s\": %d -> %d triangles, error %g\n", lodID, pSrc->filename.c_str(),
+                r.trianglesBefore, r.trianglesAfter, r.error);
+    if (r.droppedTriangles)
+        std::fprintf(stderr,
+                     "warning: LOD %d \"%s\": Simplify Across Seams joined %d triangles to a material they could "
+                     "not keep; those triangles were left out\n",
+                     lodID, pSrc->filename.c_str(), r.droppedTriangles);
+    return pDst;
+}
+
 // GetLODSources: what geometry each LOD draws for one
 // model. Priority is replacemodel, then decimatemodel, then decimateallmodel,
 // and failing all three the LOD reuses the model's own full-detail source.
+// A .mdlasm LOD carries only whole-model simplification settings.
 void GetLodSources(Ctx& ctx, SmallMeshCache& smallCache, Model& model) {
     const CompiledModel& m = *ctx.out;
     const int nNumLODs = static_cast<int>(m.scriptLods.size());
@@ -3186,6 +3206,10 @@ void GetLodSources(Ctx& ctx, SmallMeshCache& smallCache, Model& model) {
 
     for (int lodID = 0; lodID < nNumLODs; lodID++) {
         const ScriptLod& lod = m.scriptLods[lodID];
+        if (lod.simplify) {
+            model.lodSources[lodID] = GenerateSimplifiedSource(ctx, model.source, *lod.simplify, lodID);
+            continue;
+        }
         src::Source* pSource = nullptr;
         bool bFound = false;
         const bool removeSmall = lod.smallMeshLimit > 0.0f &&

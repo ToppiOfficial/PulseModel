@@ -421,6 +421,26 @@ bool Groups(Load& l) {
     return true;
 }
 
+// $texturegroup: each enabled Texture Group node appends one skin family, as a $set block does, listing the
+// replacements that change their material. Studio's textureSkinFamilies builds the same list.
+bool TextureGroups(Load& l) {
+    Ctx& c = l.c;
+    for (const md::TextureGroup& group : l.d.textureGroups) {
+        if (!group.enabled) continue;
+
+        const int line = l.Node("Texture Group: " + Quoted(group.name));
+        std::vector<cm::CompileInput::SkinReplace> family;
+        for (const md::MaterialRule& rule : group.replacements)
+            if (rule.complete() && rule.to != rule.from) family.push_back({rule.from, rule.to});
+        c.in.skinFamilies.push_back(std::move(family));
+
+        // Include the base family in the limit.
+        if (c.in.skinFamilies.size() + 1 > static_cast<size_t>(limits::kMaxSkinFamilies))
+            return c.Fail(line, "too many $texturegroup skin families");
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // Attachments, hitboxes and the face
 // ---------------------------------------------------------------------------
@@ -736,13 +756,15 @@ bool BoneMarkups(Load& l) {
 // Level of detail
 // ---------------------------------------------------------------------------
 
-// A render mesh by its own name (matched without case, as the document does), else a source file
-// name or a fused choice by its name.
-source::Source* ModelNamed(Ctx& c, const std::string& name) {
-    for (const auto& [alias, source] : c.rendermeshes)
-        if (_stricmp(alias.c_str(), name.c_str()) == 0)
-            return source;
-    return FindModelSource(c, name);
+// Why the node's simplify settings would not compile, or empty. Studio's Validation shows the same sentences.
+std::string SimplifyProblem(const source::SimplifySettings& s) {
+    if (!(s.targetTriangles > 0.0f && s.targetTriangles <= 1.0f))
+        return "Target Triangle Percent must be above 0 and at most 1";
+    if (s.maxError < 0.0f) return "Maximum Error Percent cannot be negative";
+    if (s.normalWeight < 0.0f || s.uvWeight < 0.0f || s.jointWeight < 0.0f)
+        return "attribute simplification weights cannot be negative";
+    if (s.weldVertices && s.weldTolerance <= 0.0f) return "Weld Position Tolerance must be above 0";
+    return {};
 }
 
 bool Lods(Load& l) {
@@ -758,97 +780,22 @@ bool Lods(Load& l) {
     for (const md::LodNode& node : l.d.lods)
         if (node.enabled && node.shadow) { order.push_back(&node); break; }
 
-    for (const md::LodNode* node : order) {
-        const int line = l.Node(node->shadow ? "Shadow LOD" : "LOD: " + Quoted(node->name));
+    // Studio labels a LOD "LOD N" by this order, the root being LOD 0; the name is optional.
+    for (std::size_t index = 0; index < order.size(); ++index) {
+        const md::LodNode* node = order[index];
+        std::string label = node->shadow ? "Shadow LOD" : "LOD " + std::to_string(index + 1);
+        if (!node->name.empty()) label += " " + Quoted(node->name);
+        const int line = l.Node(label);
         cm::ScriptLod lod;
         lod.switchValue = node->shadow ? -1.0f : node->switchValue;
         lod.facialAnimation = !node->shadow && node->facial;
         lod.useShadowLodMaterials = node->shadow && node->shadowMaterials;
-        lod.skeletalAwareDecimation = node->skeletalAware;
         if (!node->shadow && lod.switchValue < 0.0f)
             return c.Fail(line, "$lod: negative switch values are reserved for $shadowlod");
 
-        for (const md::LodModelRule& rule : node->models) {
-            cm::LodReplacement r;
-            r.src = rule.target;
-            r.srcSource = ModelNamed(c, rule.target);
-            const char* verb = rule.action == md::LodAction::Replace ? "replacemodel"
-                : rule.action == md::LodAction::Remove ? "removemodel" : "decimatemodel";
-            if (!r.srcSource)
-                return c.Fail(line, std::string(verb) + ": unknown model \"" + rule.target + "\"");
-
-            if (rule.action == md::LodAction::Replace) {
-                r.dst = rule.replacement;
-                r.source = ModelNamed(c, rule.replacement);
-                if (!r.source)
-                    return c.Fail(line, "replacemodel: unknown replacement \"" + rule.replacement + "\"");
-                lod.modelReplacements.push_back(std::move(r));
-            } else if (rule.action == md::LodAction::Remove) {
-                lod.modelReplacements.push_back(std::move(r));
-            } else {
-                r.decimation = rule.factor;
-                if (r.decimation <= 0.0f || r.decimation > 1.0f)
-                    return c.Fail(line, "decimatemodel: factor must be in (0, 1.0]");
-                lod.generateLods.push_back(std::move(r));
-            }
-        }
-
-        if (node->decimateAll) {
-            lod.decimateAllFactor = node->decimateAllFactor;
-            if (lod.decimateAllFactor <= 0.0f || lod.decimateAllFactor > 1.0f)
-                return c.Fail(line, "decimateallmodel: factor must be in (0, 1.0]");
-        }
-        if (node->removeSmall) {
-            lod.smallMeshLimit = node->smallSize;
-            if (lod.smallMeshLimit <= 0.0f)
-                return c.Fail(line, "removesmallmeshes: size must be positive");
-            for (const std::string& name : node->smallMeshes) {
-                source::Source* mesh = ModelNamed(c, name);
-                if (!mesh)
-                    return c.Fail(line, "removesmallmeshes: unknown mesh \"" + name + "\"");
-                lod.smallMeshSources.push_back(mesh);
-            }
-        }
-
-        for (const md::LodBoneRule& rule : node->boneReplacements) {
-            if (!rule.complete()) continue;
-            cm::LodReplacement r;
-            r.src = rule.bone;
-            r.dst = rule.replacement;
-            lod.boneReplacements.push_back(std::move(r));
-        }
-        for (const std::string& bone : node->boneTreeCollapses) {
-            cm::LodReplacement r;
-            r.src = bone;
-            lod.boneTreeCollapses.push_back(std::move(r));
-        }
-        lod.collapseJiggleBones = node->collapseJiggle;
-        lod.collapseProceduralBones = node->collapseProcedural;
-
-        for (const md::MaterialRule& rule : node->materialReplacements) {
-            if (!rule.complete()) continue;
-            cm::LodReplacement r;
-            r.src = rule.from;
-            r.dst = rule.to;
-            lod.materialReplacements.push_back(std::move(r));
-        }
-        for (const md::MaterialRule& rule : node->materialSubstringReplacements) {
-            if (!rule.complete()) continue;
-            cm::LodReplacement r;
-            r.src = rule.from;
-            r.dst = rule.to;
-            lod.materialSubstringReplacements.push_back(std::move(r));
-        }
-        for (const std::string& name : node->meshRemovals) {
-            cm::LodReplacement r;
-            r.src = name;
-            lod.meshRemovals.push_back(std::move(r));
-        }
-        for (const std::string& name : node->meshSubstringRemovals) {
-            cm::LodReplacement r;
-            r.src = name;
-            lod.meshSubstringRemovals.push_back(std::move(r));
-        }
+        if (const std::string problem = SimplifyProblem(node->simplify); !problem.empty())
+            return c.Fail(line, problem);
+        lod.simplify = node->simplify;
 
         if (!ApplyLod(c, line, std::move(lod)))
             return false;
@@ -1260,6 +1207,7 @@ constexpr Pass kPasses[] = {
     Groups,
     Lods,
     MaterialRenames,
+    TextureGroups,
     Face,
     Attachments,
     Hitboxes,

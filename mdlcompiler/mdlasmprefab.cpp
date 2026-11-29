@@ -180,6 +180,7 @@ void ImportOutliner(Document& merged, const Document& source, const PrefabNode& 
             for (auto& choice : group.choices)
                 for (auto& mesh : choice.meshes) mesh = importer.MeshFor(mesh);
         });
+    if (has(PrefabScope::TextureGroups)) importer.Nodes(merged.textureGroups, source.textureGroups, name);
     if (has(PrefabScope::MaterialMarkup)) {
         importer.Nodes(merged.materials.directories, source.materials.directories, unnamed);
         importer.Nodes(merged.materials.renames, source.materials.renames, unnamed);
@@ -390,6 +391,7 @@ std::vector<Uid> FolderMembers(const Document& document, FolderKind kind, Uid pa
     };
     add(document.meshes, FolderKind::Mesh);
     add(document.groups, FolderKind::ModelGroup);
+    add(document.textureGroups, FolderKind::TextureGroup);
     add(document.bones, FolderKind::BoneDefinition);
     add(document.realigns, FolderKind::BoneDefinition);
     add(document.hierarchies, FolderKind::BoneDefinition);
@@ -427,7 +429,8 @@ void PrefabsUnder(const Document& document, FolderKind kind, Uid parent, std::ve
 std::vector<const PrefabNode*> PrefabOrder(const Document& document)
 {
     std::vector<const PrefabNode*> order;
-    for (auto scope = std::uint32_t(PrefabScope::Meshes); scope <= std::uint32_t(PrefabScope::Physics); ++scope) {
+    constexpr auto last = std::uint32_t(PrefabScope::TextureGroups);
+    for (auto scope = std::uint32_t(PrefabScope::Meshes); scope <= last; ++scope) {
         if (const auto kind = PrefabFolderKind(PrefabScope(scope))) {
             PrefabsUnder(document, *kind, 0, order);
             continue;

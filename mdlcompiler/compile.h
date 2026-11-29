@@ -7,11 +7,13 @@
 #define PULSEMDL_COMPILE_H
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "math/math.h"
 #include "pulselimits.h"
+#include "simplify.h"
 #include "source.h"
 
 namespace pulse::compile {
@@ -913,6 +915,7 @@ struct ScriptLod {
     bool useShadowLodMaterials = false;
     bool skeletalAwareDecimation = false; // use_skeletalaware_decimation
     float decimateAllFactor = -1.0f; // decimateallmodel, <= 0 = unset
+    std::optional<source::SimplifySettings> simplify; // .mdlasm whole-model simplification; a .qc never sets it
     bool IsShadow() const { return switchValue < 0.0f; }
     bool HasDecimateAll() const { return decimateAllFactor > 0.0f; }
 };

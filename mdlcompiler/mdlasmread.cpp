@@ -40,6 +40,7 @@ constexpr std::uint32_t BlobChunk = tag('B', 'L', 'O', 'B');
 constexpr std::uint32_t MeshesChunk = tag('M', 'E', 'S', 'H');
 
 constexpr std::uint32_t GroupsChunk = tag('M', 'G', 'R', 'P');
+constexpr std::uint32_t TextureGroupsChunk = tag('T', 'X', 'G', 'R');
 
 constexpr std::uint32_t MaterialsChunk = tag('M', 'M', 'R', 'K');
 
@@ -370,6 +371,27 @@ ModelGroup readGroup(core::BinaryReader& in)
     return group;
 }
 
+TextureGroup readTextureGroup(core::BinaryReader& in)
+{
+    TextureGroup group;
+    group.uid = in.read<Uid>();
+    if (!group.uid) throw std::runtime_error("Invalid texture group id.");
+    group.name = in.text();
+    group.enabled = in.read<bool>();
+
+    for (auto replacements = in.count(16); replacements; --replacements) {
+        MaterialRule rule;
+        rule.from = in.text();
+        rule.to = in.text();
+        const bool listed = std::ranges::any_of(group.replacements, [&](const MaterialRule& other) {
+            return other.from == rule.from;
+        });
+        if (!rule.complete() || listed) throw std::runtime_error("Invalid texture group replacement.");
+        group.replacements.push_back(std::move(rule));
+    }
+    return group;
+}
+
 BoneDefinition readBoneDefinition(core::BinaryReader& in)
 {
     BoneDefinition bone;
@@ -545,7 +567,7 @@ PrefabNode readPrefab(core::BinaryReader& in)
         }
     if (in.remaining()) {
         node.path = in.text();
-        node.scope = readEnum<PrefabScope>(in, std::uint32_t(PrefabScope::Physics));
+        node.scope = readEnum<PrefabScope>(in, std::uint32_t(PrefabScope::TextureGroups));
     }
     if (!node.uid) throw std::runtime_error("Invalid prefab ID.");
     return node;
@@ -558,17 +580,6 @@ std::vector<std::string> readStrings(core::BinaryReader& in)
     return values;
 }
 
-std::vector<MaterialRule> readMaterialRules(core::BinaryReader& in)
-{
-    std::vector<MaterialRule> rules;
-    for (auto count = in.count(16); count; --count) {
-        auto& rule = rules.emplace_back();
-        rule.from = in.text();
-        rule.to = in.text();
-    }
-    return rules;
-}
-
 LodNode readLod(core::BinaryReader& in)
 {
     LodNode node;
@@ -577,40 +588,30 @@ LodNode readLod(core::BinaryReader& in)
     node.enabled = in.read<bool>();
     node.shadow = in.read<bool>();
     node.switchValue = in.read<float>();
-    if (!node.uid) throw std::runtime_error("Invalid LOD ID.");
-
-    for (auto count = in.count(16); count; --count) {
-        auto& rule = node.models.emplace_back();
-        rule.target = in.text();
-        rule.action = readEnum<LodAction>(in, std::uint32_t(LodAction::Remove));
-        rule.replacement = in.text();
-        rule.factor = in.read<float>();
-        if (!std::isfinite(rule.factor)) throw std::runtime_error("Invalid LOD factor.");
-    }
-    node.decimateAll = in.read<bool>();
-    node.decimateAllFactor = in.read<float>();
-    node.skeletalAware = in.read<bool>();
-    node.removeSmall = in.read<bool>();
-    node.smallSize = in.read<float>();
-    node.smallMeshes = readStrings(in);
-
-    for (auto count = in.count(16); count; --count) {
-        auto& rule = node.boneReplacements.emplace_back();
-        rule.bone = in.text();
-        rule.replacement = in.text();
-    }
-    node.boneTreeCollapses = readStrings(in);
-    node.collapseJiggle = in.read<bool>();
-    node.collapseProcedural = in.read<bool>();
-
-    node.materialReplacements = readMaterialRules(in);
-    node.materialSubstringReplacements = readMaterialRules(in);
-    node.meshRemovals = readStrings(in);
-    node.meshSubstringRemovals = readStrings(in);
-
     node.facial = in.read<bool>();
     node.shadowMaterials = in.read<bool>();
-    for (const auto value : {node.switchValue, node.decimateAllFactor, node.smallSize})
+    if (!node.uid) throw std::runtime_error("Invalid LOD ID.");
+
+    auto& s = node.simplify;
+    s.targetTriangles = in.read<float>();
+    s.maxError = in.read<float>();
+    s.attributeAware = in.read<bool>();
+    s.normalWeight = in.read<float>();
+    s.uvWeight = in.read<float>();
+    s.jointWeight = in.read<float>();
+    s.regularize = readEnum<source::Regularize>(in, std::uint32_t(source::Regularize::Normal));
+    s.recomputeVertices = in.read<bool>();
+    s.prunePieces = in.read<bool>();
+    s.removeSmallComponents = in.read<bool>();
+    s.removeCoplanarIslands = in.read<bool>();
+    s.weldVertices = in.read<bool>();
+    s.weldTolerance = in.read<float>();
+    node.visualizeEdges = in.read<bool>();
+    s.acrossSeams = in.read<bool>();
+    s.lockBorder = in.read<bool>();
+
+    for (const auto value : {node.switchValue, s.targetTriangles, s.maxError, s.normalWeight, s.uvWeight, s.jointWeight,
+                             s.weldTolerance})
         if (!std::isfinite(value)) throw std::runtime_error("Invalid LOD value.");
     return node;
 }
@@ -1225,7 +1226,7 @@ StoredFolder readFolder(core::BinaryReader& in)
     auto& folder = stored.folder;
     folder.uid = in.read<Uid>();
     folder.name = in.text();
-    folder.kind = readEnum<FolderKind>(in, std::uint32_t(FolderKind::BoneMarkup));
+    folder.kind = readEnum<FolderKind>(in, std::uint32_t(FolderKind::TextureGroup));
     folder.enabled = in.read<bool>();
     if (!folder.uid) throw std::runtime_error("Invalid folder ID.");
 
@@ -1245,6 +1246,7 @@ void attachFolders(Document& document, const std::vector<StoredFolder>& stored)
         switch (folder.kind) {
         case FolderKind::Mesh: assign(document.meshes, folder.uid, members); break;
         case FolderKind::ModelGroup: assign(document.groups, folder.uid, members); break;
+        case FolderKind::TextureGroup: assign(document.textureGroups, folder.uid, members); break;
         case FolderKind::BoneDefinition:
             assign(document.bones, folder.uid, members);
             assign(document.realigns, folder.uid, members);
@@ -1344,6 +1346,7 @@ void visitFolderMembers(Document& document, Visit&& visit)
 {
     for (auto& node : document.meshes) visit(node, FolderKind::Mesh);
     for (auto& node : document.groups) visit(node, FolderKind::ModelGroup);
+    for (auto& node : document.textureGroups) visit(node, FolderKind::TextureGroup);
     for (auto& node : document.bones) visit(node, FolderKind::BoneDefinition);
     for (auto& node : document.realigns) visit(node, FolderKind::BoneDefinition);
     for (auto& node : document.hierarchies) visit(node, FolderKind::BoneDefinition);
@@ -1390,7 +1393,7 @@ bool known(std::uint32_t type)
            type == LodsChunk || type == LodSettingsChunk || type == FlexNodesChunk || type == FlexLinksChunk ||
            type == FlexWrinklesChunk || type == FlexVarsChunk || type == FlexSplitsChunk || type == AnimNodesChunk ||
            type == AnimLinksChunk || type == PoseParamsChunk || type == RealignsChunk || type == HierarchiesChunk ||
-           type == BoneContentsChunk;
+           type == BoneContentsChunk || type == TextureGroupsChunk;
 }
 
 Document readDocument(core::ChunkReader& reader)
@@ -1402,7 +1405,7 @@ Document readDocument(core::ChunkReader& reader)
     std::set<Uid> hitboxIds;
     const std::uint32_t version = reader.documentVersion();
 
-    if (version < 5)
+    if (version < 8)
         throw std::runtime_error("This model assembly uses an older format. Open and save it in PulseStudio.");
 
     for (const auto& chunk : reader.chunks()) {
@@ -1456,6 +1459,14 @@ Document readDocument(core::ChunkReader& reader)
                 readRecords(in, "mesh", [&](core::BinaryReader& record) { document.meshes.push_back(readMesh(record)); });
             } else if (chunk.type == GroupsChunk) {
                 readRecords(in, "model group", [&](core::BinaryReader& record) { document.groups.push_back(readGroup(record)); });
+            } else if (chunk.type == TextureGroupsChunk) {
+                readRecords(in, "texture group", [&](core::BinaryReader& record) {
+                    auto group = readTextureGroup(record);
+                    auto& groups = document.textureGroups;
+                    if (std::ranges::find(groups, group.uid, &TextureGroup::uid) != groups.end())
+                        throw std::runtime_error("Duplicate texture group ID.");
+                    groups.push_back(std::move(group));
+                });
             } else if (chunk.type == MaterialsChunk) {
                 readRecords(in, "material markup", [&](core::BinaryReader& record) { readMaterialRecord(record, document.materials); });
             } else if (chunk.type == BonesChunk) {
@@ -1575,6 +1586,7 @@ Document readDocument(core::ChunkReader& reader)
     };
     keepOwnSwitch(document.meshes);
     keepOwnSwitch(document.groups);
+    keepOwnSwitch(document.textureGroups);
     keepOwnSwitch(document.bones);
     keepOwnSwitch(document.realigns);
     keepOwnSwitch(document.hierarchies);

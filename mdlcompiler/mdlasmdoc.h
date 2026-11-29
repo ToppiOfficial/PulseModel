@@ -29,7 +29,7 @@ namespace pulse::mdlasm {
 
 namespace limits = pulse::limits;
 
-inline constexpr int kFormatVersion = 7;
+inline constexpr int kFormatVersion = 8;
 
 using Uid = std::uint64_t;
 
@@ -165,6 +165,18 @@ struct MaterialRule
     std::string from, to;
 
     bool complete() const { return !from.empty() && !to.empty(); }
+};
+
+// One skin: skin 0 is the model's own materials and each enabled Texture Group node, in document order, adds the
+// next skin. It lists the materials it replaces, each named without its folders. The name is editor-only.
+struct TextureGroup
+{
+    Uid uid = 0;
+    std::string name;
+    bool enabled = true;
+    std::vector<MaterialRule> replacements;
+    Uid folder = 0;
+    bool userEnabled = true;
 };
 
 // Material Markup nodes; a disabled node is kept in the file but not compiled.
@@ -537,7 +549,8 @@ enum class PrefabKind : std::uint32_t { Joints, Physics, Assembly };
 // The Outliner category an Assembly prefab sits in, which is what it imports; All is the Prefabs band.
 enum class PrefabScope : std::uint32_t
 {
-    All, Meshes, ModelGroups, MaterialMarkup, Lods, Skeleton, BoneMarkup, Attachments, Eyeballs, Hitboxes, Physics
+    All, Meshes, ModelGroups, MaterialMarkup, Lods, Skeleton, BoneMarkup, Attachments, Eyeballs, Hitboxes, Physics,
+    TextureGroups
 };
 
 // $renamehboxset on a Joints entry: a hitbox set of its file imported under another name.
@@ -568,27 +581,7 @@ struct PrefabNode
 };
 
 
-// One model line of a `$lod` block. `target` names a render mesh or a bodygroup choice that fuses several meshes.
-// A rule replaces the geometry (`replacemodel`, with a render mesh), removes it (`removemodel`) or simplifies it
-// (`decimatemodel`, factor = share of triangles kept).
-enum class LodAction : std::uint32_t { Decimate, Replace, Remove };
-
-struct LodModelRule
-{
-    std::string target;
-    LodAction action = LodAction::Decimate;
-    std::string replacement;
-    float factor = 0.5f;
-};
-
-struct LodBoneRule
-{
-    std::string bone, replacement;
-
-    bool complete() const { return !bone.empty() && !replacement.empty(); }
-};
-
-// One `$lod` or `$shadowlod` block; the implicit root LOD has no node. Nodes keep script order.
+// One LOD after the implicit root LOD: every model simplified as a whole with `simplify`.
 struct LodNode
 {
     Uid uid = 0;
@@ -596,24 +589,11 @@ struct LodNode
     bool enabled = true;
     bool shadow = false;
     float switchValue = 0.0f;
-
-    std::vector<LodModelRule> models;
-    bool decimateAll = false;
-    float decimateAllFactor = 0.5f;
-    bool skeletalAware = false;
-    bool removeSmall = false;
-    float smallSize = 1.0f;
-    std::vector<std::string> smallMeshes; // empty = every model
-
-    std::vector<LodBoneRule> boneReplacements;
-    std::vector<std::string> boneTreeCollapses;
-    bool collapseJiggle = false, collapseProcedural = false;
-
-    std::vector<MaterialRule> materialReplacements, materialSubstringReplacements;
-    std::vector<std::string> meshRemovals, meshSubstringRemovals;
-
     bool facial = true;
     bool shadowMaterials = false; // use_shadowlod_materials, shadow LOD only
+
+    source::SimplifySettings simplify;
+    bool visualizeEdges = false; // Studio preview only
 };
 
 // `$minlod` and `$allowrootlods`.
@@ -690,7 +670,10 @@ struct FlexSplit
 };
 
 
-enum class FolderKind : std::uint32_t { Mesh, ModelGroup, BoneDefinition, Attachment, HitboxSet, Physics, BoneMarkup };
+enum class FolderKind : std::uint32_t
+{
+    Mesh, ModelGroup, BoneDefinition, Attachment, HitboxSet, Physics, BoneMarkup, TextureGroup
+};
 
 // The folders an Assembly prefab of this scope can sit in; none for bands without folders.
 inline std::optional<FolderKind> PrefabFolderKind(PrefabScope scope)
@@ -698,6 +681,7 @@ inline std::optional<FolderKind> PrefabFolderKind(PrefabScope scope)
     switch (scope) {
     case PrefabScope::Meshes: return FolderKind::Mesh;
     case PrefabScope::ModelGroups: return FolderKind::ModelGroup;
+    case PrefabScope::TextureGroups: return FolderKind::TextureGroup;
     case PrefabScope::Skeleton: return FolderKind::BoneDefinition;
     case PrefabScope::BoneMarkup: return FolderKind::BoneMarkup;
     case PrefabScope::Attachments: return FolderKind::Attachment;
@@ -887,6 +871,7 @@ struct Document
     std::vector<SourceFile> sources;
     std::vector<MeshEntry> meshes;
     std::vector<ModelGroup> groups;
+    std::vector<TextureGroup> textureGroups;
     MaterialMarkup materials;
     std::vector<BoneDefinition> bones;
     std::vector<RealignNode> realigns;
