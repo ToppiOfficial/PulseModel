@@ -2643,7 +2643,8 @@ int ApplyAnimOption(Ctx& c, const Token& t, cm::CompileInput::InAnim& a) {
             return -1;
         return 1;
     }
-    if (_stricmp(o.c_str(), "frame") == 0) {
+    // stock matches any "frame*" token; "frames" is the spelling seen in the wild.
+    if (_stricmp(o.c_str(), "frame") == 0 || _stricmp(o.c_str(), "frames") == 0) {
         if (!c.WantInt("a start frame", t, a.startframe) ||
             !c.WantInt("an end frame", t, a.endframe))
             return -1;
