@@ -20,7 +20,7 @@ namespace pulse::loader {
 // Append requested markup to `in`. `jigglebones`/`proceduralbones`/`attachments` walk the skeleton
 // dag tree (DmeJiggleBone, DmeQuatInterpBone+DmeAimAtBone, DmeAttachment); `hitboxes` reads the
 // root's hitboxSetList. First definition of a name wins, so an earlier $jigglebone beats the DMX;
-// a hitbox set whose name is already declared only gains the hitboxes on bones it has none for. Imported attachments
+// an already declared hitbox set only gains hitboxes for bones it has none on. Imported attachments
 // are tagged kAttachIsFromSource and must stay ordered after scripted ones.
 // `renames` maps a hitbox set's name in the file (first) to its name here (second) before the sets
 // are matched by name.

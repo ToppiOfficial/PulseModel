@@ -292,12 +292,6 @@ void WalkAttachments(const dmx::Element* dag, float scale, cm::CompileInput& in,
                 WalkAttachments(c, scale, in, bone, local);
 }
 
-// root."hitboxSetList" -> DmeHitboxSetList."hitboxSetList" -> DmeHitboxSet ("hitboxList" of
-// DmeHitbox). An EMPTY set is skipped - a stray "default" set would suppress the compile stage's
-// auto-generation.
-//
-// Each set is judged alone: a new name is imported whole, and a set whose name is already declared
-// only gains the hitboxes on bones it has none for. `merge` carries an assembly's set renames.
 cm::HitBox HitboxOf(const dmx::Element* box, const cm::CompileInput& in) {
     cm::HitBox hb;
     if (const std::string* bone = box->GetString("boneName"))
@@ -316,6 +310,9 @@ cm::HitBox HitboxOf(const dmx::Element* box, const cm::CompileInput& in) {
     return hb;
 }
 
+// Imports root."hitboxSetList". A new set name is imported whole; an already declared one only
+// gains hitboxes for bones it has none on. An EMPTY set is skipped - a stray "default" set would
+// suppress the compile stage's auto-generation.
 void AddHitboxes(const dmx::Element* root, cm::CompileInput& in, const HitboxImport* merge) {
     const dmx::Element* list = root->GetElement("hitboxSetList");
     if (!list)

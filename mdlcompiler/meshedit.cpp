@@ -548,9 +548,9 @@ const Source::EditStream* FindEditStream(const Source& src, const std::string& n
     return nullptr;
 }
 
-// CalcModelTangentSpaces's basis without its stock studiomdl vertex 0 accumulation. Per vertex T
+// CalcModelTangentSpaces's basis, returned instead of stored on the source. Per vertex tangent
 // and handedness; w = 0 when the UVs give no tangent.
-std::vector<Vector4> UnskewedTangents(const Source& src) {
+std::vector<Vector4> ComputeTangents(const Source& src) {
     auto cross = [](const Vector3& a, const Vector3& b) {
         return Vector3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
     };
@@ -601,7 +601,7 @@ bool StreamDirections(const Source& src, const EditMeshOperation& op, const std:
 
     // 8-bit (0.5, 0.5, 0.5) decodes to length ~0.007 and still means no direction
     const float kMinLength = 0.01f;
-    const std::vector<Vector4> tangents = UnskewedTangents(src);
+    const std::vector<Vector4> tangents = ComputeTangents(src);
     size_t fallbacks = 0;
     push.assign(src.vertex.size(), Vector3{});
     for (size_t i = 0; i < push.size(); ++i) {

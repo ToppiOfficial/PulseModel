@@ -1544,13 +1544,9 @@ bool CmdModelGroupPreset(Ctx& c, const Token& cmd) {
 }
 
 // ---------------------------------------------------------------------------
-// $datamodeljoints / $datamodelflexes: import rig markup / flex rig from a DMX
-// (may be a different file than the mesh - borrows another character's rig).
-// Neither builds skeleton or geometry; an imported entry with no matching bone
-// is dropped like a hand-written one, EXCEPT a hitbox, which is still a hard
-// $hboxset error. Empty import list = import everything. First definition
-// wins on duplicates, except hitbox sets: any set already declared makes the
-// whole imported list a no-op (model-global, all-or-nothing).
+// $datamodeljoints / $datamodelflexes: import rig markup / a flex rig from any DMX. First definition
+// wins; an already declared hitbox set only gains hitboxes for bones it has none on. An entry with
+// no matching bone is dropped, except a hitbox, which is a hard error.
 // ---------------------------------------------------------------------------
 
 // Comma-join the categories a $datamodel* actually imports, for the load print.

@@ -1806,9 +1806,8 @@ void CalcTriangleTangentSpace(const pm::Vector3& p0, const pm::Vector3& p1, cons
 void CalcModelTangentSpaces(Source& src) {
     for (int meshID = 0; meshID < src.nummeshes; meshID++) {
         SrcMesh* pMesh = &src.mesh[src.meshindex[meshID]];
-        // vert -> face lists, CSR (counts, prefix sum, fill) rather than a vector per vertex: same
-        // ascending-faceID order, one allocation. so EVERY triangle face is also appended to vertex
-        // 0's map, skewing its tangent.
+        // vert -> face lists as CSR (counts, prefix sum, fill), in ascending faceID order.
+        // A vertex lists only the triangles that use it.
         std::vector<int> mapStart(static_cast<size_t>(pMesh->numvertices) + 1, 0);
         std::vector<int> mapFaces;
         {
@@ -1817,7 +1816,6 @@ void CalcModelTangentSpaces(Source& src) {
                 mapStart[pFace->a + 1]++;
                 mapStart[pFace->b + 1]++;
                 mapStart[pFace->c + 1]++;
-                mapStart[1]++;
             }
             for (int i = 0; i < pMesh->numvertices; i++)
                 mapStart[i + 1] += mapStart[i];
@@ -1828,7 +1826,6 @@ void CalcModelTangentSpaces(Source& src) {
                 mapFaces[cursor[pFace->a]++] = faceID;
                 mapFaces[cursor[pFace->b]++] = faceID;
                 mapFaces[cursor[pFace->c]++] = faceID;
-                mapFaces[cursor[0]++] = faceID;
             }
         }
 
