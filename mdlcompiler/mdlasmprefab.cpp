@@ -3,10 +3,12 @@
 #include "mdlasmprefab.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <functional>
 #include <map>
 #include <set>
+#include <string_view>
 #include <system_error>
 #include <type_traits>
 
@@ -153,6 +155,73 @@ void ImportDefinition(Document& merged, const Document& source)
     }
 }
 
+struct InheritField
+{
+    InheritCategory category;
+    std::string_view key;
+    void (*copy)(Document& to, const Document& from);
+};
+
+template<auto Section, auto Member>
+void CopyField(Document& to, const Document& from)
+{
+    (to.*Section).*Member = (from.*Section).*Member;
+}
+
+template<auto Member>
+constexpr InheritField DefinitionField(InheritCategory category, std::string_view key)
+{
+    return {category, key, CopyField<&Document::definition, Member>};
+}
+
+template<auto Member>
+constexpr InheritField PhysicsField(std::string_view key)
+{
+    return {InheritCategory::Physics, key, CopyField<&Document::physics, Member>};
+}
+
+// The Properties values each category inherits, by stored key; mirrors Studio's inherit.cpp.
+constexpr InheritField kInheritFields[]{
+    DefinitionField<&ModelDefinition::surfaceProp>(InheritCategory::ModelDefinition, "surfaceprop"),
+    DefinitionField<&ModelDefinition::contents>(InheritCategory::ModelDefinition, "contents"),
+    DefinitionField<&ModelDefinition::scale>(InheritCategory::ModelDefinition, "scale"),
+    DefinitionField<&ModelDefinition::origin>(InheritCategory::ModelDefinition, "origin"),
+    DefinitionField<&ModelDefinition::rotationMode>(InheritCategory::ModelDefinition, "rotation"),
+    DefinitionField<&ModelDefinition::angles>(InheritCategory::ModelDefinition, "angles"),
+    DefinitionField<&ModelDefinition::weightFitPoses>(InheritCategory::ModelDefinition, "weightfitposes"),
+    DefinitionField<&ModelDefinition::boneCullMethod>(InheritCategory::Skeleton, "bonecull"),
+    DefinitionField<&ModelDefinition::rootBone>(InheritCategory::Skeleton, "rootbone"),
+    InheritField{InheritCategory::Lods, "allowrootlods", CopyField<&Document::lodSettings, &LodSettings::allowRootLods>},
+    PhysicsField<&PhysicsSettings::rootBone>("rootbone"),
+    PhysicsField<&PhysicsSettings::autoMass>("automass"),
+    PhysicsField<&PhysicsSettings::mass>("mass"),
+    PhysicsField<&PhysicsSettings::massCenterSet>("masscenterset"),
+    PhysicsField<&PhysicsSettings::massCenter>("masscenter"),
+    PhysicsField<&PhysicsSettings::noSelfCollisions>("noselfcollisions"),
+    PhysicsField<&PhysicsSettings::assumeWorldSpace>("assumeworldspace"),
+    PhysicsField<&PhysicsSettings::damping>("damping"),
+    PhysicsField<&PhysicsSettings::rotationDamping>("rotationdamping"),
+    PhysicsField<&PhysicsSettings::inertia>("inertia"),
+    PhysicsField<&PhysicsSettings::drag>("drag"),
+    PhysicsField<&PhysicsSettings::weldPosition>("weldposition"),
+    PhysicsField<&PhysicsSettings::weldNormal>("weldnormal"),
+    PhysicsField<&PhysicsSettings::fileName>("filename"),
+    PhysicsField<&PhysicsSettings::animatedFriction>("animatedfriction"),
+    PhysicsField<&PhysicsSettings::frictionMin>("frictionmin"),
+    PhysicsField<&PhysicsSettings::frictionMax>("frictionmax"),
+    PhysicsField<&PhysicsSettings::frictionIn>("frictionin"),
+    PhysicsField<&PhysicsSettings::frictionHold>("frictionhold"),
+    PhysicsField<&PhysicsSettings::frictionOut>("frictionout"),
+};
+
+// Copies every field of `category` the document does not override from the prefab file.
+void ApplyInheritance(Document& document, const Document& from, InheritCategory category)
+{
+    const auto& overrides = document.inherits[std::size_t(category)].overrides;
+    for (const auto& field : kInheritFields)
+        if (field.category == category && std::ranges::find(overrides, field.key) == overrides.end()) field.copy(document, from);
+}
+
 // The file's sources and those it inherits from its own prefabs, under the uids prefab node `prefab` maps them to.
 void InheritSources(Document& merged, Uid prefab, std::shared_ptr<const Document> file)
 {
@@ -220,10 +289,19 @@ void ImportOutliner(Document& merged, const Document& source, const PrefabNode& 
         importer.Nodes(merged.hitboxSets, source.hitboxSets, name, [&](HitboxSet& set) {
             for (auto& box : set.boxes) box.uid = importer.Mapped(box.uid);
         });
-    if (has(PrefabScope::Physics))
-        importer.Nodes(merged.physicsNodes, source.physicsNodes, name, [&](PhysicsNode& entry) {
+    if (has(PrefabScope::Physics) || has(PrefabScope::PhysicsShapes)) {
+        std::vector<PhysicsNode> entries;
+        for (const auto& entry : source.physicsNodes)
+            if (has(entry.isShape() ? PrefabScope::PhysicsShapes : PrefabScope::Physics)) entries.push_back(entry);
+
+        // Both categories share this list, and a name only conflicts within its own category.
+        const auto key = [](const PhysicsNode& entry) {
+            return entry.name.empty() ? std::string() : (entry.isShape() ? "shape:" : "node:") + entry.name;
+        };
+        importer.Nodes(merged.physicsNodes, entries, key, [&](PhysicsNode& entry) {
             if (auto* shape = std::get_if<PhysicsShape>(&entry.value)) shape->source = importer.Mapped(shape->source);
         });
+    }
 
     // The file's own Assembly prefabs are already merged into it; its DMX prefabs come along.
     if (scope == PrefabScope::All) {
@@ -402,7 +480,8 @@ std::vector<Uid> FolderMembers(const Document& document, FolderKind kind, Uid pa
     add(document.boneContents, FolderKind::BoneMarkup);
     add(document.attachments, FolderKind::Attachment);
     add(document.hitboxSets, FolderKind::HitboxSet);
-    add(document.physicsNodes, FolderKind::Physics);
+    for (const auto& node : document.physicsNodes)
+        if (PhysicsFolderKind(node) == kind && node.folder == parent) members.push_back(node.uid);
     for (const auto& node : document.boneMarkups)
         if (MarkupFolderKind(node) == kind && node.folder == parent) members.push_back(node.uid);
     for (const auto& node : document.prefabs)
@@ -506,15 +585,31 @@ bool Merge(Document& document, const std::filesystem::path& ownPath, std::vector
     const Document local = document;
     const std::size_t before = out.problems.size();
 
+    std::vector<std::pair<const PrefabNode*, std::shared_ptr<const Document>>> files;
     for (const auto* prefab : PrefabOrder(local)) {
         const auto& node = *prefab;
         if (!node.imports()) continue;
 
-        if (auto file = LoadPrefab(PrefabLabel(node), node.path, ownPath, chain, out)) {
-            ImportOutliner(document, *file, node);
-            InheritSources(document, node.uid, std::move(file));
-        }
+        if (auto file = LoadPrefab(PrefabLabel(node), node.path, ownPath, chain, out)) files.emplace_back(prefab, std::move(file));
     }
+
+    // A category inherits only from an enabled Assembly prefab whose file was read; otherwise it keeps its own values.
+    std::array<std::shared_ptr<const Document>, kInheritCategoryCount> inherited;
+    for (std::size_t category = 0; category < kInheritCategoryCount; ++category) {
+        const Uid uid = local.inherits[category].prefab;
+        const auto found = std::ranges::find_if(files, [&](const auto& entry) { return uid && entry.first->uid == uid; });
+        if (found != files.end()) inherited[category] = found->second;
+    }
+    // Model Definition sits above every band, so the nodes it inherits come before any band's imports.
+    if (const auto& file = inherited[std::size_t(InheritCategory::ModelDefinition)]) ImportDefinition(document, *file);
+
+    for (auto& [prefab, file] : files) {
+        ImportOutliner(document, *file, *prefab);
+        InheritSources(document, prefab->uid, file);
+    }
+
+    for (std::size_t category = 0; category < kInheritCategoryCount; ++category)
+        if (const auto& file = inherited[category]) ApplyInheritance(document, *file, InheritCategory(category));
 
     for (const auto& node : local.animNodes) {
         if (node.type != AnimNodeType::PrefabOut) continue;

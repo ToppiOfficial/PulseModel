@@ -9,6 +9,9 @@
 // - The Animation and Flex graphs import only through a Prefab Out or Prefab Flex node.
 // - Embedded sources stay in the prefab file; the merged document's findSource reaches them (inheritedSources).
 // - Prefab paths are relative to the file holding the node; a prefab's own prefabs resolve against its folder.
+// - A settings category (Model Definition, Skeleton, LODs, Physics Definition) may inherit from an enabled Assembly
+//   prefab node: its fields not overridden come from that file, and Model Definition imports the file's Eye, Render,
+//   Bounding Box, View Box and Lighting Origin as regular nodes ahead of every band.
 
 #ifndef PULSEMODEL_MDLASMPREFAB_H
 #define PULSEMODEL_MDLASMPREFAB_H

@@ -88,6 +88,8 @@ constexpr std::uint32_t AnimNodesChunk = tag('A', 'N', 'O', 'D');
 
 constexpr std::uint32_t AnimLinksChunk = tag('A', 'L', 'N', 'K');
 constexpr std::uint32_t PoseParamsChunk = tag('P', 'P', 'R', 'M');
+// Category inheritance as (category, prefab node, overridden keys) records.
+constexpr std::uint32_t InheritsChunk = tag('I', 'N', 'H', 'R');
 // Editor-only graph canvas views; nothing in it compiles.
 constexpr std::uint32_t GraphViewsChunk = tag('G', 'V', 'E', 'W');
 // Editor-only node comments; nothing in it compiles.
@@ -1264,7 +1266,8 @@ void attachFolders(Document& document, const std::vector<StoredFolder>& stored)
             break;
         case FolderKind::Attachment: assign(document.attachments, folder.uid, members); break;
         case FolderKind::HitboxSet: assign(document.hitboxSets, folder.uid, members); break;
-        case FolderKind::Physics: assign(document.physicsNodes, folder.uid, members); break;
+        case FolderKind::Physics:
+        case FolderKind::PhysicsShape: assign(document.physicsNodes, folder.uid, members); break;
         case FolderKind::BoneMarkup: assign(document.boneContents, folder.uid, members); break;
         case FolderKind::ProceduralBone:
         case FolderKind::Jigglebone:
@@ -1365,7 +1368,7 @@ void visitFolderMembers(Document& document, Visit&& visit)
     for (auto& node : document.boneContents) visit(node, FolderKind::BoneMarkup);
     for (auto& node : document.attachments) visit(node, FolderKind::Attachment);
     for (auto& node : document.hitboxSets) visit(node, FolderKind::HitboxSet);
-    for (auto& node : document.physicsNodes) visit(node, FolderKind::Physics);
+    for (auto& node : document.physicsNodes) visit(node, PhysicsFolderKind(node));
     for (auto& node : document.boneMarkups) visit(node, MarkupFolderKind(node));
     for (auto& node : document.prefabs)
         if (const auto kind = node.kind == PrefabKind::Assembly ? PrefabFolderKind(node.scope) : std::nullopt) visit(node, *kind);
@@ -1405,7 +1408,7 @@ bool known(std::uint32_t type)
            type == LodsChunk || type == LodSettingsChunk || type == FlexNodesChunk || type == FlexLinksChunk ||
            type == FlexWrinklesChunk || type == FlexVarsChunk || type == FlexSplitsChunk || type == AnimNodesChunk ||
            type == AnimLinksChunk || type == PoseParamsChunk || type == RealignsChunk || type == HierarchiesChunk ||
-           type == BoneContentsChunk || type == TextureGroupsChunk;
+           type == BoneContentsChunk || type == TextureGroupsChunk || type == InheritsChunk;
 }
 
 Document readDocument(core::ChunkReader& reader)
@@ -1485,6 +1488,14 @@ Document readDocument(core::ChunkReader& reader)
                 readRecords(in, "bone definition", [&](core::BinaryReader& record) { document.bones.push_back(readBoneDefinition(record)); });
             } else if (chunk.type == RealignsChunk) {
                 readRecords(in, "realign", [&](core::BinaryReader& record) { document.realigns.push_back(readRealign(record)); });
+            } else if (chunk.type == InheritsChunk) {
+                readRecords(in, "category inheritance", [&](core::BinaryReader& record) {
+                    const auto category = readEnum<InheritCategory>(record, kInheritCategoryCount - 1);
+                    CategoryInherit inherit;
+                    inherit.prefab = record.read<Uid>();
+                    inherit.overrides = readStrings(record);
+                    document.inherits[std::size_t(category)] = std::move(inherit);
+                });
             } else if (chunk.type == HierarchiesChunk) {
                 readRecords(in, "hierarchy", [&](core::BinaryReader& record) {
                     document.hierarchies.push_back(readHierarchy(record));

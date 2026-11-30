@@ -970,7 +970,7 @@ bool Physics(Load& l) {
     for (const md::PhysicsNode& node : l.d.physicsNodes) {
         if (!node.enabled) continue;
 
-        const int line = l.Node("Physics: " + Quoted(node.name));
+        const int line = l.Node((node.isShape() ? "Physics Shape: " : "Physics: ") + Quoted(node.name));
         if (!firstLine) firstLine = line;
 
         if (const auto* shape = std::get_if<md::PhysicsShape>(&node.value)) {

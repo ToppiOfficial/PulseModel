@@ -29,9 +29,9 @@ namespace pulse::mdlasm {
 
 namespace limits = pulse::limits;
 
-inline constexpr int kFormatVersion = 10;
+inline constexpr int kFormatVersion = 11;
 // The oldest format read; Studio mirrors it as CompilerOldestFormat (assembly.cpp).
-inline constexpr std::uint32_t kOldestFormat = 10;
+inline constexpr std::uint32_t kOldestFormat = 11;
 
 using Uid = std::uint64_t;
 
@@ -400,6 +400,8 @@ struct PhysicsPair
     bool collide = true;
 };
 
+// A shape of the Physics Shape category, or a joint, body override or collision pair of Physics Definition. They share
+// one list.
 struct PhysicsNode
 {
     Uid uid = 0;
@@ -409,6 +411,7 @@ struct PhysicsNode
     Uid folder = 0;
     bool userEnabled = true;
 
+    bool isShape() const { return std::holds_alternative<PhysicsShape>(value); }
 };
 
 struct PhysicsSettings
@@ -553,9 +556,9 @@ enum class PrefabKind : std::uint32_t { Joints, Physics, Assembly };
 enum class PrefabScope : std::uint32_t
 {
     All, Meshes, ModelGroups, MaterialMarkup, Lods, Skeleton, ProceduralBones, Attachments, Eyeballs, Hitboxes, Physics,
-    TextureGroups, Jigglebones, IkData, BoneMarkup
+    TextureGroups, Jigglebones, IkData, BoneMarkup, PhysicsShapes
 };
-inline constexpr std::uint32_t kPrefabScopeLast = std::uint32_t(PrefabScope::BoneMarkup);
+inline constexpr std::uint32_t kPrefabScopeLast = std::uint32_t(PrefabScope::PhysicsShapes);
 
 // The category an entry is listed in.
 inline PrefabScope MarkupScope(const BoneMarkupNode& node)
@@ -699,9 +702,14 @@ struct FlexSplit
 enum class FolderKind : std::uint32_t
 {
     Mesh, ModelGroup, BoneDefinition, Attachment, HitboxSet, Physics, ProceduralBone, TextureGroup, Jigglebone,
-    IkData, BoneMarkup
+    IkData, BoneMarkup, PhysicsShape
 };
-inline constexpr std::uint32_t kFolderKindLast = std::uint32_t(FolderKind::BoneMarkup);
+inline constexpr std::uint32_t kFolderKindLast = std::uint32_t(FolderKind::PhysicsShape);
+
+inline FolderKind PhysicsFolderKind(const PhysicsNode& node)
+{
+    return node.isShape() ? FolderKind::PhysicsShape : FolderKind::Physics;
+}
 
 inline FolderKind MarkupFolderKind(const BoneMarkupNode& node)
 {
@@ -728,6 +736,7 @@ inline std::optional<FolderKind> PrefabFolderKind(PrefabScope scope)
     case PrefabScope::Attachments: return FolderKind::Attachment;
     case PrefabScope::Hitboxes: return FolderKind::HitboxSet;
     case PrefabScope::Physics: return FolderKind::Physics;
+    case PrefabScope::PhysicsShapes: return FolderKind::PhysicsShape;
     default: return std::nullopt;
     }
 }
@@ -904,6 +913,16 @@ struct AnimLink
     int fromSocket = 0, toSocket = 0;
 };
 
+// Settings categories that take their values from an Assembly prefab node (mdlasmprefab.cpp). Stored; append only.
+enum class InheritCategory : std::uint32_t { ModelDefinition, Skeleton, Lods, Physics };
+inline constexpr std::size_t kInheritCategoryCount = 4;
+
+// The prefab node a category inherits from (0 = none) and the field keys it sets itself.
+struct CategoryInherit
+{
+    Uid prefab = 0;
+    std::vector<std::string> overrides;
+};
 
 struct Document
 {
@@ -937,6 +956,8 @@ struct Document
     std::vector<AnimLink> animLinks;
     std::vector<AnimPoseParameter> poseParameters;
     std::vector<Folder> folders;
+    // Indexed by InheritCategory.
+    std::array<CategoryInherit, kInheritCategoryCount> inherits;
 
     // Chunk tags this reader does not know and skipped; reported so nothing is dropped silently.
     std::vector<std::string> unknownChunks;
