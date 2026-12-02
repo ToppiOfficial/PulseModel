@@ -495,7 +495,11 @@ std::vector<Bone> TargetPose(const std::vector<Bone>& skeleton, const std::vecto
             warnings.push_back("bone axes differ on " + bone.name + ": its offset from " +
                                stock[bone.parent].name + " points " + std::to_string(static_cast<int>(angle)) +
                                " degrees from stock, so the clip may place it off");
-        target[i].position = mine.position;
+        // Export noise near the clip compiler's 0.0001 tolerance can round on one
+        // frame only and leave the track non-static, so sub-0.001 deltas stay stock.
+        auto axis = [](float mine, float stock) { return std::abs(mine - stock) < 1e-3f ? stock : mine; };
+        target[i].position = {axis(mine.position.x, bone.position.x), axis(mine.position.y, bone.position.y),
+                              axis(mine.position.z, bone.position.z)};
     }
     return target;
 }
