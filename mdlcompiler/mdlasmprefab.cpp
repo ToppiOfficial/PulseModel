@@ -129,14 +129,6 @@ void ImportDefinition(Document& merged, const Document& source)
     auto& local = merged.definition;
     const auto& from = source.definition;
 
-    if ((!local.eyeEnabled || !local.eyeActive) && from.eyeEnabled && from.eyeActive) {
-        local.eyeEnabled = true;
-        local.eyeActive = true;
-        local.eyePosition = from.eyePosition;
-        local.eyeAutoHeight = from.eyeAutoHeight;
-        local.eyeMaxDeflection = from.eyeMaxDeflection;
-        local.eyeEditorName = from.eyeEditorName;
-    }
     if ((!local.render.present || !local.render.active) && from.render.present && from.render.active) local.render = from.render;
     if ((!local.bboxPresent || !local.bboxSet) && from.bboxPresent && from.bboxSet) {
         local.bboxPresent = local.bboxSet = true;

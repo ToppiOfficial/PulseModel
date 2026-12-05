@@ -140,12 +140,10 @@ bool Definition(Load& l) {
 
     // The eye position is already in model axes; the compile stage applies $scale. A deflection of 30
     // is the engine's own default, which a script leaves unwritten.
-    if (def.eyeEnabled && def.eyeActive) {
-        c.in.eyeposition = def.eyePosition;
-        c.in.eyepositionAutoHeight = def.eyeAutoHeight;
-        if (def.eyeMaxDeflection != 30.0f)
-            c.in.maxEyeDeflection = std::cos(def.eyeMaxDeflection * pm::kDeg2Rad);
-    }
+    c.in.eyeposition = def.eyePosition;
+    c.in.eyepositionAutoHeight = def.eyeAutoHeight;
+    if (def.eyeMaxDeflection != 30.0f)
+        c.in.maxEyeDeflection = std::cos(def.eyeMaxDeflection * pm::kDeg2Rad);
     return true;
 }
 

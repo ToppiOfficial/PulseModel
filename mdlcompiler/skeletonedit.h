@@ -2,7 +2,8 @@
 //
 // The `$skeletonedit { ... }` block of a `$rendermesh`: bone selection plus
 // realign, collapse, create and scale, applied to the render mesh's private
-// Source after `$meshedit`. See docs/skeletonedit.md.
+// Source after `$meshedit`. See docs/skeletonedit.md. Box and sphere selection,
+// merge to and split linear to come only from .mdlasm documents.
 
 #ifndef PULSEMDL_SKELETONEDIT_H
 #define PULSEMDL_SKELETONEDIT_H
@@ -17,16 +18,20 @@ namespace pulse::source {
 
 enum class SkeletonOperation {
     SelectBone, SelectBoneTree, SelectBoneSubstring, InvertSelection, SelectUnskinned,
-    RealignBone, CollapseBone, CreateBone, ScaleBone
+    RealignBone, CollapseBone, CreateBone, ScaleBone,
+    SelectBox, SelectSphere, MergeTo, SplitLinearTo
 };
 
 struct EditSkeletonOperation {
     SkeletonOperation kind = SkeletonOperation::InvertSelection;
     SelectionCombine combine = SelectionCombine::Add;
-    std::string name;   // bone to select / create / scale, or the substring
+    std::string name;   // bone to select / create / scale / merge to, or the substring
     std::string parent; // $createbone; empty = no parent
     Vector3 origin{}, angles{};
     Vector3 scale{1.0f, 1.0f, 1.0f};
+    SelectionVolume volume;           // select box / select sphere, tested against bone origins
+    std::vector<std::string> targets; // split linear to
+    float smoothness = 0.6f;          // split linear to: 0 = hard cut, 1 = full blend
     bool hasOrigin = false, hasAngles = false, worldAxes = false, absolute = false;
     bool affectChildren = false, affectMeshes = false;
     bool keepParents = false;    // $selectunskinnedbones

@@ -64,8 +64,21 @@ enum class MeshOperation {
     SelectWeights, SetWeight, ShiftWeights,
     SelectAll, SelectNone, InvertSelection, DeleteFaces,
     DeleteVertices, Duplicate, ReplaceMaterial, AddMaterialSuffix, FlipNormals, Weld, Inflate,
-    SwitchUV
+    SwitchUV, SelectBox, SelectSphere
 };
+
+// Select box / select sphere region in the source's bind space: an oriented box
+// (center, full size per axis, pitch yaw roll) or a sphere (center, radius).
+struct SelectionVolume {
+    Vector3 center{}, size{1.0f, 1.0f, 1.0f}, angles{};
+    float radius = 1.0f;
+};
+
+// Null when the volume is usable, else what is wrong with it.
+const char* CheckSelectionVolume(const SelectionVolume& volume, bool sphere);
+
+// Points on the surface count as inside.
+bool InsideSelectionVolume(const SelectionVolume& volume, bool sphere, const Vector3& point);
 
 struct EditMeshOperation {
     MeshOperation kind = MeshOperation::SelectAll;
@@ -81,6 +94,7 @@ struct EditMeshOperation {
 
     Vector3 offset{}, angles{};
     std::vector<std::string> materials;
+    SelectionVolume volume;
     float value = 0.5f, thicknessClamp = 0.0f;
     bool replaceSelection = false, hull = true, sharpEdges = false;
     bool selectChildren = false;

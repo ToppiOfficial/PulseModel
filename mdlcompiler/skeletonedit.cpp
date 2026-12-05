@@ -11,6 +11,7 @@
 #include <functional>
 
 #include "math/math.h"
+#include "pulselimits.h"
 
 namespace pulse::source {
 
@@ -137,10 +138,11 @@ void RebindBones(Source& src, const std::vector<pm::matrix3x4>& bnew, const std:
     src.boneToPose = bnew;
 }
 
-// Drops every bone with keep == 0. Influences move to the nearest kept ancestor (merging
-// duplicates) and children are re-parented there, keeping their world pose in every frame.
-// Returns false, naming the bone, when a weighted bone has no kept ancestor.
-bool RemoveBones(Source& src, const std::vector<char>& keep, std::string* failedBone) {
+// Drops every bone with keep == 0. Its influences move to weightTarget[bone] when that is set,
+// else to the nearest kept ancestor (merging duplicates); children re-parent to that ancestor
+// with their world pose kept per frame. Fails, naming the bone, if weights have nowhere to go.
+bool RemoveBones(Source& src, const std::vector<char>& keep, std::string* failedBone,
+                 const std::vector<int>* weightTarget = nullptr) {
     const int n = src.numbones;
 
     std::vector<int> remap(n, -1), target(n, -1);
@@ -157,10 +159,16 @@ bool RemoveBones(Source& src, const std::vector<char>& keep, std::string* failed
         target[i] = b;
     }
 
+    std::vector<int> weightTo = target;
+    if (weightTarget)
+        for (int i = 0; i < n; ++i)
+            if ((*weightTarget)[i] >= 0)
+                weightTo[i] = (*weightTarget)[i];
+
     for (const SrcVertex& v : src.vertex)
         for (int k = 0; k < v.boneweight.numbones; ++k) {
             const int b = v.boneweight.bone[k];
-            if (b >= 0 && b < n && target[b] < 0 && v.boneweight.weight[k] > 0.0f) {
+            if (b >= 0 && b < n && weightTo[b] < 0 && v.boneweight.weight[k] > 0.0f) {
                 *failedBone = src.localBone[b].name;
                 return false;
             }
@@ -217,7 +225,7 @@ bool RemoveBones(Source& src, const std::vector<char>& keep, std::string* failed
         SrcBoneWeight merged;
         for (int k = 0; k < v.boneweight.numbones; ++k) {
             const int b = v.boneweight.bone[k];
-            const int dst = b >= 0 && b < n && target[b] >= 0 ? remap[target[b]] : -1;
+            const int dst = b >= 0 && b < n && weightTo[b] >= 0 ? remap[weightTo[b]] : -1;
             if (dst < 0)
                 continue;
 
@@ -245,6 +253,106 @@ std::vector<char> SkinnedBones(const Source& src) {
                 skinned[b] = 1;
         }
     return skinned;
+}
+
+std::vector<char> KeptBones(const std::vector<char>& selection) {
+    std::vector<char> keep(selection.size());
+    for (size_t i = 0; i < selection.size(); ++i)
+        keep[i] = !selection[i];
+    return keep;
+}
+
+float DistanceSquared(const Vector3& a, const Vector3& b) {
+    const Vector3 d{a.x - b.x, a.y - b.y, a.z - b.z};
+    return d.x * d.x + d.y * d.y + d.z * d.z;
+}
+
+// Moves the weight of every selected bone onto `targets` by distance to their bind origins, the
+// pairwise split of KitsuneTools' Split Linear. Returns how many vertices would pass the
+// influence limit; those are left unchanged.
+size_t SplitWeights(Source& src, const std::vector<char>& selected, const std::vector<int>& targets,
+                    float smoothness) {
+    std::vector<Vector3> centers;
+    for (const int bone : targets)
+        centers.push_back(Translation(src.boneToPose[bone]));
+
+    // Each pair limits influence across its midpoint; the squared-distance difference
+    // varies linearly along the line between the two centers.
+    struct Pair {
+        size_t i, j;
+        float scale;
+    };
+    std::vector<Pair> pairs;
+    if (smoothness > 0.0f)
+        for (size_t i = 0; i < centers.size(); ++i)
+            for (size_t j = i + 1; j < centers.size(); ++j)
+                if (const float d2 = DistanceSquared(centers[i], centers[j]); d2 > 0.0f)
+                    pairs.push_back({i, j, 0.5f / (smoothness * d2)});
+
+    size_t overflow = 0;
+    std::vector<float> distances(centers.size()), shares(centers.size());
+    for (SrcVertex& v : src.vertex) {
+        SrcBoneWeight kept;
+        float moved = 0.0f;
+        for (int k = 0; k < v.boneweight.numbones; ++k) {
+            const int b = v.boneweight.bone[k];
+            if (b >= 0 && b < src.numbones && selected[b]) {
+                moved += v.boneweight.weight[k];
+                continue;
+            }
+            kept.bone[kept.numbones] = b;
+            kept.weight[kept.numbones++] = v.boneweight.weight[k];
+        }
+        if (moved <= 0.0f)
+            continue;
+
+        for (size_t t = 0; t < centers.size(); ++t)
+            distances[t] = DistanceSquared(v.position, centers[t]);
+        if (smoothness > 0.0f) {
+            std::fill(shares.begin(), shares.end(), 1.0f);
+            for (const Pair& pair : pairs) {
+                const float blend = std::clamp(0.5f + (distances[pair.i] - distances[pair.j]) * pair.scale, 0.0f, 1.0f);
+                shares[pair.i] = std::min(shares[pair.i], 1.0f - blend);
+                shares[pair.j] = std::min(shares[pair.j], blend);
+            }
+        } else {
+            size_t nearest = centers.size() - 1;
+            for (size_t t = nearest; t-- > 0;)
+                if (distances[t] < distances[nearest])
+                    nearest = t;
+            std::fill(shares.begin(), shares.end(), 0.0f);
+            shares[nearest] = 1.0f;
+        }
+
+        float total = 0.0f;
+        for (const float share : shares)
+            total += share;
+
+        bool full = false;
+        for (size_t t = 0; t < centers.size() && !full; ++t) {
+            if (shares[t] <= 0.0f)
+                continue;
+            int slot = 0;
+            while (slot < kept.numbones && kept.bone[slot] != targets[t])
+                ++slot;
+            if (slot == kept.numbones) {
+                if (kept.numbones == pulse::limits::kMaxSrcBoneWeights) {
+                    full = true;
+                    continue;
+                }
+                kept.bone[slot] = targets[t];
+                kept.weight[slot] = 0.0f;
+                ++kept.numbones;
+            }
+            kept.weight[slot] += moved * shares[t] / total;
+        }
+        if (full) {
+            ++overflow;
+            continue;
+        }
+        v.boneweight = kept;
+    }
+    return overflow;
 }
 
 // Rigid move of `bone` (and its subtree with affectChildren) to a new global pose.
@@ -386,6 +494,19 @@ bool ApplyEditSkeleton(Source& src, const std::vector<EditSkeletonOperation>& op
                 matches[i] = !needed[i];
             warnEmpty(matches, "$selectunskinnedbones");
             combine(matches);
+        } else if (op.kind == Kind::SelectBox || op.kind == Kind::SelectSphere) {
+            const bool sphere = op.kind == Kind::SelectSphere;
+            const char* selector = sphere ? "select sphere" : "select box";
+            if (!HasPose(src))
+                return fail(std::string(selector) + ": the source has no bind pose");
+            if (const char* problem = CheckSelectionVolume(op.volume, sphere))
+                return fail(std::string(selector) + ": " + problem);
+
+            std::vector<char> matches(src.numbones, 0);
+            for (int i = 0; i < src.numbones; ++i)
+                matches[i] = InsideSelectionVolume(op.volume, sphere, Translation(src.boneToPose[i]));
+            warnEmpty(matches, selector);
+            combine(matches);
         } else if (op.kind == Kind::RealignBone) {
             if (!HasPose(src))
                 return fail("$realignbone: the source has no bind pose");
@@ -393,21 +514,61 @@ bool ApplyEditSkeleton(Source& src, const std::vector<EditSkeletonOperation>& op
                 if (selection[i])
                     RealignOne(src, i, op);
         } else if (op.kind == Kind::CollapseBone) {
-            std::vector<char> keep(src.numbones, 0);
-            int removed = 0;
-            for (int i = 0; i < src.numbones; ++i) {
-                keep[i] = !selection[i];
-                removed += selection[i] ? 1 : 0;
-            }
-            if (removed == 0)
+            if (std::find(selection.begin(), selection.end(), 1) == selection.end())
                 continue;
-            if (removed == src.numbones)
+            if (std::find(selection.begin(), selection.end(), 0) == selection.end())
                 return fail("$collapsebone: cannot collapse every bone");
 
             std::string failedBone;
-            if (!RemoveBones(src, keep, &failedBone))
+            if (!RemoveBones(src, KeptBones(selection), &failedBone))
                 return fail("$collapsebone: bone \"" + failedBone +
                             "\" is skinned and has no parent to take its weights");
+            selection.assign(src.numbones, 0);
+        } else if (op.kind == Kind::MergeTo) {
+            const int target = FindBone(src, op.name);
+            if (target < 0)
+                return fail("merge to: no bone \"" + op.name + "\"");
+            if (selection[target])
+                return fail("merge to: bone \"" + op.name + "\" is selected, so it would be removed");
+            if (std::find(selection.begin(), selection.end(), 1) == selection.end())
+                continue;
+
+            std::vector<int> weightTarget(src.numbones, -1);
+            for (int i = 0; i < src.numbones; ++i)
+                if (selection[i])
+                    weightTarget[i] = target;
+            // Cannot fail: every removed bone has a weight target.
+            std::string failedBone;
+            RemoveBones(src, KeptBones(selection), &failedBone, &weightTarget);
+            selection.assign(src.numbones, 0);
+        } else if (op.kind == Kind::SplitLinearTo) {
+            if (!HasPose(src))
+                return fail("split linear to: the source has no bind pose");
+            if (!std::isfinite(op.smoothness) || op.smoothness < 0.0f || op.smoothness > 1.0f)
+                return fail("split linear to: smoothness must be between 0 and 1");
+
+            std::vector<int> targets;
+            for (const std::string& name : op.targets) {
+                const int bone = FindBone(src, name);
+                if (bone < 0)
+                    return fail("split linear to: no bone \"" + name + "\"");
+                if (selection[bone])
+                    return fail("split linear to: bone \"" + name + "\" is selected, so it would be removed");
+                if (std::find(targets.begin(), targets.end(), bone) != targets.end())
+                    return fail("split linear to: bone \"" + name + "\" is listed twice");
+                targets.push_back(bone);
+            }
+            if (targets.size() < 2)
+                return fail("split linear to: needs at least two target bones");
+            if (std::find(selection.begin(), selection.end(), 1) == selection.end())
+                continue;
+
+            if (const size_t overflow = SplitWeights(src, selection, targets, op.smoothness))
+                return fail("split linear to: " + std::to_string(overflow) + " vertices would pass " +
+                            std::to_string(pulse::limits::kMaxSrcBoneWeights) + " bone influences");
+            // Cannot fail: the removed bones hold no weights after the split.
+            std::string failedBone;
+            RemoveBones(src, KeptBones(selection), &failedBone);
             selection.assign(src.numbones, 0);
         } else if (op.kind == Kind::CreateBone) {
             if (!HasPose(src))

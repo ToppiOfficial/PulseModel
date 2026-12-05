@@ -936,13 +936,40 @@ void FlipNormals(Source& src) {
         std::swap(face.b, face.c);
 }
 
+const char* CheckSelectionVolume(const SelectionVolume& volume, bool sphere) {
+    const auto finite = [](const Vector3& v) {
+        return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+    };
+    if (!finite(volume.center)) return "the center must be finite";
+    if (sphere)
+        return std::isfinite(volume.radius) && volume.radius >= 0.0f ? nullptr
+                                                                     : "the radius must be zero or more";
+    if (!finite(volume.angles)) return "the angles must be finite";
+    if (!finite(volume.size) || volume.size.x < 0.0f || volume.size.y < 0.0f || volume.size.z < 0.0f)
+        return "every size axis must be zero or more";
+    return nullptr;
+}
+
+bool InsideSelectionVolume(const SelectionVolume& volume, bool sphere, const Vector3& point) {
+    const Vector3 offset{point.x - volume.center.x, point.y - volume.center.y, point.z - volume.center.z};
+    if (sphere)
+        return offset.x * offset.x + offset.y * offset.y + offset.z * offset.z <= volume.radius * volume.radius;
+
+    matrix3x4 rotation;
+    pm::AngleMatrixDeg(volume.angles, rotation);
+    const Vector3 local = pm::VectorIRotate(offset, rotation);
+    return std::fabs(local.x) <= volume.size.x * 0.5f && std::fabs(local.y) <= volume.size.y * 0.5f &&
+           std::fabs(local.z) <= volume.size.z * 0.5f;
+}
+
 static const char* OperationPerfName(MeshOperation kind) {
     static const char* const kNames[] = {
         "select stream", "select material", "select mesh", "select mesh by stream",
         "select weights", "set weight", "shift weights",
         "select all", "select none", "invert selection", "delete faces",
-        "delete vertices", "duplicate", "replace material", "flip normals", "weld", "inflate",
-        "switch uv"};
+        "delete vertices", "duplicate", "replace material", "add material suffix", "flip normals", "weld",
+        "inflate", "switch uv", "select box", "select sphere"};
+    static_assert(std::size(kNames) == static_cast<size_t>(MeshOperation::SelectSphere) + 1);
     const size_t i = static_cast<size_t>(kind);
     return i < std::size(kNames) ? kNames[i] : "other";
 }
@@ -982,9 +1009,16 @@ bool ApplyEditMesh(Source& src, MaterialTable& mats,
 
         if (op.kind == MeshOperation::SelectStream || op.kind == MeshOperation::SelectMaterial ||
             op.kind == MeshOperation::SelectMesh || op.kind == MeshOperation::SelectMeshByStream ||
-            op.kind == MeshOperation::SelectWeights) {
+            op.kind == MeshOperation::SelectWeights || op.kind == MeshOperation::SelectBox ||
+            op.kind == MeshOperation::SelectSphere) {
             std::vector<char> matches(selection.size(), 0);
-            if (op.kind == MeshOperation::SelectWeights) {
+            if (op.kind == MeshOperation::SelectBox || op.kind == MeshOperation::SelectSphere) {
+                const bool sphere = op.kind == MeshOperation::SelectSphere;
+                if (const char* problem = CheckSelectionVolume(op.volume, sphere))
+                    return fail(std::string(sphere ? "select sphere: " : "select box: ") + problem);
+                for (size_t i = 0; i < matches.size(); ++i)
+                    matches[i] = InsideSelectionVolume(op.volume, sphere, src.vertex[i].position);
+            } else if (op.kind == MeshOperation::SelectWeights) {
                 std::vector<char> bones(src.numbones, 0);
                 bones[weightBone] = 1;
                 if (op.selectChildren)
@@ -1041,6 +1075,8 @@ bool ApplyEditMesh(Source& src, MaterialTable& mats,
                     : op.kind == MeshOperation::SelectMesh
                         ? (op.contains ? "$selectmeshsubstring" : "$selectmesh")
                     : op.kind == MeshOperation::SelectMeshByStream ? "$selectmeshbystream"
+                    : op.kind == MeshOperation::SelectBox ? "select box"
+                    : op.kind == MeshOperation::SelectSphere ? "select sphere"
                     : "$selectweights";
                 pulse::diag::Location at = pulse::diag::Current();
                 at.line = op.line;

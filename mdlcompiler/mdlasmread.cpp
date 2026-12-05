@@ -149,7 +149,7 @@ bool validOrder(const std::array<DefinitionNode, DefinitionNodeCount>& order)
     return true;
 }
 
-ModelDefinition readDefinition(core::BinaryReader& in)
+ModelDefinition readDefinition(core::BinaryReader& in, std::uint32_t version)
 {
     ModelDefinition d;
     d.name = in.text();
@@ -170,13 +170,16 @@ ModelDefinition readDefinition(core::BinaryReader& in)
     d.eyePosition = readVector(in);
     d.eyeAutoHeight = in.read<bool>();
 
-    // Records saved before the opt-in flag existed treat any eye value as the node being present.
-    d.eyeEnabled = in.remaining() ? in.read<bool>()
-                                  : d.eyeAutoHeight || d.eyePosition.x != 0 || d.eyePosition.y != 0 || d.eyePosition.z != 0;
-    d.eyeActive = in.remaining() ? in.read<bool>() : true;
-    if (in.remaining()) d.eyeEditorName = in.text();
+    // Format 12 and older stored an Eye Definition node (presence, switch, name) and its place before or after
+    // Render Definition. The eye values are kept; the rest is skipped.
+    const bool eyeNode = version < 13;
+    if (eyeNode) {
+        if (in.remaining()) in.read<bool>();
+        if (in.remaining()) in.read<bool>();
+        if (in.remaining()) in.text();
+    }
     if (in.remaining()) d.render = readRenderDefinition(in);
-    if (in.remaining() && in.read<bool>()) std::swap(d.nodeOrder[0], d.nodeOrder[1]);
+    if (eyeNode && in.remaining()) in.read<bool>();
     if (in.remaining()) {
         d.weightFitPoses = in.read<std::int32_t>();
         if (d.weightFitPoses < 0 || d.weightFitPoses > pulse::limits::kMaxWeightFitPoses)
@@ -193,10 +196,21 @@ ModelDefinition readDefinition(core::BinaryReader& in)
     const bool legacyView = d.cbox[0].x != 0 || d.cbox[0].y != 0 || d.cbox[0].z != 0
                          || d.cbox[1].x != 0 || d.cbox[1].y != 0 || d.cbox[1].z != 0;
     d.cboxSet = in.remaining() ? in.read<bool>() : legacyView;
-    if (in.remaining() >= DefinitionNodeCount) {
+    const std::size_t storedNodes = DefinitionNodeCount + (eyeNode ? 1 : 0);
+    if (in.remaining() >= storedNodes) {
+        std::vector<std::uint8_t> stored(storedNodes);
+        for (auto& node : stored) node = in.read<std::uint8_t>();
+        // The Eye Definition was node 0.
+        if (eyeNode) {
+            std::erase(stored, std::uint8_t(0));
+            for (auto& node : stored) --node;
+        }
+
         auto order = d.nodeOrder;
-        for (auto& node : order) node = DefinitionNode(in.read<std::uint8_t>());
-        if (validOrder(order)) d.nodeOrder = order;
+        if (stored.size() == DefinitionNodeCount) {
+            std::ranges::transform(stored, order.begin(), [](std::uint8_t node) { return DefinitionNode(node); });
+            if (validOrder(order)) d.nodeOrder = order;
+        }
     }
     // Records saved before the nodes were opt-in keep the ones that were set.
     if (in.remaining() >= 3) {
@@ -231,10 +245,21 @@ SourceFile readSource(core::BinaryReader& in)
     return source;
 }
 
-source::EditMeshOperation readOperation(core::BinaryReader& in)
+// Select box / select sphere, appended to both operation records in format 12.
+source::SelectionVolume readVolume(core::BinaryReader& in)
+{
+    source::SelectionVolume volume;
+    volume.center = readVector(in);
+    volume.size = readVector(in);
+    volume.angles = readVector(in);
+    volume.radius = in.read<float>();
+    return volume;
+}
+
+source::EditMeshOperation readOperation(core::BinaryReader& in, std::uint32_t version)
 {
     source::EditMeshOperation op;
-    op.kind = readEnum<source::MeshOperation>(in, std::uint32_t(source::MeshOperation::SwitchUV));
+    op.kind = readEnum<source::MeshOperation>(in, std::uint32_t(source::MeshOperation::SelectSphere));
     op.combine = readEnum<source::SelectionCombine>(in, std::uint32_t(source::SelectionCombine::Intersect));
     op.name = in.text();
     op.residualBone = in.text();
@@ -256,13 +281,14 @@ source::EditMeshOperation readOperation(core::BinaryReader& in)
     op.contains = in.read<bool>();
     op.worldAxes = in.read<bool>();
     op.ignoreSelectWarn = in.read<bool>();
+    if (version >= 12) op.volume = readVolume(in);
     return op;
 }
 
-source::EditSkeletonOperation readSkeletonOperation(core::BinaryReader& in)
+source::EditSkeletonOperation readSkeletonOperation(core::BinaryReader& in, std::uint32_t version)
 {
     source::EditSkeletonOperation op;
-    op.kind = readEnum<source::SkeletonOperation>(in, std::uint32_t(source::SkeletonOperation::ScaleBone));
+    op.kind = readEnum<source::SkeletonOperation>(in, std::uint32_t(source::SkeletonOperation::SplitLinearTo));
     op.combine = readEnum<source::SelectionCombine>(in, std::uint32_t(source::SelectionCombine::Intersect));
     op.name = in.text();
     op.parent = in.text();
@@ -278,6 +304,11 @@ source::EditSkeletonOperation readSkeletonOperation(core::BinaryReader& in)
     op.keepParents = in.read<bool>();
     op.selectNew = in.read<bool>();
     op.ignoreSelectWarn = in.read<bool>();
+    if (version >= 12) {
+        op.volume = readVolume(in);
+        for (auto i = in.count(8); i; --i) op.targets.push_back(in.text());
+        op.smoothness = in.read<float>();
+    }
     return op;
 }
 
@@ -307,7 +338,7 @@ source::MeshFilter readFilter(core::BinaryReader& in)
     return filter;
 }
 
-MeshEntry readMesh(core::BinaryReader& in)
+MeshEntry readMesh(core::BinaryReader& in, std::uint32_t version)
 {
     MeshEntry mesh;
     mesh.uid = in.read<Uid>();
@@ -322,9 +353,10 @@ MeshEntry readMesh(core::BinaryReader& in)
         auto& block = edit.editBlocks.emplace_back();
         block.skeleton = in.read<bool>();
         if (block.skeleton) {
-            for (auto ops = in.count(32); ops; --ops) block.skeletonOperations.push_back(readSkeletonOperation(in));
+            for (auto ops = in.count(32); ops; --ops)
+                block.skeletonOperations.push_back(readSkeletonOperation(in, version));
         } else {
-            for (auto ops = in.count(32); ops; --ops) block.operations.push_back(readOperation(in));
+            for (auto ops = in.count(32); ops; --ops) block.operations.push_back(readOperation(in, version));
         }
     }
 
@@ -1446,7 +1478,7 @@ Document readDocument(core::ChunkReader& reader)
                 return;
             }
             if (chunk.type == DefinitionChunk) {
-                readSingle(in, [&](core::BinaryReader& record) { document.definition = readDefinition(record); });
+                readSingle(in, [&](core::BinaryReader& record) { document.definition = readDefinition(record, version); });
                 in.finish();
                 return;
             }
@@ -1471,7 +1503,7 @@ Document readDocument(core::ChunkReader& reader)
             if (chunk.type == SourcesChunk) {
                 readRecords(in, "source", [&](core::BinaryReader& record) { document.sources.push_back(readSource(record)); });
             } else if (chunk.type == MeshesChunk) {
-                readRecords(in, "mesh", [&](core::BinaryReader& record) { document.meshes.push_back(readMesh(record)); });
+                readRecords(in, "mesh", [&](core::BinaryReader& record) { document.meshes.push_back(readMesh(record, version)); });
             } else if (chunk.type == GroupsChunk) {
                 readRecords(in, "model group", [&](core::BinaryReader& record) { document.groups.push_back(readGroup(record)); });
             } else if (chunk.type == TextureGroupsChunk) {

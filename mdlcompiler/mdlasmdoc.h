@@ -91,9 +91,9 @@ struct RenderDefinition
     bool forcePhonemeCrossfade = false;
 };
 
-// The children of Model Definition in outliner order. Eye and Render show only while present.
-enum class DefinitionNode : std::uint8_t { Eye, Render, BoundingBox, ViewBox, LightingOrigin };
-inline constexpr std::size_t DefinitionNodeCount = 5;
+// The children of Model Definition in outliner order, each shown only while present.
+enum class DefinitionNode : std::uint8_t { Render, BoundingBox, ViewBox, LightingOrigin };
+inline constexpr std::size_t DefinitionNodeCount = 4;
 
 // ModelDefinition: model-wide values. `$bbox`, `$cbox` and `$illumposition` are opt-in (off lets the
 // compiler derive them).
@@ -119,15 +119,13 @@ struct ModelDefinition
     math::Vector3 illum;
     std::string illumBone;          // empty = static position
 
-    bool eyeEnabled = false;        // EyeDefinition node present; off writes no eye data
-    bool eyeActive = true;          // the node is switched on
+    // Face Markup band settings; at their defaults they compile the same as no eye data.
     math::Vector3 eyePosition;      // scaled by $scale
     bool eyeAutoHeight = false;
     float eyeMaxDeflection = 30;    // $maxeyedeflection in degrees; 30 is the engine's own default
-    std::string eyeEditorName;
     RenderDefinition render;
-    std::array<DefinitionNode, DefinitionNodeCount> nodeOrder{DefinitionNode::Eye, DefinitionNode::Render,
-        DefinitionNode::BoundingBox, DefinitionNode::ViewBox, DefinitionNode::LightingOrigin};
+    std::array<DefinitionNode, DefinitionNodeCount> nodeOrder{DefinitionNode::Render, DefinitionNode::BoundingBox,
+        DefinitionNode::ViewBox, DefinitionNode::LightingOrigin};
     int weightFitPoses = limits::kWeightFitPoses;
     compile::BoneCullType boneCullMethod = compile::BoneCullType::Aggressive;
     std::string rootBone;           // $root; empty = bone 0
