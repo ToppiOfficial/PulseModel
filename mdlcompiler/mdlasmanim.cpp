@@ -392,7 +392,6 @@ private:
         if (props.noForceLoop) anim.flags |= kNoForceLoop;
         anim.ignorescale = props.ignoreScale;
         anim.noAutoIK = props.noAutoIk;
-        anim.nocull = props.noCull;
 
         if (props.fudgeLoop) {
             anim.fudgeloop = true;

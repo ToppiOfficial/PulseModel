@@ -1,8 +1,10 @@
 // mdlasmprefab.h - Assembly prefabs: the nodes of other .mdlasm / .mdlasm_prefab files merged into a document.
 //
 // Mirrors Studio's libs/modeleditor/src/assembly.cpp, so the compiled model is what the Model Assembler previews:
-// - Local nodes come first, then each enabled Assembly prefab in list order; a prefab in a band imports only that
-//   band's category, one in the Prefabs band imports every category.
+// - Enabled Assembly prefabs merge in Outliner order; a prefab in a band imports only that band's category, one in the
+//   Prefabs band imports every category.
+// - A band prefab's nodes take its row's spot among the local nodes. A Prefabs band one puts its nodes before or after
+//   the local ones by its Import Type. Inherited nodes follow the local ones.
 // - A name already taken by an enabled node (local, or an earlier prefab's import) keeps that node and drops the
 //   prefab's. An enabled folder of the same kind and name drops the prefab folder with everything in it first.
 // - Unnamed nodes, Declare Attachments, Bone Hierarchy and Bone Contents never conflict and always import.

@@ -581,6 +581,12 @@ inline PrefabScope MarkupScope(const BoneMarkupNode& node)
     return PrefabScope::ProceduralBones;
 }
 
+// Where a Prefabs-band Assembly entry's nodes go in every category: after the model's own nodes or before them.
+enum class PrefabImportType : std::uint32_t { Last, First };
+
+// The position of a category prefab listed after every node.
+inline constexpr std::uint32_t kPrefabAtEnd = UINT32_MAX;
+
 // $renamehboxset on a Joints entry: a hitbox set of its file imported under another name.
 struct HitboxSetRename
 {
@@ -604,6 +610,11 @@ struct PrefabNode
     PrefabScope scope = PrefabScope::All;
     Uid folder = 0;
     bool userEnabled = true;
+    // Category Assembly entries: how many of the parent's nodes are listed before this one, folders and prefabs aside.
+    // Its imports take the same spot among them.
+    std::uint32_t position = kPrefabAtEnd;
+    // Prefabs-band Assembly entries only.
+    PrefabImportType importType = PrefabImportType::Last;
 
     bool imports() const { return enabled && (kind == PrefabKind::Assembly ? !path.empty() : source != 0); }
 };
@@ -803,7 +814,7 @@ struct AnimProps
 {
     float fps = 30.0f;
     bool loop = false, snap = false, post = false, noForceLoop = false;
-    bool fudgeLoop = false, noAutoIk = false, noCull = false, ignoreScale = false;
+    bool fudgeLoop = false, noAutoIk = false, ignoreScale = false;
     int startLoop = 0;
     float startLoopPercent = 0.0f;
     int motionType = 0;
@@ -1030,8 +1041,8 @@ void VisitMeshBand(Doc& document, Visit&& visit)
         if (!visited[i]) visit(edits[i]);
 }
 
-// The meshes and Meshes band edits in the order they apply: the band's own as the Outliner lists them, folders
-// expanded, then each Assembly prefab's in merge order (Studio meshBandOrder).
+// The meshes and Meshes band edits in the order they apply, as the Outliner lists them with folders expanded and each
+// Assembly prefab's at its spot (Studio meshBandOrder).
 std::vector<Uid> MeshOrder(const Document& document);
 
 } // namespace pulse::mdlasm

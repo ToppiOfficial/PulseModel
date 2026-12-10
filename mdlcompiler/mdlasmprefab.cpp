@@ -7,6 +7,7 @@
 #include <cctype>
 #include <functional>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <string_view>
@@ -494,40 +495,81 @@ std::filesystem::path ResolvePath(const std::string& stored, const std::filesyst
 bool Merge(Document& document, const std::filesystem::path& ownPath, std::vector<std::filesystem::path> chain,
            PrefabResult& out);
 
-// The nodes of one folder parent in the order the Outliner lists them (Studio visitFolderMembers).
-std::vector<Uid> FolderMembers(const Document& document, FolderKind kind, Uid parent)
+// The nodes of a category directly in `folder` without its Assembly prefabs, in Outliner order (Studio bandNodes).
+// Categories without folders ignore `folder`.
+std::vector<Uid> BandNodes(const Document& document, PrefabScope scope, Uid folder)
 {
-    std::vector<Uid> members;
-    const auto add = [&](const auto& nodes, FolderKind nodesKind) {
+    std::vector<Uid> uids;
+    const auto kind = PrefabFolderKind(scope);
+    const auto add = [&](const auto& nodes) {
+        for (const auto& node : nodes) uids.push_back(node.uid);
+    };
+    const auto addIn = [&](const auto& nodes, FolderKind nodesKind) {
         if (nodesKind != kind) return;
         for (const auto& node : nodes)
-            if (node.folder == parent) members.push_back(node.uid);
+            if (node.folder == folder) uids.push_back(node.uid);
     };
+
+    if (scope == PrefabScope::MaterialMarkup) {
+        add(document.materials.directories);
+        add(document.materials.renames);
+        add(document.materials.collapses);
+    } else if (scope == PrefabScope::Lods) {
+        add(document.lods);
+    } else if (scope == PrefabScope::Eyeballs) {
+        add(document.eyeballs);
+        add(document.eyelids);
+    }
+    if (!kind) return uids;
+
     if (kind == FolderKind::Mesh)
         VisitMeshBand(document, [&](const auto& node) {
-            if (node.folder == parent) members.push_back(node.uid);
+            if (node.folder == folder) uids.push_back(node.uid);
         });
-    add(document.groups, FolderKind::ModelGroup);
-    add(document.textureGroups, FolderKind::TextureGroup);
-    add(document.bones, FolderKind::BoneDefinition);
-    add(document.realigns, FolderKind::BoneDefinition);
-    add(document.hierarchies, FolderKind::BoneDefinition);
-    add(document.boneContents, FolderKind::BoneMarkup);
-    add(document.attachments, FolderKind::Attachment);
-    add(document.hitboxSets, FolderKind::HitboxSet);
+    addIn(document.groups, FolderKind::ModelGroup);
+    addIn(document.textureGroups, FolderKind::TextureGroup);
+    addIn(document.bones, FolderKind::BoneDefinition);
+    addIn(document.realigns, FolderKind::BoneDefinition);
+    addIn(document.hierarchies, FolderKind::BoneDefinition);
+    addIn(document.boneContents, FolderKind::BoneMarkup);
+    addIn(document.attachments, FolderKind::Attachment);
+    addIn(document.hitboxSets, FolderKind::HitboxSet);
     for (const auto& node : document.physicsNodes)
-        if (PhysicsFolderKind(node) == kind && node.folder == parent) members.push_back(node.uid);
+        if (PhysicsFolderKind(node) == kind && node.folder == folder) uids.push_back(node.uid);
     for (const auto& node : document.boneMarkups)
-        if (MarkupFolderKind(node) == kind && node.folder == parent) members.push_back(node.uid);
-    for (const auto& node : document.prefabs)
-        if (node.kind == PrefabKind::Assembly && PrefabFolderKind(node.scope) == kind && node.folder == parent)
-            members.push_back(node.uid);
+        if (MarkupFolderKind(node) == kind && node.folder == folder) uids.push_back(node.uid);
+    return uids;
+}
+
+// BandNodes with the category's Assembly prefabs at their positions.
+std::vector<Uid> BandMembers(const Document& document, PrefabScope scope, Uid folder)
+{
+    const auto own = BandNodes(document, scope, folder);
+    const bool folders = PrefabFolderKind(scope).has_value();
+
+    std::vector<std::pair<std::size_t, Uid>> prefabs;
+    for (const auto& prefab : document.prefabs) {
+        if (prefab.kind != PrefabKind::Assembly || prefab.scope != scope) continue;
+        if (folders && prefab.folder != folder) continue;
+
+        prefabs.emplace_back(std::min<std::size_t>(prefab.position, own.size()), prefab.uid);
+    }
+    std::ranges::stable_sort(prefabs, {}, [](const auto& prefab) { return prefab.first; });
+
+    std::vector<Uid> members;
+    auto next = prefabs.begin();
+    for (std::size_t i = 0; i <= own.size(); ++i) {
+        for (; next != prefabs.end() && next->first == i; ++next) members.push_back(next->second);
+        if (i < own.size()) members.push_back(own[i]);
+    }
     return members;
 }
 
-void PrefabsUnder(const Document& document, FolderKind kind, Uid parent, std::vector<const PrefabNode*>& out)
+// The rows of one category parent in Outliner order, each child folder's rows at its position.
+void AppendBandRows(const Document& document, PrefabScope scope, Uid parent, std::vector<Uid>& out)
 {
-    const auto members = FolderMembers(document, kind, parent);
+    const auto members = BandMembers(document, scope, parent);
+    const auto kind = PrefabFolderKind(scope);
     std::vector<const Folder*> folders;
     for (const auto& folder : document.folders)
         if (folder.kind == kind && folder.parent == parent) folders.push_back(&folder);
@@ -536,29 +578,16 @@ void PrefabsUnder(const Document& document, FolderKind kind, Uid parent, std::ve
 
     auto next = folders.begin();
     for (std::size_t i = 0; i <= members.size(); ++i) {
-        for (; next != folders.end() && position(*next) <= i; ++next) PrefabsUnder(document, kind, (*next)->uid, out);
-        if (i == members.size()) break;
-
-        const auto prefab = std::ranges::find(document.prefabs, members[i], &PrefabNode::uid);
-        if (prefab != document.prefabs.end()) out.push_back(&*prefab);
+        for (; next != folders.end() && position(*next) <= i; ++next) AppendBandRows(document, scope, (*next)->uid, out);
+        if (i < members.size()) out.push_back(members[i]);
     }
 }
 
-// The rows of one Meshes band parent in Outliner order, each child folder's rows at its position.
-void MeshBandRows(const Document& document, Uid parent, std::vector<Uid>& out)
+std::vector<Uid> BandRows(const Document& document, PrefabScope scope)
 {
-    const auto members = FolderMembers(document, FolderKind::Mesh, parent);
-    std::vector<const Folder*> folders;
-    for (const auto& folder : document.folders)
-        if (folder.kind == FolderKind::Mesh && folder.parent == parent) folders.push_back(&folder);
-    const auto position = [&](const Folder* folder) { return std::min<std::size_t>(folder->position, members.size()); };
-    std::ranges::stable_sort(folders, {}, position);
-
-    auto next = folders.begin();
-    for (std::size_t i = 0; i <= members.size(); ++i) {
-        for (; next != folders.end() && position(*next) <= i; ++next) MeshBandRows(document, (*next)->uid, out);
-        if (i < members.size()) out.push_back(members[i]);
-    }
+    std::vector<Uid> rows;
+    AppendBandRows(document, scope, 0, rows);
+    return rows;
 }
 
 // The bands top to bottom with the Prefabs band last; within a band the order its rows are drawn in.
@@ -566,12 +595,10 @@ std::vector<const PrefabNode*> PrefabOrder(const Document& document)
 {
     std::vector<const PrefabNode*> order;
     for (auto scope = std::uint32_t(PrefabScope::Meshes); scope <= kPrefabScopeLast; ++scope) {
-        if (const auto kind = PrefabFolderKind(PrefabScope(scope))) {
-            PrefabsUnder(document, *kind, 0, order);
-            continue;
+        for (const Uid uid : BandRows(document, PrefabScope(scope))) {
+            const auto prefab = std::ranges::find(document.prefabs, uid, &PrefabNode::uid);
+            if (prefab != document.prefabs.end()) order.push_back(&*prefab);
         }
-        for (const auto& node : document.prefabs)
-            if (node.kind == PrefabKind::Assembly && node.scope == PrefabScope(scope)) order.push_back(&node);
     }
     for (const auto& node : document.prefabs)
         if (node.kind == PrefabKind::Assembly && node.scope == PrefabScope::All) order.push_back(&node);
@@ -631,6 +658,116 @@ std::string PrefabLabel(const PrefabNode& node)
     return node.name.empty() ? "Prefab" : "Prefab " + Quoted(node.name);
 }
 
+// Calls `visit(list, own)` for every node list a prefab imports into, with the importing document's own list.
+template<class Visit>
+void VisitImportLists(Document& merged, const Document& local, Visit visit)
+{
+    visit(merged.meshes, local.meshes);
+    visit(merged.meshEdits, local.meshEdits);
+    visit(merged.groups, local.groups);
+    visit(merged.textureGroups, local.textureGroups);
+    visit(merged.materials.directories, local.materials.directories);
+    visit(merged.materials.renames, local.materials.renames);
+    visit(merged.materials.collapses, local.materials.collapses);
+    visit(merged.lods, local.lods);
+    visit(merged.bones, local.bones);
+    visit(merged.realigns, local.realigns);
+    visit(merged.hierarchies, local.hierarchies);
+    visit(merged.boneContents, local.boneContents);
+    visit(merged.boneMarkups, local.boneMarkups);
+    visit(merged.attachments, local.attachments);
+    visit(merged.eyeballs, local.eyeballs);
+    visit(merged.eyelids, local.eyelids);
+    visit(merged.hitboxSets, local.hitboxSets);
+    visit(merged.physicsNodes, local.physicsNodes);
+    visit(merged.prefabs, local.prefabs);
+}
+
+// Where one import's nodes go among the local ones.
+struct ImportSpot
+{
+    // Ahead of every local node and every other import.
+    bool first = false;
+    // The local rows the Outliner lists after the spot; with none the import follows every local node.
+    std::set<Uid> followers;
+    // The size of each list once this import was merged, in VisitImportLists order.
+    std::vector<std::size_t> ends;
+};
+
+ImportSpot SpotOf(const Document& local, const PrefabNode& prefab)
+{
+    ImportSpot spot;
+    if (prefab.scope == PrefabScope::All) {
+        spot.first = prefab.importType == PrefabImportType::First;
+        return spot;
+    }
+
+    const auto rows = BandRows(local, prefab.scope);
+    const auto at = std::ranges::find(rows, prefab.uid);
+    if (at != rows.end()) spot.followers.insert(std::next(at), rows.end());
+    return spot;
+}
+
+// Moves the imports, appended in merge order, to their spots. Local nodes keep their order, and so do the imports
+// sharing a spot.
+void PlaceImports(Document& merged, const Document& local, const std::vector<ImportSpot>& spots)
+{
+    std::size_t listIndex = 0;
+    VisitImportLists(merged, local, [&](auto& list, const auto& own) {
+        // The local index a node sorts at, and whether it is that local node: imports go ahead of it.
+        std::vector<std::pair<std::ptrdiff_t, bool>> keys;
+        for (std::size_t i = 0; i < own.size(); ++i) keys.emplace_back(std::ptrdiff_t(i), true);
+
+        for (const auto& spot : spots) {
+            const auto follower = std::ranges::find_if(own, [&](const auto& node) { return spot.followers.contains(node.uid); });
+            const auto at = spot.first ? std::ptrdiff_t(-1) : follower - own.begin();
+            keys.resize(spot.ends[listIndex], {at, false});
+        }
+        ++listIndex;
+
+        std::vector<std::size_t> order(keys.size());
+        std::iota(order.begin(), order.end(), std::size_t(0));
+        std::ranges::stable_sort(order, {}, [&](std::size_t i) { return keys[i]; });
+
+        std::remove_cvref_t<decltype(list)> sorted;
+        sorted.reserve(list.size());
+        for (const auto i : order) sorted.push_back(std::move(list[i]));
+        list = std::move(sorted);
+    });
+}
+
+// The Meshes band order of the merged document: each import's meshes and band edits take its spot among the local rows.
+struct MeshImports
+{
+    std::vector<Uid> first, inherited, last;
+    // By category prefab node.
+    std::map<Uid, std::vector<Uid>> band;
+};
+
+std::vector<Uid> MergedMeshOrder(const Document& local, const MeshImports& meshes)
+{
+    const auto rows = BandRows(local, PrefabScope::Meshes);
+    const auto own = MeshOrder(local);
+    const std::set<Uid> locals(own.begin(), own.end());
+
+    // Inherited meshes follow the last local row.
+    std::size_t inheritedAt = 0;
+    for (std::size_t i = 0; i < rows.size(); ++i)
+        if (locals.contains(rows[i])) inheritedAt = i + 1;
+
+    auto order = meshes.first;
+    const auto append = [&](const std::vector<Uid>& uids) { order.insert(order.end(), uids.begin(), uids.end()); };
+    for (std::size_t i = 0; i <= rows.size(); ++i) {
+        if (i == inheritedAt) append(meshes.inherited);
+        if (i == rows.size()) break;
+
+        if (locals.contains(rows[i])) order.push_back(rows[i]);
+        else if (const auto found = meshes.band.find(rows[i]); found != meshes.band.end()) append(found->second);
+    }
+    append(meshes.last);
+    return order;
+}
+
 bool Merge(Document& document, const std::filesystem::path& ownPath, std::vector<std::filesystem::path> chain,
            PrefabResult& out)
 {
@@ -655,17 +792,22 @@ bool Merge(Document& document, const std::filesystem::path& ownPath, std::vector
     // Model Definition sits above every band, so the nodes it inherits come before any band's imports.
     if (const auto& file = inherited[std::size_t(InheritCategory::ModelDefinition)]) ImportDefinition(document, *file);
 
-    // Imported meshes and band edits apply after the local ones, each prefab's in its own order.
-    if (!files.empty()) document.mergedMeshOrder = MeshOrder(local);
-    const auto import = [&](const PrefabNode& prefab, const std::shared_ptr<const Document>& file) {
+    // Imports merge by appending, which decides who wins a name; PlaceImports then moves them to their spots.
+    std::vector<ImportSpot> spots;
+    MeshImports meshes;
+    const auto import = [&](const PrefabNode& prefab, const std::shared_ptr<const Document>& file, ImportSpot spot,
+                            std::vector<Uid>& meshOrder) {
         ImportOutliner(document, *file, prefab);
         InheritSources(document, prefab.uid, file);
+
+        VisitImportLists(document, local, [&](const auto& list, const auto&) { spot.ends.push_back(list.size()); });
+        spots.push_back(std::move(spot));
         if (prefab.scope != PrefabScope::All && prefab.scope != PrefabScope::Meshes) return;
 
         ImportMorphSettings(document, *file, true);
         for (const Uid uid : MeshOrder(*file)) {
             const Uid mapped = ImportedNodeUid(prefab.uid, uid);
-            if (document.findMesh(mapped) || document.findMeshEdit(mapped)) document.mergedMeshOrder->push_back(mapped);
+            if (document.findMesh(mapped) || document.findMeshEdit(mapped)) meshOrder.push_back(mapped);
         }
     };
 
@@ -682,9 +824,20 @@ bool Merge(Document& document, const std::filesystem::path& ownPath, std::vector
 
         PrefabNode scoped = node;
         scoped.scope = PrefabScope(scope);
-        import(scoped, found->second);
+        // Inherited nodes follow every local node of their category.
+        import(scoped, found->second, {}, meshes.inherited);
     }
-    for (const auto& [prefab, file] : files) import(*prefab, file);
+    for (const auto& [prefab, file] : files) {
+        auto spot = SpotOf(local, *prefab);
+        auto& meshOrder = prefab->scope != PrefabScope::All ? meshes.band[prefab->uid]
+                          : spot.first                      ? meshes.first
+                                                            : meshes.last;
+        import(*prefab, file, std::move(spot), meshOrder);
+    }
+    if (!files.empty()) {
+        PlaceImports(document, local, spots);
+        document.mergedMeshOrder = MergedMeshOrder(local, meshes);
+    }
 
     for (std::size_t category = 0; category < kInheritCategoryCount; ++category)
         if (const auto& file = inherited[category]) ApplyInheritance(document, *file, InheritCategory(category));
@@ -742,8 +895,7 @@ std::vector<Uid> MeshOrder(const Document& document)
 {
     if (document.mergedMeshOrder) return *document.mergedMeshOrder;
 
-    std::vector<Uid> rows;
-    MeshBandRows(document, 0, rows);
+    auto rows = BandRows(document, PrefabScope::Meshes);
     std::erase_if(rows, [&](Uid uid) { return !document.findMesh(uid) && !document.findMeshEdit(uid); });
     return rows;
 }

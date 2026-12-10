@@ -604,7 +604,7 @@ Eyeball readEyeball(core::BinaryReader& in)
     return eyeball;
 }
 
-PrefabNode readPrefab(core::BinaryReader& in)
+PrefabNode readPrefab(core::BinaryReader& in, std::uint32_t version)
 {
     PrefabNode node;
     node.uid = in.read<Uid>();
@@ -628,6 +628,10 @@ PrefabNode readPrefab(core::BinaryReader& in)
     if (in.remaining()) {
         node.path = in.text();
         node.scope = readEnum<PrefabScope>(in, kPrefabScopeLast);
+    }
+    if (version >= 14) {
+        node.position = in.read<std::uint32_t>();
+        node.importType = readEnum<PrefabImportType>(in, std::uint32_t(PrefabImportType::First));
     }
     if (!node.uid) throw std::runtime_error("Invalid prefab ID.");
     return node;
@@ -741,7 +745,7 @@ AnimProps readAnimProps(core::BinaryReader& in)
     props.noForceLoop = in.read<bool>();
     props.fudgeLoop = in.read<bool>();
     props.noAutoIk = in.read<bool>();
-    props.noCull = in.read<bool>();
+    in.read<bool>(); // unused slot
     props.ignoreScale = in.read<bool>();
     props.startLoop = in.read<std::int32_t>();
     props.startLoopPercent = in.read<float>();
@@ -1600,7 +1604,7 @@ Document readDocument(core::ChunkReader& reader)
             } else if (chunk.type == EyelidsChunk) {
                 readRecords(in, "eyelid", [&](core::BinaryReader& record) { document.eyelids.push_back(readEyelid(record)); });
             } else if (chunk.type == PrefabsChunk) {
-                readRecords(in, "prefab", [&](core::BinaryReader& record) { document.prefabs.push_back(readPrefab(record)); });
+                readRecords(in, "prefab", [&](core::BinaryReader& record) { document.prefabs.push_back(readPrefab(record, version)); });
             } else if (chunk.type == LodsChunk) {
                 readRecords(in, "LOD", [&](core::BinaryReader& record) { document.lods.push_back(readLod(record)); });
             } else if (chunk.type == FlexNodesChunk) {
