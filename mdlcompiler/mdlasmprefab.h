@@ -7,11 +7,12 @@
 //   prefab's. An enabled folder of the same kind and name drops the prefab folder with everything in it first.
 // - Unnamed nodes, Declare Attachments, Bone Hierarchy and Bone Contents never conflict and always import.
 // - The Animation and Flex graphs import only through a Prefab Out or Prefab Flex node.
+// - Imported meshes bring the file's morph splits and wrinkle scales; a local entry for the morph wins.
 // - Embedded sources stay in the prefab file; the merged document's findSource reaches them (inheritedSources).
 // - Prefab paths are relative to the file holding the node; a prefab's own prefabs resolve against its folder.
-// - A settings category (Model Definition, Skeleton, LODs, Physics Definition) may inherit from an enabled Assembly
-//   prefab node: its fields not overridden come from that file, and Model Definition imports the file's Eye, Render,
-//   Bounding Box, View Box and Lighting Origin as regular nodes ahead of every band.
+// - Every category may inherit from an enabled Assembly prefab node: its fields not overridden come from that file,
+//   and the file's nodes of its kind merge ahead of every band's prefabs, unless that prefab node's own scope already
+//   imports them. Model Definition imports the file's Render, Bounding Box, View Box and Lighting Origin.
 
 #ifndef PULSEMODEL_MDLASMPREFAB_H
 #define PULSEMODEL_MDLASMPREFAB_H

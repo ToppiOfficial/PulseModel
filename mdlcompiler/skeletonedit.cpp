@@ -437,13 +437,60 @@ void ScaleOne(Source& src, int bone, const Vector3& scale, bool affectChildren) 
             }
 }
 
+const char* SelectorName(const EditSkeletonOperation& op) {
+    switch (op.kind) {
+    case SkeletonOperation::SelectBone: return "$selectbone";
+    case SkeletonOperation::SelectBoneTree: return "$selectbonetree";
+    case SkeletonOperation::SelectBoneSubstring: return "$selectbonesubstring";
+    case SkeletonOperation::SelectUnskinned: return "$selectunskinnedbones";
+    case SkeletonOperation::SelectBox: return "select box";
+    case SkeletonOperation::SelectSphere: return "select sphere";
+    default: return nullptr;
+    }
+}
+
+// A Meshes band edit step whose bones this mesh lacks, or a bone it would create that the mesh already has.
+bool TargetMissing(const Source& src, const EditSkeletonOperation& op) {
+    switch (op.kind) {
+    case SkeletonOperation::MergeTo:
+    case SkeletonOperation::ScaleBone:
+        return FindBone(src, op.name) < 0;
+    case SkeletonOperation::SplitLinearTo:
+        return std::ranges::any_of(op.targets, [&](const std::string& name) { return FindBone(src, name) < 0; });
+    case SkeletonOperation::CreateBone:
+        return FindBone(src, op.name) >= 0 || (!op.parent.empty() && FindBone(src, op.parent) < 0);
+    default:
+        return false;
+    }
+}
+
 } // namespace
 
-bool ApplyEditSkeleton(Source& src, const std::vector<EditSkeletonOperation>& operations,
-                       std::string* err, int* errorLine) {
-    std::vector<char> selection(src.numbones, 0);
+std::string EditSkeletonMissWarning(const EditSkeletonOperation& op) {
+    if (const char* selector = SelectorName(op)) return std::string("$skeletonedit: ") + selector + ": no bones matched";
 
-    for (const EditSkeletonOperation& op : operations) {
+    switch (op.kind) {
+    case SkeletonOperation::MergeTo:
+        return "$skeletonedit: merge to: no edited mesh has bone \"" + op.name + "\"";
+    case SkeletonOperation::ScaleBone:
+        return "$skeletonedit: $scalebone: no edited mesh has bone \"" + op.name + "\"";
+    case SkeletonOperation::SplitLinearTo:
+        return "$skeletonedit: split linear to: no edited mesh has all of its target bones";
+    case SkeletonOperation::CreateBone:
+        return op.parent.empty() ? std::string()
+                                 : "$skeletonedit: $createbone: no edited mesh has parent bone \"" + op.parent + "\"";
+    default:
+        return {};
+    }
+}
+
+bool ApplyEditSkeleton(Source& src, const std::vector<EditSkeletonOperation>& operations,
+                       std::string* err, int* errorLine, std::vector<char>* reached) {
+    std::vector<char> selection(src.numbones, 0);
+    if (reached) reached->resize(operations.size());
+
+    for (std::size_t step = 0; step < operations.size(); ++step) {
+        const EditSkeletonOperation& op = operations[step];
         auto fail = [&](const std::string& message) {
             *err = message;
             *errorLine = op.line;
@@ -457,12 +504,26 @@ bool ApplyEditSkeleton(Source& src, const std::vector<EditSkeletonOperation>& op
             }
         };
         auto warnEmpty = [&](const std::vector<char>& matches, const char* selector) {
-            if (op.ignoreSelectWarn || std::find(matches.begin(), matches.end(), 1) != matches.end())
+            const bool matchedAny = std::find(matches.begin(), matches.end(), 1) != matches.end();
+            if (reached) {
+                if (matchedAny) (*reached)[step] = 1;
+                return;
+            }
+            if (op.ignoreSelectWarn || matchedAny)
                 return;
             pulse::diag::Location at = pulse::diag::Current();
             at.line = op.line;
             pulse::diag::WarnAtf(at, "$skeletonedit: %s: no bones matched", selector);
         };
+
+        if (reached) {
+            // A bone this mesh already has counts as reached: the edit finds it in place.
+            if (TargetMissing(src, op)) {
+                if (op.kind == SkeletonOperation::CreateBone && FindBone(src, op.name) >= 0) (*reached)[step] = 1;
+                continue;
+            }
+            if (!SelectorName(op)) (*reached)[step] = 1;
+        }
 
         using Kind = SkeletonOperation;
         if (op.kind == Kind::InvertSelection) {

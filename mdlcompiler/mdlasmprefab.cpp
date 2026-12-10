@@ -7,6 +7,7 @@
 #include <cctype>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string_view>
 #include <system_error>
@@ -183,6 +184,9 @@ constexpr InheritField kInheritFields[]{
     DefinitionField<&ModelDefinition::weightFitPoses>(InheritCategory::ModelDefinition, "weightfitposes"),
     DefinitionField<&ModelDefinition::boneCullMethod>(InheritCategory::Skeleton, "bonecull"),
     DefinitionField<&ModelDefinition::rootBone>(InheritCategory::Skeleton, "rootbone"),
+    DefinitionField<&ModelDefinition::eyePosition>(InheritCategory::FaceMarkup, "eyeposition"),
+    DefinitionField<&ModelDefinition::eyeAutoHeight>(InheritCategory::FaceMarkup, "eyeautoheight"),
+    DefinitionField<&ModelDefinition::eyeMaxDeflection>(InheritCategory::FaceMarkup, "eyemaxdeflection"),
     InheritField{InheritCategory::Lods, "allowrootlods", CopyField<&Document::lodSettings, &LodSettings::allowRootLods>},
     PhysicsField<&PhysicsSettings::rootBone>("rootbone"),
     PhysicsField<&PhysicsSettings::autoMass>("automass"),
@@ -205,6 +209,29 @@ constexpr InheritField kInheritFields[]{
     PhysicsField<&PhysicsSettings::frictionHold>("frictionhold"),
     PhysicsField<&PhysicsSettings::frictionOut>("frictionout"),
 };
+
+// The category that imports the nodes of a band; mirrors Studio's inherit.cpp.
+std::optional<InheritCategory> InheritCategoryOf(PrefabScope scope)
+{
+    switch (scope) {
+    case PrefabScope::Meshes: return InheritCategory::Meshes;
+    case PrefabScope::ModelGroups: return InheritCategory::ModelGroups;
+    case PrefabScope::MaterialMarkup: return InheritCategory::MaterialMarkup;
+    case PrefabScope::Lods: return InheritCategory::Lods;
+    case PrefabScope::Skeleton: return InheritCategory::Skeleton;
+    case PrefabScope::ProceduralBones: return InheritCategory::ProceduralBones;
+    case PrefabScope::Attachments: return InheritCategory::Attachments;
+    case PrefabScope::Eyeballs: return InheritCategory::FaceMarkup;
+    case PrefabScope::Hitboxes: return InheritCategory::Hitboxes;
+    case PrefabScope::Physics: return InheritCategory::Physics;
+    case PrefabScope::TextureGroups: return InheritCategory::TextureGroups;
+    case PrefabScope::Jigglebones: return InheritCategory::Jigglebones;
+    case PrefabScope::IkData: return InheritCategory::IkData;
+    case PrefabScope::BoneMarkup: return InheritCategory::BoneMarkup;
+    case PrefabScope::PhysicsShapes: return InheritCategory::PhysicsShapes;
+    default: return std::nullopt;
+    }
+}
 
 // Copies every field of `category` the document does not override from the prefab file.
 void ApplyInheritance(Document& document, const Document& from, InheritCategory category)
@@ -233,9 +260,11 @@ void ImportOutliner(Document& merged, const Document& source, const PrefabNode& 
     importer.Folders(scope);
     if (scope == PrefabScope::All) ImportDefinition(merged, source);
 
-    if (has(PrefabScope::Meshes))
+    if (has(PrefabScope::Meshes)) {
         importer.Nodes(merged.meshes, source.meshes, [](const MeshEntry& mesh) { return mesh.edit.name; },
                        [&](MeshEntry& mesh) { mesh.source = importer.Mapped(mesh.source); });
+        importer.Nodes(merged.meshEdits, source.meshEdits, [](const MeshEditNode& node) { return node.editorName; });
+    }
     if (has(PrefabScope::ModelGroups))
         importer.Nodes(merged.groups, source.groups, name, [&](ModelGroup& group) {
             for (auto& choice : group.choices)
@@ -382,6 +411,22 @@ void ImportAnimOut(Document& merged, const AnimNode& node, const Document& sourc
     }
 }
 
+// The splits and wrinkle scales of `source`; an entry already there for the morph wins.
+void ImportMorphSettings(Document& merged, const Document& source, bool withMeshes)
+{
+    const auto import = [&](auto& target, const auto& from) {
+        for (const auto& entry : from) {
+            if (std::ranges::any_of(target, [&](const auto& other) { return SameName(other.morph, entry.morph); })) continue;
+
+            auto copy = entry;
+            copy.imported = withMeshes;
+            target.push_back(std::move(copy));
+        }
+    };
+    import(merged.flexSplits, source.flexSplits);
+    import(merged.flexWrinkles, source.flexWrinkles);
+}
+
 void ImportFlex(Document& merged, const FlexNode& node, const Document& source)
 {
     const auto mapped = [&](Uid uid) { return uid ? ImportedNodeUid(node.uid, uid) : 0; };
@@ -436,12 +481,7 @@ void ImportFlex(Document& merged, const FlexNode& node, const Document& source)
     for (const auto& variable : source.flexLocalVars)
         if (std::ranges::none_of(merged.flexLocalVars, [&](const std::string& other) { return SameName(other, variable); }))
             merged.flexLocalVars.push_back(variable);
-    for (const auto& wrinkle : source.flexWrinkles)
-        if (std::ranges::none_of(merged.flexWrinkles, [&](const FlexWrinkle& other) { return SameName(other.morph, wrinkle.morph); }))
-            merged.flexWrinkles.push_back(wrinkle);
-    for (const auto& split : source.flexSplits)
-        if (std::ranges::none_of(merged.flexSplits, [&](const FlexSplit& other) { return SameName(other.morph, split.morph); }))
-            merged.flexSplits.push_back(split);
+    ImportMorphSettings(merged, source, false);
 }
 
 std::filesystem::path ResolvePath(const std::string& stored, const std::filesystem::path& folder)
@@ -463,7 +503,10 @@ std::vector<Uid> FolderMembers(const Document& document, FolderKind kind, Uid pa
         for (const auto& node : nodes)
             if (node.folder == parent) members.push_back(node.uid);
     };
-    add(document.meshes, FolderKind::Mesh);
+    if (kind == FolderKind::Mesh)
+        VisitMeshBand(document, [&](const auto& node) {
+            if (node.folder == parent) members.push_back(node.uid);
+        });
     add(document.groups, FolderKind::ModelGroup);
     add(document.textureGroups, FolderKind::TextureGroup);
     add(document.bones, FolderKind::BoneDefinition);
@@ -498,6 +541,23 @@ void PrefabsUnder(const Document& document, FolderKind kind, Uid parent, std::ve
 
         const auto prefab = std::ranges::find(document.prefabs, members[i], &PrefabNode::uid);
         if (prefab != document.prefabs.end()) out.push_back(&*prefab);
+    }
+}
+
+// The rows of one Meshes band parent in Outliner order, each child folder's rows at its position.
+void MeshBandRows(const Document& document, Uid parent, std::vector<Uid>& out)
+{
+    const auto members = FolderMembers(document, FolderKind::Mesh, parent);
+    std::vector<const Folder*> folders;
+    for (const auto& folder : document.folders)
+        if (folder.kind == FolderKind::Mesh && folder.parent == parent) folders.push_back(&folder);
+    const auto position = [&](const Folder* folder) { return std::min<std::size_t>(folder->position, members.size()); };
+    std::ranges::stable_sort(folders, {}, position);
+
+    auto next = folders.begin();
+    for (std::size_t i = 0; i <= members.size(); ++i) {
+        for (; next != folders.end() && position(*next) <= i; ++next) MeshBandRows(document, (*next)->uid, out);
+        if (i < members.size()) out.push_back(members[i]);
     }
 }
 
@@ -595,10 +655,36 @@ bool Merge(Document& document, const std::filesystem::path& ownPath, std::vector
     // Model Definition sits above every band, so the nodes it inherits come before any band's imports.
     if (const auto& file = inherited[std::size_t(InheritCategory::ModelDefinition)]) ImportDefinition(document, *file);
 
-    for (auto& [prefab, file] : files) {
-        ImportOutliner(document, *file, *prefab);
-        InheritSources(document, prefab->uid, file);
+    // Imported meshes and band edits apply after the local ones, each prefab's in its own order.
+    if (!files.empty()) document.mergedMeshOrder = MeshOrder(local);
+    const auto import = [&](const PrefabNode& prefab, const std::shared_ptr<const Document>& file) {
+        ImportOutliner(document, *file, prefab);
+        InheritSources(document, prefab.uid, file);
+        if (prefab.scope != PrefabScope::All && prefab.scope != PrefabScope::Meshes) return;
+
+        ImportMorphSettings(document, *file, true);
+        for (const Uid uid : MeshOrder(*file)) {
+            const Uid mapped = ImportedNodeUid(prefab.uid, uid);
+            if (document.findMesh(mapped) || document.findMeshEdit(mapped)) document.mergedMeshOrder->push_back(mapped);
+        }
+    };
+
+    // Inherited categories merge in band order, ahead of every band's own prefabs. A prefab node whose own scope
+    // covers the category imports its nodes itself.
+    for (auto scope = std::uint32_t(PrefabScope::Meshes); scope <= kPrefabScopeLast; ++scope) {
+        const auto category = InheritCategoryOf(PrefabScope(scope));
+        if (!category || !inherited[std::size_t(*category)]) continue;
+
+        const Uid uid = local.inherits[std::size_t(*category)].prefab;
+        const auto found = std::ranges::find_if(files, [&](const auto& entry) { return entry.first->uid == uid; });
+        const PrefabNode& node = *found->first;
+        if (node.scope == PrefabScope::All || node.scope == PrefabScope(scope)) continue;
+
+        PrefabNode scoped = node;
+        scoped.scope = PrefabScope(scope);
+        import(scoped, found->second);
     }
+    for (const auto& [prefab, file] : files) import(*prefab, file);
 
     for (std::size_t category = 0; category < kInheritCategoryCount; ++category)
         if (const auto& file = inherited[category]) ApplyInheritance(document, *file, InheritCategory(category));
@@ -650,6 +736,16 @@ Uid ImportedNodeUid(Uid prefab, Uid original)
     };
     const Uid uid = mix(prefab ^ mix(original));
     return uid ? uid : 1;
+}
+
+std::vector<Uid> MeshOrder(const Document& document)
+{
+    if (document.mergedMeshOrder) return *document.mergedMeshOrder;
+
+    std::vector<Uid> rows;
+    MeshBandRows(document, 0, rows);
+    std::erase_if(rows, [&](Uid uid) { return !document.findMesh(uid) && !document.findMeshEdit(uid); });
+    return rows;
 }
 
 PrefabResult MergePrefabs(Document& document, const std::filesystem::path& ownPath)

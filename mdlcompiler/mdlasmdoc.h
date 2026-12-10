@@ -45,6 +45,8 @@ struct MeshEditBlock
     std::vector<source::EditMeshOperation> operations;
     std::vector<source::EditSkeletonOperation> skeletonOperations;
     std::string editorName;
+
+    std::size_t size() const { return skeleton ? skeletonOperations.size() : operations.size(); }
 };
 
 // The options of one $rendermesh body, in script order.
@@ -140,6 +142,16 @@ struct MeshEntry
     RenderMeshEdit edit;
     Uid folder = 0;
     bool userEnabled = true;
+};
+
+// A Mesh Edit or Skeleton Edit in the Meshes band or a mesh folder instead of under one mesh. It edits every mesh
+// listed before it in MeshOrder, after that mesh's own blocks.
+struct MeshEditNode : MeshEditBlock
+{
+    Uid folder = 0;
+    bool userEnabled = true;
+    // How many meshes of its folder (or the band) the Outliner lists before it; ties keep list order.
+    std::uint32_t position = 0;
 };
 
 // One choice of a body group: the render meshes it draws (fused when several), or blank when none. An empty
@@ -686,6 +698,8 @@ struct FlexWrinkle
 {
     std::string morph;
     float scale = 0.0f;
+    bool source = false;   // keeps the source's own wrinkle over a prefab's scale; writes nothing
+    bool imported = false; // came with a prefab's meshes; not reported when no mesh has the morph
 };
 
 // `$morphsplitstereo <morph> <factor>`: the morph is listed as `<name>L` and `<name>R`. The mesh's own balance is
@@ -694,6 +708,8 @@ struct FlexSplit
 {
     std::string morph;
     float factor = 0.0f;
+    bool split = true;     // false keeps the morph joined over a prefab's split; writes nothing
+    bool imported = false; // came with a prefab's meshes; not reported when no mesh has the morph
 };
 
 
@@ -912,8 +928,12 @@ struct AnimLink
 };
 
 // Settings categories that take their values from an Assembly prefab node (mdlasmprefab.cpp). Stored; append only.
-enum class InheritCategory : std::uint32_t { ModelDefinition, Skeleton, Lods, Physics };
-inline constexpr std::size_t kInheritCategoryCount = 4;
+enum class InheritCategory : std::uint32_t
+{
+    ModelDefinition, Skeleton, Lods, Physics, Meshes, ModelGroups, TextureGroups, MaterialMarkup, BoneMarkup,
+    ProceduralBones, Jigglebones, IkData, Attachments, FaceMarkup, Hitboxes, PhysicsShapes
+};
+inline constexpr std::size_t kInheritCategoryCount = 16;
 
 // The prefab node a category inherits from (0 = none) and the field keys it sets itself.
 struct CategoryInherit
@@ -928,6 +948,7 @@ struct Document
     ModelDefinition definition;
     std::vector<SourceFile> sources;
     std::vector<MeshEntry> meshes;
+    std::vector<MeshEditNode> meshEdits;
     std::vector<ModelGroup> groups;
     std::vector<TextureGroup> textureGroups;
     MaterialMarkup materials;
@@ -963,10 +984,13 @@ struct Document
     // Set by MergePrefabs: the prefab files merged in, kept for the sources they embed, which stay in their file.
     std::vector<std::shared_ptr<const Document>> prefabFiles;
     std::map<Uid, const SourceFile*> inheritedSources; // by the uid the merged nodes reference, nested ones included
+    // Set by MergePrefabs: MeshOrder of the merged document.
+    std::optional<std::vector<Uid>> mergedMeshOrder;
 
     // Also finds the sources inherited from prefab files.
     const SourceFile* findSource(Uid uid) const;
     const MeshEntry* findMesh(Uid uid) const;
+    const MeshEditNode* findMeshEdit(Uid uid) const;
     const Folder* findFolder(Uid uid) const;
     const FlexNode* findFlexNode(Uid uid) const;
     const AnimNode* findAnimNode(Uid uid) const;
@@ -979,6 +1003,36 @@ struct Document
 
 // Reads an .mdlasm. Throws std::runtime_error with a plain message when the file cannot be used.
 Document LoadDocument(const std::string& path);
+
+// Calls `visit` for every mesh and Meshes band edit; within each folder in Outliner order, where an edit follows the
+// first `position` meshes of its folder (Studio visitMeshBand).
+template<class Doc, class Visit>
+void VisitMeshBand(Doc& document, Visit&& visit)
+{
+    auto& edits = document.meshEdits;
+    std::vector<char> visited(edits.size());
+    const auto visitEdits = [&](Uid folder, std::uint32_t meshesBefore) {
+        for (std::size_t i = 0; i < edits.size(); ++i) {
+            if (visited[i] || edits[i].folder != folder || edits[i].position > meshesBefore) continue;
+            visited[i] = true;
+            visit(edits[i]);
+        }
+    };
+
+    std::map<Uid, std::uint32_t> meshCounts;
+    for (auto& mesh : document.meshes) {
+        auto& count = meshCounts[mesh.folder];
+        visitEdits(mesh.folder, count);
+        visit(mesh);
+        ++count;
+    }
+    for (std::size_t i = 0; i < edits.size(); ++i)
+        if (!visited[i]) visit(edits[i]);
+}
+
+// The meshes and Meshes band edits in the order they apply: the band's own as the Outliner lists them, folders
+// expanded, then each Assembly prefab's in merge order (Studio meshBandOrder).
+std::vector<Uid> MeshOrder(const Document& document);
 
 } // namespace pulse::mdlasm
 

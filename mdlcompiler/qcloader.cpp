@@ -868,8 +868,10 @@ source::Source* LoadSource(Ctx& c, const std::string& filename, int line,
 
     if (edit && (!edit->filter.editStreams.empty() || edit->filter.keepMeshIdentity) &&
         (IsSmdPath(filename) || IsFbxPath(filename))) {
-        for (const auto& block : edit->editBlocks)
-            for (const auto& op : block)
+        // A .mdlasm Meshes band edit matches nothing here instead.
+        for (size_t index = 0; index < edit->editBlocks.size(); ++index) {
+            if (index < edit->sharedEditBlocks.size() && edit->sharedEditBlocks[index]) continue;
+            for (const auto& op : edit->editBlocks[index])
                 if (op.kind == source::MeshOperation::SelectStream ||
                     op.kind == source::MeshOperation::SelectMesh ||
                     op.kind == source::MeshOperation::SelectMeshByStream ||
@@ -885,6 +887,7 @@ source::Source* LoadSource(Ctx& c, const std::string& filename, int line,
                     c.Fail(op.line, std::string("$meshedit: ") + selector + " needs a DMX source");
                     return nullptr;
                 }
+        }
     }
 
     if (IsSmdPath(filename)) {
@@ -969,9 +972,14 @@ source::Source* LoadSource(Ctx& c, const std::string& filename, int line,
             return false;
         };
 
-        // a missing UV or $inflate stream is a hard error, unlike $selectdatastream's skip
-        for (const auto& block : edit->editBlocks)
-            for (const auto& op : block) {
+        // a missing UV or $inflate stream is a hard error, unlike $selectdatastream's skip; a .mdlasm Meshes band
+        // edit skips what this mesh lacks instead (ApplyEditMesh)
+        const auto shared = [&](size_t block) {
+            return block < edit->sharedEditBlocks.size() && edit->sharedEditBlocks[block];
+        };
+        for (size_t index = 0; index < edit->editBlocks.size(); ++index) {
+            if (shared(index)) continue;
+            for (const auto& op : edit->editBlocks[index]) {
                 const char* missing = nullptr;
                 std::string missingName;
                 if (op.kind == source::MeshOperation::SwitchUV &&
@@ -998,7 +1006,10 @@ source::Source* LoadSource(Ctx& c, const std::string& filename, int line,
                     return nullptr;
                 }
             }
-        for (auto& block : edit->editBlocks) {
+        }
+        for (size_t index = 0; index < edit->editBlocks.size(); ++index) {
+            if (shared(index)) continue;
+            auto& block = edit->editBlocks[index];
             block.erase(std::remove_if(block.begin(), block.end(), [&](const auto& op) {
                 if (op.kind != source::MeshOperation::SelectStream) return false;
 
@@ -1317,18 +1328,25 @@ bool ApplyRenderMesh(Ctx& c, int startLine, const std::string& name, const std::
     }
 
     // $meshedit and $skeletonedit blocks run interleaved, in script order
-    for (const auto& [isSkeleton, index] : edit.editOrder) {
+    for (size_t step = 0; step < edit.editOrder.size(); ++step) {
+        const auto [isSkeleton, index] = edit.editOrder[step];
+        std::vector<char>* tally = step < edit.sharedReach.size() ? edit.sharedReach[step] : nullptr;
+        std::vector<char> reached;
         std::string editError;
         int errorLine = startLine;
         if (isSkeleton) {
             PULSE_PERF("rendermesh", "$skeletonedit");
-            if (!source::ApplyEditSkeleton(*src, edit.skeletonBlocks[index], &editError, &errorLine))
+            if (!source::ApplyEditSkeleton(*src, edit.skeletonBlocks[index], &editError, &errorLine,
+                                           tally ? &reached : nullptr))
                 return c.Fail(errorLine, "$rendermesh \"" + name + "\": " + editError);
         } else {
             PULSE_PERF("rendermesh", "$meshedit");
-            if (!source::ApplyEditMesh(*src, c.in.mats, edit.editBlocks[index], &editError, &errorLine))
+            if (!source::ApplyEditMesh(*src, c.in.mats, edit.editBlocks[index], &editError, &errorLine,
+                                       tally ? &reached : nullptr))
                 return c.Fail(errorLine, "$rendermesh \"" + name + "\": $meshedit: " + editError);
         }
+        if (tally)
+            for (size_t i = 0; i < reached.size() && i < tally->size(); ++i) (*tally)[i] |= reached[i];
     }
     src->editStreams.clear();
     src->editMeshes.clear();

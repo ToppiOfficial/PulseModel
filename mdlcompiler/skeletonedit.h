@@ -41,8 +41,13 @@ struct EditSkeletonOperation {
 };
 
 // Each block starts with nothing selected. Returns false with *err / *errorLine set on failure.
+// With `reached`, the block is a .mdlasm Meshes band edit applied to one of many meshes (ApplyEditMesh): a bone this
+// mesh lacks skips the step, nothing warns, and reached[i] is set for each step that matched or found its bones here.
 bool ApplyEditSkeleton(Source& src, const std::vector<EditSkeletonOperation>& operations,
-                       std::string* err, int* errorLine);
+                       std::string* err, int* errorLine, std::vector<char>* reached = nullptr);
+
+// The warning for a Meshes band edit step that no edited mesh reached; empty for a step that cannot miss.
+std::string EditSkeletonMissWarning(const EditSkeletonOperation& op);
 
 } // namespace pulse::source
 

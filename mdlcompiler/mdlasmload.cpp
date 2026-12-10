@@ -338,8 +338,61 @@ void RequestStreams(source::MeshFilter& filter, const std::vector<std::vector<so
     }
 }
 
+// A Meshes band edit: its block, the label its steps report under, and per step whether any edited mesh reached it.
+struct BandEdit {
+    const md::MeshEditNode* node = nullptr;
+    int line = 0;
+    std::vector<char> reached;
+};
+
+void AppendBlock(MeshEdit& edit, const md::MeshEditBlock& block, int line, std::vector<char>* reach) {
+    if (block.skeleton) {
+        edit.skeletonBlocks.push_back(block.skeletonOperations);
+        for (auto& op : edit.skeletonBlocks.back()) op.line = line;
+        edit.editOrder.emplace_back(true, edit.skeletonBlocks.size() - 1);
+    } else {
+        edit.editBlocks.push_back(block.operations);
+        for (auto& op : edit.editBlocks.back()) op.line = line;
+        edit.editOrder.emplace_back(false, edit.editBlocks.size() - 1);
+        edit.sharedEditBlocks.push_back(reach != nullptr);
+    }
+    edit.sharedReach.push_back(reach);
+}
+
+// The steps of the band edits that no edited mesh matched or found its target in, one warning each.
+void WarnUnreached(Load& l, const std::vector<BandEdit>& edits) {
+    for (const auto& edit : edits) {
+        const auto& block = *edit.node;
+        for (std::size_t i = 0; i < block.size(); ++i) {
+            if (edit.reached[i]) continue;
+
+            const bool quiet = block.ignoreSelectWarn ||
+                (block.skeleton ? block.skeletonOperations[i].ignoreSelectWarn : block.operations[i].ignoreSelectWarn);
+            const auto text = block.skeleton ? source::EditSkeletonMissWarning(block.skeletonOperations[i])
+                                             : source::EditMeshMissWarning(block.operations[i]);
+            if (!quiet && !text.empty()) l.Warn(edit.line, text);
+        }
+    }
+}
+
 bool Meshes(Load& l) {
     Ctx& c = l.c;
+
+    // Each enabled band edit applies to the meshes listed before it, after their own blocks.
+    const auto order = md::MeshOrder(l.d);
+    std::vector<BandEdit> bandEdits;
+    bandEdits.reserve(l.d.meshEdits.size());
+    std::map<md::Uid, std::size_t> bandIndex;
+    for (const md::Uid uid : order) {
+        const md::MeshEditNode* node = l.d.findMeshEdit(uid);
+        if (!node || !node->enabled) continue;
+
+        const std::string kind = node->skeleton ? "Skeleton Edit" : "Mesh Edit";
+        const int line = l.Node("Meshes: " + kind + (node->editorName.empty() ? "" : " " + Quoted(node->editorName)));
+        bandIndex.emplace(uid, bandEdits.size());
+        bandEdits.push_back({node, line, std::vector<char>(node->size())});
+    }
+
     for (const md::MeshEntry& entry : l.d.meshes) {
         if (!entry.enabled) continue;
 
@@ -357,24 +410,24 @@ bool Meshes(Load& l) {
         edit.noMorph = source.noMorph;
         edit.skeletalAwareDecimation = source.skeletalAwareDecimation;
         edit.decimates = source.decimates;
-        for (const md::MeshEditBlock& block : source.editBlocks) {
-            if (!block.enabled) continue;
+        for (const md::MeshEditBlock& block : source.editBlocks)
+            if (block.enabled) AppendBlock(edit, block, line, nullptr);
 
-            if (block.skeleton) {
-                edit.skeletonBlocks.push_back(block.skeletonOperations);
-                for (auto& op : edit.skeletonBlocks.back()) op.line = line;
-                edit.editOrder.emplace_back(true, edit.skeletonBlocks.size() - 1);
-            } else {
-                edit.editBlocks.push_back(block.operations);
-                for (auto& op : edit.editBlocks.back()) op.line = line;
-                edit.editOrder.emplace_back(false, edit.editBlocks.size() - 1);
-            }
+        const auto at = std::ranges::find(order, entry.uid);
+        for (auto uid = at == order.end() ? order.end() : std::next(at); uid != order.end(); ++uid) {
+            const auto found = bandIndex.find(*uid);
+            if (found == bandIndex.end()) continue;
+
+            auto& band = bandEdits[found->second];
+            AppendBlock(edit, *band.node, band.line, &band.reached);
         }
         RequestStreams(edit.filter, edit.editBlocks);
 
         if (!ApplyRenderMesh(c, line, source.name, VirtualName(entry.source, *file), edit))
             return false;
     }
+
+    WarnUnreached(l, bandEdits);
     return true;
 }
 
@@ -1105,7 +1158,11 @@ bool Flex(Load& l) {
     };
 
     for (const md::FlexWrinkle& wrinkle : d.flexWrinkles) {
+        if (wrinkle.source)
+            continue;
         const std::string* morph = spelled(wrinkle.morph);
+        if (!morph && wrinkle.imported)
+            continue;
         if (!morph) {
             l.Warn(l.Node("Wrinkle Scale: " + Quoted(wrinkle.morph)), "names no morph of the model and is ignored");
             continue;
@@ -1117,7 +1174,11 @@ bool Flex(Load& l) {
         c.wrinkleScales.push_back(std::move(option));
     }
     for (const md::FlexSplit& split : d.flexSplits) {
+        if (!split.split)
+            continue;
         const std::string* morph = spelled(split.morph);
+        if (!morph && split.imported)
+            continue;
         if (!morph) {
             l.Warn(l.Node("Morph Split: " + Quoted(split.morph)), "names no morph of the model and is ignored");
             continue;

@@ -587,6 +587,29 @@ std::vector<Vector4> ComputeTangents(const Source& src) {
     return tangents;
 }
 
+// Names the source meshes of selected vertices where any of the streams has no value.
+std::string MissingStreamError(const Source& src, const std::vector<char>& selection,
+                               std::initializer_list<const Source::EditStream*> streams, const std::string& label) {
+    std::vector<char> named(src.editMeshes.size(), 0);
+    std::string meshes;
+    for (size_t i = 0; i < selection.size(); ++i) {
+        if (!selection[i] || i >= src.vertexEditMesh.size()) continue;
+        if (std::all_of(streams.begin(), streams.end(),
+                        [i](const Source::EditStream* s) { return std::isfinite(s->values[i]); }))
+            continue;
+
+        const int mesh = src.vertexEditMesh[i];
+        if (named[mesh]) continue;
+        named[mesh] = 1;
+        const auto& info = src.editMeshes[mesh];
+        meshes += (meshes.empty() ? "\"" : ", \"") + (info.name.empty() ? info.dagName : info.name) + "\"";
+    }
+
+    std::string error = "selected vertices have no " + label;
+    if (!meshes.empty()) error += " (meshes without it: " + meshes + ")";
+    return error;
+}
+
 // Decode a tangent-frame 0..1 RGB stream into a per-vertex push direction.
 bool StreamDirections(const Source& src, const EditMeshOperation& op, const std::vector<char>& selection,
                       std::vector<Vector3>& push, std::string& error) {
@@ -609,7 +632,8 @@ bool StreamDirections(const Source& src, const EditMeshOperation& op, const std:
 
         const float r = channel[0]->values[i], g = channel[1]->values[i], b = channel[2]->values[i];
         if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b)) {
-            error = "selected vertices have no vector stream \"" + op.directionStream + "\"";
+            error = MissingStreamError(src, selection, {channel[0], channel[1], channel[2]},
+                                       "vector stream \"" + op.directionStream + "\"");
             return false;
         }
 
@@ -974,18 +998,83 @@ static const char* OperationPerfName(MeshOperation kind) {
     return i < std::size(kNames) ? kNames[i] : "other";
 }
 
+static const char* SelectorName(const EditMeshOperation& op) {
+    switch (op.kind) {
+    case MeshOperation::SelectStream: return "$selectdatastream";
+    case MeshOperation::SelectMaterial: return op.contains ? "$selectmaterialsubstring" : "$selectmaterial";
+    case MeshOperation::SelectMesh: return op.contains ? "$selectmeshsubstring" : "$selectmesh";
+    case MeshOperation::SelectMeshByStream: return "$selectmeshbystream";
+    case MeshOperation::SelectBox: return "select box";
+    case MeshOperation::SelectSphere: return "select sphere";
+    case MeshOperation::SelectWeights: return "$selectweights";
+    default: return nullptr;
+    }
+}
+
+static bool HasStreamChannels(const Source& src, const std::string& name, int first, int last) {
+    for (int channel = first; channel <= last; ++channel)
+        if (!FindEditStream(src, name, EditStreamKind::Channel, channel)) return false;
+    return true;
+}
+
+// A Meshes band edit step whose bone or stream this mesh lacks; it is skipped here.
+static bool TargetMissing(const Source& src, const EditMeshOperation& op) {
+    switch (op.kind) {
+    case MeshOperation::SetWeight:
+        return FindWeightBone(src, op.name) < 0;
+    case MeshOperation::ShiftWeights:
+        return FindWeightBone(src, op.name) < 0 ||
+               (!op.residualBone.empty() && FindWeightBone(src, op.residualBone) < 0);
+    case MeshOperation::SwitchUV:
+        return !FindEditStream(src, op.name, EditStreamKind::UV, 0) ||
+               !FindEditStream(src, op.name, EditStreamKind::UV, 1);
+    case MeshOperation::Inflate:
+        if (!op.directionStream.empty() && !HasStreamChannels(src, op.directionStream, 0, 2)) return true;
+        if (op.weightStream.empty()) return false;
+        return op.weightChannel < 0 ? !FindEditStream(src, op.weightStream, EditStreamKind::Float, -1)
+                                    : !HasStreamChannels(src, op.weightStream, op.weightChannel, op.weightChannel);
+    default:
+        return false;
+    }
+}
+
+std::string EditMeshMissWarning(const EditMeshOperation& op) {
+    if (const char* selector = SelectorName(op)) return std::string("$meshedit: ") + selector + ": no vertices matched";
+
+    switch (op.kind) {
+    case MeshOperation::SetWeight:
+        return "$meshedit: $setweight: no edited mesh has bone \"" + op.name + "\"";
+    case MeshOperation::ShiftWeights:
+        return "$meshedit: $shiftweights: no edited mesh has bone \"" + op.name + "\"" +
+               (op.residualBone.empty() ? std::string() : " and \"" + op.residualBone + "\"");
+    case MeshOperation::SwitchUV:
+        return "$meshedit: switch uv: no edited mesh has UV stream \"" + op.name + "\"";
+    case MeshOperation::Inflate:
+        return op.directionStream.empty() && op.weightStream.empty()
+            ? std::string() : "$meshedit: inflate: no edited mesh has the streams it names";
+    default:
+        return {};
+    }
+}
+
 bool ApplyEditMesh(Source& src, MaterialTable& mats,
                    const std::vector<EditMeshOperation>& operations,
-                   std::string* err, int* errorLine) {
+                   std::string* err, int* errorLine, std::vector<char>* reached) {
     std::vector<char> selection(src.vertex.size(), 1);
+    if (reached) reached->resize(operations.size());
     bool tangentsDirty = false;
-    for (const auto& op : operations) {
+    for (std::size_t step = 0; step < operations.size(); ++step) {
+        const auto& op = operations[step];
         PULSE_PERF("meshedit", OperationPerfName(op.kind));
         auto fail = [&](const std::string& message) {
             if (err) *err = message;
             if (errorLine) *errorLine = op.line;
             return false;
         };
+        if (reached) {
+            if (TargetMissing(src, op)) continue;
+            if (!SelectorName(op)) (*reached)[step] = 1;
+        }
         if (op.kind == MeshOperation::SelectAll || op.kind == MeshOperation::SelectNone) {
             std::fill(selection.begin(), selection.end(), op.kind == MeshOperation::SelectAll);
             continue;
@@ -1001,7 +1090,7 @@ bool ApplyEditMesh(Source& src, MaterialTable& mats,
             if (src.numbones < 0 || src.localBone.size() != static_cast<size_t>(src.numbones))
                 return fail("invalid source bone table");
             weightBone = FindWeightBone(src, op.name);
-            if (weightBone < 0) return fail("unknown source bone \"" + op.name + "\"");
+            if (weightBone < 0 && !reached) return fail("unknown source bone \"" + op.name + "\"");
             if (op.kind != MeshOperation::ShiftWeights &&
                 (!std::isfinite(op.value) || op.value < 0.0f || op.value > 1.0f))
                 return fail("weight or threshold must be between 0 and 1");
@@ -1019,9 +1108,10 @@ bool ApplyEditMesh(Source& src, MaterialTable& mats,
                 for (size_t i = 0; i < matches.size(); ++i)
                     matches[i] = InsideSelectionVolume(op.volume, sphere, src.vertex[i].position);
             } else if (op.kind == MeshOperation::SelectWeights) {
+                // A Meshes band edit on a mesh without the bone matches nothing.
                 std::vector<char> bones(src.numbones, 0);
-                bones[weightBone] = 1;
-                if (op.selectChildren)
+                if (weightBone >= 0) bones[weightBone] = 1;
+                if (op.selectChildren && weightBone >= 0)
                     for (int i = weightBone + 1; i < src.numbones; ++i) {
                         const int parent = src.localBone[i].parent;
                         if (parent >= 0 && parent < i) bones[i] = bones[parent];
@@ -1037,8 +1127,8 @@ bool ApplyEditMesh(Source& src, MaterialTable& mats,
             } else if (op.kind == MeshOperation::SelectStream) {
                 const Source::EditStream* stream = FindEditStream(
                     src, op.name, op.channel < 0 ? EditStreamKind::Float : EditStreamKind::Channel, op.channel);
-                if (!stream) return fail("no kept mesh has stream \"" + op.name + "\"");
-                for (size_t i = 0; i < matches.size(); ++i)
+                if (!stream && !reached) return fail("no kept mesh has stream \"" + op.name + "\"");
+                for (size_t i = 0; stream && i < matches.size(); ++i)
                     matches[i] = std::isfinite(stream->values[i]) && stream->values[i] >= op.value;
             } else if (op.kind == MeshOperation::SelectMaterial) {
                 std::vector<char> matchedMaterials(mats.materialToTexture.size());
@@ -1068,19 +1158,13 @@ bool ApplyEditMesh(Source& src, MaterialTable& mats,
                     matches[vertex] = matches[vertex] || matchedMeshes[mesh];
             }
 
-            if (!op.ignoreSelectWarn && std::find(matches.begin(), matches.end(), 1) == matches.end()) {
-                const char* selector = op.kind == MeshOperation::SelectStream ? "$selectdatastream"
-                    : op.kind == MeshOperation::SelectMaterial
-                        ? (op.contains ? "$selectmaterialsubstring" : "$selectmaterial")
-                    : op.kind == MeshOperation::SelectMesh
-                        ? (op.contains ? "$selectmeshsubstring" : "$selectmesh")
-                    : op.kind == MeshOperation::SelectMeshByStream ? "$selectmeshbystream"
-                    : op.kind == MeshOperation::SelectBox ? "select box"
-                    : op.kind == MeshOperation::SelectSphere ? "select sphere"
-                    : "$selectweights";
+            const bool matchedAny = std::find(matches.begin(), matches.end(), 1) != matches.end();
+            if (reached) {
+                if (matchedAny) (*reached)[step] = 1;
+            } else if (!op.ignoreSelectWarn && !matchedAny) {
                 pulse::diag::Location at = pulse::diag::Current();
                 at.line = op.line;
-                pulse::diag::WarnAtf(at, "$meshedit: %s: no vertices matched", selector);
+                pulse::diag::WarnAtf(at, "$meshedit: %s: no vertices matched", SelectorName(op));
             }
 
             for (size_t i = 0; i < selection.size(); ++i) {
@@ -1165,7 +1249,8 @@ bool ApplyEditMesh(Source& src, MaterialTable& mats,
             if (!uv[0] || !uv[1]) return fail("no kept mesh has UV stream \"" + op.name + "\"");
             for (size_t i = 0; i < selection.size(); ++i)
                 if (selection[i] && (!std::isfinite(uv[0]->values[i]) || !std::isfinite(uv[1]->values[i])))
-                    return fail("selected vertices have no UV stream \"" + op.name + "\"");
+                    return fail(MissingStreamError(src, selection, {uv[0], uv[1]},
+                                                   "UV stream \"" + op.name + "\""));
             for (size_t i = 0; i < selection.size(); ++i)
                 if (selection[i]) src.vertex[i].texcoord = {uv[0]->values[i], uv[1]->values[i]};
             tangentsDirty = true;
@@ -1210,7 +1295,8 @@ bool ApplyEditMesh(Source& src, MaterialTable& mats,
                 distance[i] *= op.value;
                 if (weight && selection[i]) {
                     if (!std::isfinite(weight->values[i]))
-                        return fail("selected vertices have no stream \"" + op.weightStream + "\"");
+                        return fail(MissingStreamError(src, selection, {weight},
+                                                       "stream \"" + op.weightStream + "\""));
                     distance[i] *= weight->values[i];
                 }
                 const auto& p = src.vertex[i].position;

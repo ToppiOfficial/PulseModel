@@ -52,6 +52,10 @@ struct MeshEdit {
     std::vector<std::vector<source::EditMeshOperation>> editBlocks;
     std::vector<std::vector<source::EditSkeletonOperation>> skeletonBlocks;
     std::vector<std::pair<bool, size_t>> editOrder; // (is skeleton, block index), script order
+    // .mdlasm Meshes band edits copied onto this mesh: per editOrder entry the reach tally the block fills
+    // (ApplyEditMesh `reached`), null for the mesh's own; and per editBlocks entry whether it is such a copy.
+    std::vector<std::vector<char>*> sharedReach;
+    std::vector<char> sharedEditBlocks;
     bool noMorph = false;
     bool skeletalAwareDecimation = false; // $use_skeletalaware_decimation
     // $decimate / $decimatemesh in script order: (factor, face tag or -1 = all)

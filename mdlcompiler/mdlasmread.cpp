@@ -94,6 +94,10 @@ constexpr std::uint32_t InheritsChunk = tag('I', 'N', 'H', 'R');
 constexpr std::uint32_t GraphViewsChunk = tag('G', 'V', 'E', 'W');
 // Editor-only node comments; nothing in it compiles.
 constexpr std::uint32_t NotesChunk = tag('N', 'O', 'T', 'E');
+// Meshes band edits (MeshEditNode).
+constexpr std::uint32_t MeshEditsChunk = tag('M', 'E', 'D', 'T');
+// Editor-only compile output folder; Studio moves the compiled files, nothing in it compiles.
+constexpr std::uint32_t CompileTargetChunk = tag('O', 'U', 'T', 'P');
 
 enum class MaterialRecord : std::uint32_t { Directory, Rename, Collapse };
 
@@ -390,6 +394,25 @@ MeshEntry readMesh(core::BinaryReader& in, std::uint32_t version)
         for (auto& op : block.skeletonOperations) op.ignoreSelectWarn = block.ignoreSelectWarn;
     }
     return mesh;
+}
+
+MeshEditNode readMeshEditNode(core::BinaryReader& in, std::uint32_t version)
+{
+    MeshEditNode node;
+    node.uid = in.read<Uid>();
+    if (!node.uid) throw std::runtime_error("Invalid mesh edit id.");
+    node.enabled = in.read<bool>();
+    node.ignoreSelectWarn = in.read<bool>();
+    node.skeleton = in.read<bool>();
+    if (node.skeleton) {
+        for (auto ops = in.count(32); ops; --ops) node.skeletonOperations.push_back(readSkeletonOperation(in, version));
+        for (auto& op : node.skeletonOperations) op.ignoreSelectWarn = node.ignoreSelectWarn;
+    } else {
+        for (auto ops = in.count(32); ops; --ops) node.operations.push_back(readOperation(in, version));
+    }
+    node.editorName = in.text();
+    node.position = in.read<std::uint32_t>();
+    return node;
 }
 
 ModelGroup readGroup(core::BinaryReader& in)
@@ -1288,7 +1311,10 @@ void attachFolders(Document& document, const std::vector<StoredFolder>& stored)
     };
     for (const auto& [folder, members] : stored) {
         switch (folder.kind) {
-        case FolderKind::Mesh: assign(document.meshes, folder.uid, members); break;
+        case FolderKind::Mesh:
+            assign(document.meshes, folder.uid, members);
+            assign(document.meshEdits, folder.uid, members);
+            break;
         case FolderKind::ModelGroup: assign(document.groups, folder.uid, members); break;
         case FolderKind::TextureGroup: assign(document.textureGroups, folder.uid, members); break;
         case FolderKind::BoneDefinition:
@@ -1391,7 +1417,7 @@ void readMaterialRecord(core::BinaryReader& in, MaterialMarkup& materials)
 template<class Visit>
 void visitFolderMembers(Document& document, Visit&& visit)
 {
-    for (auto& node : document.meshes) visit(node, FolderKind::Mesh);
+    VisitMeshBand(document, [&](auto& node) { visit(node, FolderKind::Mesh); });
     for (auto& node : document.groups) visit(node, FolderKind::ModelGroup);
     for (auto& node : document.textureGroups) visit(node, FolderKind::TextureGroup);
     for (auto& node : document.bones) visit(node, FolderKind::BoneDefinition);
@@ -1440,7 +1466,7 @@ bool known(std::uint32_t type)
            type == LodsChunk || type == LodSettingsChunk || type == FlexNodesChunk || type == FlexLinksChunk ||
            type == FlexWrinklesChunk || type == FlexVarsChunk || type == FlexSplitsChunk || type == AnimNodesChunk ||
            type == AnimLinksChunk || type == PoseParamsChunk || type == RealignsChunk || type == HierarchiesChunk ||
-           type == BoneContentsChunk || type == TextureGroupsChunk || type == InheritsChunk;
+           type == BoneContentsChunk || type == TextureGroupsChunk || type == InheritsChunk || type == MeshEditsChunk;
 }
 
 Document readDocument(core::ChunkReader& reader)
@@ -1456,7 +1482,7 @@ Document readDocument(core::ChunkReader& reader)
         throw std::runtime_error("This model assembly uses an older format. Open and save it in PulseStudio.");
 
     for (const auto& chunk : reader.chunks()) {
-        if (chunk.type == GraphViewsChunk || chunk.type == NotesChunk) continue;
+        if (chunk.type == GraphViewsChunk || chunk.type == NotesChunk || chunk.type == CompileTargetChunk) continue;
         if (!known(chunk.type)) {
             if (chunk.flags & core::ChunkRequired)
                 throw std::runtime_error("This model assembly needs a newer PulseModel (section \"" +
@@ -1504,6 +1530,12 @@ Document readDocument(core::ChunkReader& reader)
                 readRecords(in, "source", [&](core::BinaryReader& record) { document.sources.push_back(readSource(record)); });
             } else if (chunk.type == MeshesChunk) {
                 readRecords(in, "mesh", [&](core::BinaryReader& record) { document.meshes.push_back(readMesh(record, version)); });
+            } else if (chunk.type == MeshEditsChunk) {
+                readRecords(in, "mesh edit", [&](core::BinaryReader& record) {
+                    auto node = readMeshEditNode(record, version);
+                    if (document.findMeshEdit(node.uid)) throw std::runtime_error("Duplicate mesh edit ID.");
+                    document.meshEdits.push_back(std::move(node));
+                });
             } else if (chunk.type == GroupsChunk) {
                 readRecords(in, "model group", [&](core::BinaryReader& record) { document.groups.push_back(readGroup(record)); });
             } else if (chunk.type == TextureGroupsChunk) {
@@ -1583,6 +1615,7 @@ Document readDocument(core::ChunkReader& reader)
                     wrinkle.morph = record.text();
                     wrinkle.scale = record.read<float>();
                     if (!std::isfinite(wrinkle.scale)) throw std::runtime_error("Invalid wrinkle scale.");
+                    if (record.remaining()) wrinkle.source = record.read<bool>();
                     document.flexWrinkles.push_back(std::move(wrinkle));
                 });
             } else if (chunk.type == FlexSplitsChunk) {
@@ -1591,6 +1624,7 @@ Document readDocument(core::ChunkReader& reader)
                     split.morph = record.text();
                     split.factor = record.read<float>();
                     if (!std::isfinite(split.factor)) throw std::runtime_error("Invalid morph split factor.");
+                    if (record.remaining()) split.split = record.read<bool>();
                     document.flexSplits.push_back(std::move(split));
                 });
             } else if (chunk.type == AnimNodesChunk) {
@@ -1640,6 +1674,7 @@ Document readDocument(core::ChunkReader& reader)
         for (auto& node : nodes) node.userEnabled = node.enabled;
     };
     keepOwnSwitch(document.meshes);
+    keepOwnSwitch(document.meshEdits);
     keepOwnSwitch(document.groups);
     keepOwnSwitch(document.textureGroups);
     keepOwnSwitch(document.bones);
@@ -1671,6 +1706,12 @@ const MeshEntry* Document::findMesh(Uid uid) const
 {
     const auto found = std::ranges::find(meshes, uid, &MeshEntry::uid);
     return found == meshes.end() ? nullptr : &*found;
+}
+
+const MeshEditNode* Document::findMeshEdit(Uid uid) const
+{
+    const auto found = std::ranges::find(meshEdits, uid, &MeshEditNode::uid);
+    return found == meshEdits.end() ? nullptr : &*found;
 }
 
 const Folder* Document::findFolder(Uid uid) const

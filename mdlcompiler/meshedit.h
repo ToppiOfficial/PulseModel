@@ -104,9 +104,15 @@ struct EditMeshOperation {
     int line = 0;
 };
 
+// With `reached`, the block is a .mdlasm Meshes band edit applied to one of many meshes: a bone or stream this mesh
+// lacks selects nothing or skips the step instead of failing, nothing warns, and reached[i] is set for each step that
+// matched or found its target here. The caller warns once for the steps no mesh reached (EditMeshMissWarning).
 bool ApplyEditMesh(Source& src, MaterialTable& mats,
                    const std::vector<EditMeshOperation>& operations,
-                   std::string* err, int* errorLine);
+                   std::string* err, int* errorLine, std::vector<char>* reached = nullptr);
+
+// The warning for a Meshes band edit step that no edited mesh reached; empty for a step that cannot miss.
+std::string EditMeshMissWarning(const EditMeshOperation& op);
 
 // $wrinklescale <morph> <scale> - what dmxedit's SetWrinkleScale would have
 // baked into the DMX, minus the controller argument: wrinkle bakes per morph,

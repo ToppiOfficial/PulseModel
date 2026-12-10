@@ -1290,7 +1290,8 @@ bool LoadMesh(const LoadMeshInfo& info, const dmx::Element* dag, const dmx::Elem
     { PULSE_PERF("mesh", "LoadVertices");
       LoadVertices(info, dag, bindState, mat, nBoneAssign, normals); }
 
-    if (info.filter && info.filter->keepMeshIdentity) {
+    // stream edits keep identity too, so a missing stream error can name the mesh
+    if (info.filter && (info.filter->keepMeshIdentity || !info.filter->editStreams.empty())) {
         const int meshIndex = static_cast<int>(info.source->editMeshes.size());
         Source::EditMeshInfo identity{mesh->name, dag->name, {}};
         const auto* format = bindState->GetStringArray("vertexFormat");
