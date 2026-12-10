@@ -138,6 +138,43 @@ void RebindBones(Source& src, const std::vector<pm::matrix3x4>& bnew, const std:
     src.boneToPose = bnew;
 }
 
+// The first skinned bone whose weights have no destination, or -1.
+int StrandedBone(const Source& src, const std::vector<int>& weightTo) {
+    const int n = static_cast<int>(weightTo.size());
+    for (const SrcVertex& v : src.vertex)
+        for (int k = 0; k < v.boneweight.numbones; ++k) {
+            const int b = v.boneweight.bone[k];
+            if (b >= 0 && b < n && weightTo[b] < 0 && v.boneweight.weight[k] > 0.0f)
+                return b;
+        }
+    return -1;
+}
+
+// Re-points every influence from bone b to newIndex[b], merging duplicates and dropping -1.
+void MoveWeights(Source& src, const std::vector<int>& newIndex) {
+    const int n = static_cast<int>(newIndex.size());
+    for (SrcVertex& v : src.vertex) {
+        SrcBoneWeight merged;
+        for (int k = 0; k < v.boneweight.numbones; ++k) {
+            const int b = v.boneweight.bone[k];
+            const int dst = b >= 0 && b < n ? newIndex[b] : -1;
+            if (dst < 0)
+                continue;
+
+            int slot = 0;
+            while (slot < merged.numbones && merged.bone[slot] != dst)
+                ++slot;
+            if (slot == merged.numbones) {
+                merged.bone[slot] = dst;
+                merged.weight[slot] = 0.0f;
+                ++merged.numbones;
+            }
+            merged.weight[slot] += v.boneweight.weight[k];
+        }
+        v.boneweight = merged;
+    }
+}
+
 // Drops every bone with keep == 0. Its influences move to weightTarget[bone] when that is set,
 // else to the nearest kept ancestor (merging duplicates); children re-parent to that ancestor
 // with their world pose kept per frame. Fails, naming the bone, if weights have nowhere to go.
@@ -165,14 +202,10 @@ bool RemoveBones(Source& src, const std::vector<char>& keep, std::string* failed
             if ((*weightTarget)[i] >= 0)
                 weightTo[i] = (*weightTarget)[i];
 
-    for (const SrcVertex& v : src.vertex)
-        for (int k = 0; k < v.boneweight.numbones; ++k) {
-            const int b = v.boneweight.bone[k];
-            if (b >= 0 && b < n && weightTo[b] < 0 && v.boneweight.weight[k] > 0.0f) {
-                *failedBone = src.localBone[b].name;
-                return false;
-            }
-        }
+    if (const int stranded = StrandedBone(src, weightTo); stranded >= 0) {
+        *failedBone = src.localBone[stranded].name;
+        return false;
+    }
 
     std::vector<pm::matrix3x4> global(n);
     std::vector<SrcBonePose> rebuilt(nKept);
@@ -221,26 +254,11 @@ bool RemoveBones(Source& src, const std::vector<char>& keep, std::string* failed
     src.boneToPose.swap(pose);
     src.numbones = nKept;
 
-    for (SrcVertex& v : src.vertex) {
-        SrcBoneWeight merged;
-        for (int k = 0; k < v.boneweight.numbones; ++k) {
-            const int b = v.boneweight.bone[k];
-            const int dst = b >= 0 && b < n && weightTo[b] >= 0 ? remap[weightTo[b]] : -1;
-            if (dst < 0)
-                continue;
-
-            int slot = 0;
-            while (slot < merged.numbones && merged.bone[slot] != dst)
-                ++slot;
-            if (slot == merged.numbones) {
-                merged.bone[slot] = dst;
-                merged.weight[slot] = 0.0f;
-                ++merged.numbones;
-            }
-            merged.weight[slot] += v.boneweight.weight[k];
-        }
-        v.boneweight = merged;
-    }
+    std::vector<int> newIndex(n, -1);
+    for (int i = 0; i < n; ++i)
+        if (weightTo[i] >= 0)
+            newIndex[i] = remap[weightTo[i]];
+    MoveWeights(src, newIndex);
     return true;
 }
 
@@ -355,6 +373,174 @@ size_t SplitWeights(Source& src, const std::vector<char>& selected, const std::v
     return overflow;
 }
 
+// The bones a (Simple) step lists. With skipMissing, names this source lacks are left out.
+bool ListedBones(const Source& src, const std::vector<std::string>& names, bool skipMissing,
+                 std::vector<int>& bones, std::string* problem) {
+    if (names.empty()) {
+        *problem = "lists no bones";
+        return false;
+    }
+
+    for (const std::string& name : names) {
+        const int bone = FindBone(src, name);
+        if (bone < 0) {
+            if (skipMissing)
+                continue;
+            *problem = "no bone \"" + name + "\"";
+            return false;
+        }
+        if (std::find(bones.begin(), bones.end(), bone) != bones.end()) {
+            *problem = "bone \"" + name + "\" is listed twice";
+            return false;
+        }
+        bones.push_back(bone);
+    }
+    return true;
+}
+
+// RemoveBones for a step that leaves the selection alone: the bones that stay keep their state.
+bool RemoveKeepingSelection(Source& src, const std::vector<char>& removed, std::vector<char>& selection,
+                            std::string* failedBone, const std::vector<int>* weightTarget = nullptr) {
+    if (!RemoveBones(src, KeptBones(removed), failedBone, weightTarget))
+        return false;
+
+    std::vector<char> kept;
+    for (size_t i = 0; i < removed.size(); ++i)
+        if (!removed[i])
+            kept.push_back(selection[i]);
+    selection.swap(kept);
+    return true;
+}
+
+// Moves the origin of `bone` to its midpoint with each of `others` in turn. Meshes stay put.
+void CenterizeBone(Source& src, int bone, const std::vector<int>& others) {
+    Vector3 origin = Translation(src.boneToPose[bone]);
+    for (const int other : others)
+        origin = Lerp(origin, Translation(src.boneToPose[other]), 0.5f);
+
+    std::vector<pm::matrix3x4> pose = src.boneToPose;
+    SetTranslation(pose[bone], origin);
+
+    std::vector<char> moved(src.numbones, 0);
+    moved[bone] = 1;
+    RebindBones(src, pose, moved);
+}
+
+// Merge to bone and merge to parent.
+bool MergeSimple(Source& src, const EditSkeletonOperation& op, bool skipMissing, std::vector<char>& selection,
+                 std::string* problem) {
+    const bool toBone = op.kind == SkeletonOperation::MergeToBone;
+    const int active = toBone ? FindBone(src, op.name) : -1;
+    if (toBone && active < 0) {
+        *problem = op.name.empty() ? std::string("no active bone set") : "no bone \"" + op.name + "\"";
+        return false;
+    }
+
+    std::vector<int> listed;
+    if (!ListedBones(src, op.targets, skipMissing, listed, problem))
+        return false;
+    if (std::find(listed.begin(), listed.end(), active) != listed.end()) {
+        *problem = "the active bone \"" + op.name + "\" is also listed";
+        return false;
+    }
+
+    if (toBone && op.centerize) {
+        if (!HasPose(src)) {
+            *problem = "the source has no bind pose";
+            return false;
+        }
+        CenterizeBone(src, active, listed);
+    }
+
+    std::vector<char> merged(src.numbones, 0);
+    for (const int bone : listed)
+        merged[bone] = 1;
+
+    // To parent: the nearest ancestor that is not listed itself.
+    std::vector<int> weightTo(src.numbones);
+    for (int i = 0; i < src.numbones; ++i) {
+        int to = i;
+        if (merged[i] && toBone)
+            to = active;
+        else
+            while (to >= 0 && merged[to])
+                to = src.localBone[to].parent;
+        weightTo[i] = to;
+    }
+
+    const int stranded = StrandedBone(src, weightTo);
+    if (stranded >= 0) {
+        *problem = "bone \"" + src.localBone[stranded].name + "\" is skinned and has no parent to take its weights";
+        return false;
+    }
+
+    if (op.keepBones) {
+        MoveWeights(src, weightTo);
+        return true;
+    }
+    if (std::find(merged.begin(), merged.end(), 0) == merged.end()) {
+        *problem = "cannot remove every bone";
+        return false;
+    }
+
+    // Cannot fail: no skinned bone is stranded.
+    std::string failedBone;
+    RemoveKeepingSelection(src, merged, selection, &failedBone, &weightTo);
+    return true;
+}
+
+bool SplitSimple(Source& src, const EditSkeletonOperation& op, std::vector<char>& selection,
+                 std::string* problem) {
+    if (!HasPose(src)) {
+        *problem = "the source has no bind pose";
+        return false;
+    }
+    if (!std::isfinite(op.smoothness) || op.smoothness < 0.0f || op.smoothness > 1.0f) {
+        *problem = "split ratio must be between 0 and 1";
+        return false;
+    }
+
+    const int source = FindBone(src, op.name);
+    if (source < 0) {
+        *problem = op.name.empty() ? std::string("no source bone set") : "no bone \"" + op.name + "\"";
+        return false;
+    }
+
+    std::vector<int> targets;
+    if (!ListedBones(src, op.targets, false, targets, problem))
+        return false;
+    if (std::find(targets.begin(), targets.end(), source) != targets.end()) {
+        *problem = "the source bone \"" + op.name + "\" is also listed";
+        return false;
+    }
+    if (targets.size() < 2) {
+        *problem = "needs at least two target bones";
+        return false;
+    }
+
+    std::vector<char> split(src.numbones, 0);
+    split[source] = 1;
+    if (const size_t overflow = SplitWeights(src, split, targets, op.smoothness)) {
+        *problem = std::to_string(overflow) + " vertices would pass " +
+                   std::to_string(pulse::limits::kMaxSrcBoneWeights) + " bone influences";
+        return false;
+    }
+
+    // Cannot fail: the removed bone holds no weights after the split.
+    std::string failedBone;
+    RemoveKeepingSelection(src, split, selection, &failedBone);
+    return true;
+}
+
+const char* SimpleName(SkeletonOperation kind) {
+    switch (kind) {
+    case SkeletonOperation::MergeToBone: return "merge to bone (simple)";
+    case SkeletonOperation::MergeToParent: return "merge to parent (simple)";
+    case SkeletonOperation::SplitLinear: return "split linear (simple)";
+    default: return nullptr;
+    }
+}
+
 // Rigid move of `bone` (and its subtree with affectChildren) to a new global pose.
 void RealignOne(Source& src, int bone, const EditSkeletonOperation& op) {
     const pm::matrix3x4 base = src.boneToPose[bone];
@@ -451,12 +637,22 @@ const char* SelectorName(const EditSkeletonOperation& op) {
 
 // A Meshes band edit step whose bones this mesh lacks, or a bone it would create that the mesh already has.
 bool TargetMissing(const Source& src, const EditSkeletonOperation& op) {
+    const auto missing = [&](const std::string& name) { return FindBone(src, name) < 0; };
+    // A merge runs on whichever listed bones the mesh has; an empty list is left to fail.
+    const bool noneListed = !op.targets.empty() && std::ranges::all_of(op.targets, missing);
+
     switch (op.kind) {
+    case SkeletonOperation::MergeToBone:
+        return missing(op.name) || noneListed;
+    case SkeletonOperation::MergeToParent:
+        return noneListed;
+    case SkeletonOperation::SplitLinear:
+        return missing(op.name) || std::ranges::any_of(op.targets, missing);
     case SkeletonOperation::MergeTo:
     case SkeletonOperation::ScaleBone:
         return FindBone(src, op.name) < 0;
     case SkeletonOperation::SplitLinearTo:
-        return std::ranges::any_of(op.targets, [&](const std::string& name) { return FindBone(src, name) < 0; });
+        return std::ranges::any_of(op.targets, missing);
     case SkeletonOperation::CreateBone:
         return FindBone(src, op.name) >= 0 || (!op.parent.empty() && FindBone(src, op.parent) < 0);
     default:
@@ -476,6 +672,12 @@ std::string EditSkeletonMissWarning(const EditSkeletonOperation& op) {
         return "$skeletonedit: $scalebone: no edited mesh has bone \"" + op.name + "\"";
     case SkeletonOperation::SplitLinearTo:
         return "$skeletonedit: split linear to: no edited mesh has all of its target bones";
+    case SkeletonOperation::MergeToBone:
+        return "$skeletonedit: merge to bone (simple): no edited mesh has bone \"" + op.name + "\" and a listed bone";
+    case SkeletonOperation::MergeToParent:
+        return "$skeletonedit: merge to parent (simple): no edited mesh has a listed bone";
+    case SkeletonOperation::SplitLinear:
+        return "$skeletonedit: split linear (simple): no edited mesh has its source and target bones";
     case SkeletonOperation::CreateBone:
         return op.parent.empty() ? std::string()
                                  : "$skeletonedit: $createbone: no edited mesh has parent bone \"" + op.parent + "\"";
@@ -631,6 +833,14 @@ bool ApplyEditSkeleton(Source& src, const std::vector<EditSkeletonOperation>& op
             std::string failedBone;
             RemoveBones(src, KeptBones(selection), &failedBone);
             selection.assign(src.numbones, 0);
+        } else if (const char* simple = SimpleName(op.kind)) {
+            std::string problem;
+            const bool applied =
+                op.kind == Kind::SplitLinear
+                    ? SplitSimple(src, op, selection, &problem)
+                    : MergeSimple(src, op, reached != nullptr, selection, &problem);
+            if (!applied)
+                return fail(std::string(simple) + ": " + problem);
         } else if (op.kind == Kind::CreateBone) {
             if (!HasPose(src))
                 return fail("$createbone: the source has no bind pose");
