@@ -7,7 +7,7 @@
 //   the local ones by its Import Type. Inherited nodes follow the local ones.
 // - A name already taken by an enabled node (local, or an earlier prefab's import) keeps that node and drops the
 //   prefab's. An enabled folder of the same kind and name drops the prefab folder with everything in it first.
-// - Unnamed nodes, Declare Attachments, Bone Hierarchy and Bone Contents never conflict and always import.
+// - Unnamed nodes, Declare Attachments, Bone Contents, Bone Merge and Always Collapse never conflict and always import.
 // - The Animation and Flex graphs import only through a Prefab Out or Prefab Flex node.
 // - Imported meshes bring the file's morph splits and wrinkle scales; a local entry for the morph wins.
 // - Embedded sources stay in the prefab file; the merged document's findSource reaches them (inheritedSources).

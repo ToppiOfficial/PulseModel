@@ -47,8 +47,8 @@ constexpr std::uint32_t MaterialsChunk = tag('M', 'M', 'R', 'K');
 constexpr std::uint32_t BonesChunk = tag('B', 'D', 'E', 'F');
 
 constexpr std::uint32_t RealignsChunk = tag('R', 'L', 'G', 'N');
-constexpr std::uint32_t HierarchiesChunk = tag('H', 'R', 'C', 'H');
 constexpr std::uint32_t BoneContentsChunk = tag('B', 'C', 'N', 'T');
+constexpr std::uint32_t BoneFlagsChunk = tag('B', 'F', 'L', 'G');
 
 constexpr std::uint32_t AttachmentsChunk = tag('A', 'T', 'T', 'C');
 
@@ -293,8 +293,9 @@ source::EditSkeletonOperation readSkeletonOperation(core::BinaryReader& in, std:
 {
     source::EditSkeletonOperation op;
     // Format 15 used the later numbers for other steps.
-    const auto lastKind = version == 15 ? source::SkeletonOperation::SplitLinearTo
-                                        : source::SkeletonOperation::MergeToParent;
+    const auto lastKind = version >= 17 ? source::SkeletonOperation::SetParent
+                          : version == 15 ? source::SkeletonOperation::SplitLinearTo
+                                          : source::SkeletonOperation::MergeToParent;
     op.kind = readEnum<source::SkeletonOperation>(in, std::uint32_t(lastKind));
     op.combine = readEnum<source::SelectionCombine>(in, std::uint32_t(source::SelectionCombine::Intersect));
     op.name = in.text();
@@ -466,38 +467,30 @@ BoneDefinition readBoneDefinition(core::BinaryReader& in)
     bone.legacyName = in.text();
     bone.enabled = in.read<bool>();
     bone.bone = in.text();
-    bone.boneMerge = in.read<bool>();
-    if (!in.remaining()) return bone;
 
     auto& bind = bone.bind;
-    bind.active = in.read<bool>();
     bind.parent = in.text();
     bind.origin = readVector(in);
     bind.angles = readVector(in);
     bind.unlocked = in.read<bool>();
-    bind.preAligned = in.read<bool>();
-    bind.realignOrigin = readVector(in);
-    bind.realignAngles = readVector(in);
+    bone.owner = in.read<Uid>();
+    bone.poseSet = in.read<bool>();
 
-    if (in.remaining()) bone.doNotCollapse = in.read<bool>();
-    if (in.remaining()) bone.alwaysCollapse = in.read<bool>();
-    if (in.remaining()) bone.noRealign = in.read<bool>();
-
-    for (const auto& v : {bind.origin, bind.angles, bind.realignOrigin, bind.realignAngles})
+    for (const auto& v : {bind.origin, bind.angles})
         if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z))
             throw std::runtime_error("Invalid bone transform.");
     return bone;
 }
 
-HierarchyNode readHierarchy(core::BinaryReader& in)
+BoneFlagNode readBoneFlag(core::BinaryReader& in)
 {
-    HierarchyNode node;
+    BoneFlagNode node;
     node.uid = in.read<Uid>();
-    if (!node.uid) throw std::runtime_error("Invalid hierarchy id.");
+    if (!node.uid) throw std::runtime_error("Invalid bone flag id.");
 
     node.enabled = in.read<bool>();
     node.bone = in.text();
-    node.parent = in.text();
+    node.kind = readEnum<BoneFlag>(in, std::uint32_t(BoneFlag::AlwaysCollapse));
     return node;
 }
 
@@ -1329,13 +1322,15 @@ void attachFolders(Document& document, const std::vector<StoredFolder>& stored)
         case FolderKind::BoneDefinition:
             assign(document.bones, folder.uid, members);
             assign(document.realigns, folder.uid, members);
-            assign(document.hierarchies, folder.uid, members);
             break;
         case FolderKind::Attachment: assign(document.attachments, folder.uid, members); break;
         case FolderKind::HitboxSet: assign(document.hitboxSets, folder.uid, members); break;
         case FolderKind::Physics:
         case FolderKind::PhysicsShape: assign(document.physicsNodes, folder.uid, members); break;
-        case FolderKind::BoneMarkup: assign(document.boneContents, folder.uid, members); break;
+        case FolderKind::BoneMarkup:
+            assign(document.boneContents, folder.uid, members);
+            assign(document.boneFlags, folder.uid, members);
+            break;
         case FolderKind::ProceduralBone:
         case FolderKind::Jigglebone:
         case FolderKind::IkData: assign(document.boneMarkups, folder.uid, members); break;
@@ -1431,8 +1426,8 @@ void visitFolderMembers(Document& document, Visit&& visit)
     for (auto& node : document.textureGroups) visit(node, FolderKind::TextureGroup);
     for (auto& node : document.bones) visit(node, FolderKind::BoneDefinition);
     for (auto& node : document.realigns) visit(node, FolderKind::BoneDefinition);
-    for (auto& node : document.hierarchies) visit(node, FolderKind::BoneDefinition);
     for (auto& node : document.boneContents) visit(node, FolderKind::BoneMarkup);
+    for (auto& node : document.boneFlags) visit(node, FolderKind::BoneMarkup);
     for (auto& node : document.attachments) visit(node, FolderKind::Attachment);
     for (auto& node : document.hitboxSets) visit(node, FolderKind::HitboxSet);
     for (auto& node : document.physicsNodes) visit(node, PhysicsFolderKind(node));
@@ -1474,7 +1469,7 @@ bool known(std::uint32_t type)
            type == BoneMarkupChunk || type == EyeballsChunk || type == EyelidsChunk || type == PrefabsChunk ||
            type == LodsChunk || type == LodSettingsChunk || type == FlexNodesChunk || type == FlexLinksChunk ||
            type == FlexWrinklesChunk || type == FlexVarsChunk || type == FlexSplitsChunk || type == AnimNodesChunk ||
-           type == AnimLinksChunk || type == PoseParamsChunk || type == RealignsChunk || type == HierarchiesChunk ||
+           type == AnimLinksChunk || type == PoseParamsChunk || type == RealignsChunk || type == BoneFlagsChunk ||
            type == BoneContentsChunk || type == TextureGroupsChunk || type == InheritsChunk || type == MeshEditsChunk;
 }
 
@@ -1569,9 +1564,9 @@ Document readDocument(core::ChunkReader& reader)
                     inherit.overrides = readStrings(record);
                     document.inherits[std::size_t(category)] = std::move(inherit);
                 });
-            } else if (chunk.type == HierarchiesChunk) {
-                readRecords(in, "hierarchy", [&](core::BinaryReader& record) {
-                    document.hierarchies.push_back(readHierarchy(record));
+            } else if (chunk.type == BoneFlagsChunk) {
+                readRecords(in, "bone flag", [&](core::BinaryReader& record) {
+                    document.boneFlags.push_back(readBoneFlag(record));
                 });
             } else if (chunk.type == BoneContentsChunk) {
                 readRecords(in, "bone contents", [&](core::BinaryReader& record) {
@@ -1688,8 +1683,8 @@ Document readDocument(core::ChunkReader& reader)
     keepOwnSwitch(document.textureGroups);
     keepOwnSwitch(document.bones);
     keepOwnSwitch(document.realigns);
-    keepOwnSwitch(document.hierarchies);
     keepOwnSwitch(document.boneContents);
+    keepOwnSwitch(document.boneFlags);
     keepOwnSwitch(document.attachments);
     keepOwnSwitch(document.hitboxSets);
     keepOwnSwitch(document.physicsNodes);
@@ -1780,6 +1775,65 @@ void Document::refreshEnabled()
         if (folder && folder->kind != kind) node.folder = 0;
         node.enabled = node.userEnabled && folderActive(node.folder);
     });
+
+    // A nested definition follows the folder of the top-level one around it.
+    for (auto& bone : bones)
+        if (bone.owner) bone.enabled = bone.userEnabled && folderActive(rootDefinition(bone).folder);
+}
+
+const BoneDefinition* Document::findBoneDefinition(Uid uid) const
+{
+    const auto found = std::ranges::find(bones, uid, &BoneDefinition::uid);
+    return found == bones.end() ? nullptr : &*found;
+}
+
+const BoneDefinition& Document::rootDefinition(const BoneDefinition& bone) const
+{
+    const auto* root = &bone;
+    for (auto depth = bones.size(); root->owner && depth; --depth) {
+        const auto* owner = findBoneDefinition(root->owner);
+        if (!owner) break;
+
+        root = owner;
+    }
+    return *root;
+}
+
+const std::string& Document::definedParent(const BoneDefinition& bone) const
+{
+    auto uid = bone.owner;
+    for (auto depth = bones.size(); uid && depth; --depth) {
+        const auto* owner = findBoneDefinition(uid);
+        if (!owner) break;
+        if (owner->targetsBone()) return owner->bone;
+
+        uid = owner->owner;
+    }
+    return bone.bind.parent;
+}
+
+std::vector<const BoneDefinition*> Document::definitionOrder() const
+{
+    std::map<Uid, std::vector<const BoneDefinition*>> nested;
+    std::vector<const BoneDefinition*> pending;
+    for (const auto& bone : bones) {
+        if (bone.owner && findBoneDefinition(bone.owner)) nested[bone.owner].push_back(&bone);
+        else pending.push_back(&bone);
+    }
+    std::ranges::reverse(pending);
+
+    std::vector<const BoneDefinition*> order;
+    order.reserve(bones.size());
+    while (!pending.empty()) {
+        const auto* bone = pending.back();
+        pending.pop_back();
+        order.push_back(bone);
+
+        const auto children = nested.find(bone->uid);
+        if (children != nested.end())
+            pending.insert(pending.end(), children->second.rbegin(), children->second.rend());
+    }
+    return order;
 }
 
 Document LoadDocument(const std::string& path)

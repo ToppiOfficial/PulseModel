@@ -43,12 +43,44 @@ Uid FolderOf(const Node& node)
 }
 
 // Imports one prefab file's nodes into the merged document for one local prefab node.
+// A nested definition whose owner a local one beat sits in that local definition of the same bone.
+void AdoptNestedDefinitions(Document& merged, const Document& source, Uid prefab, std::size_t first)
+{
+    const auto within = [&](Uid uid, Uid ancestor) {
+        for (auto depth = merged.bones.size() + 1; uid && depth; --depth) {
+            if (uid == ancestor) return true;
+
+            const auto* bone = merged.findBoneDefinition(uid);
+            uid = bone ? bone->owner : 0;
+        }
+        return false;
+    };
+
+    for (auto i = first; i < merged.bones.size(); ++i) {
+        const Uid owner = merged.bones[i].owner;
+        if (!owner || merged.findBoneDefinition(owner)) continue;
+
+        const auto beaten = std::ranges::find_if(source.bones, [&](const BoneDefinition& bone) {
+            return ImportedNodeUid(prefab, bone.uid) == owner;
+        });
+        merged.bones[i].owner = 0;
+        if (beaten == source.bones.end()) continue;
+
+        const auto local = std::ranges::find_if(merged.bones, [&](const BoneDefinition& bone) {
+            return bone.enabled && SameName(bone.bone, beaten->bone);
+        });
+        if (local != merged.bones.end() && !within(local->uid, merged.bones[i].uid))
+            merged.bones[i].owner = local->uid;
+    }
+}
+
 class Importer
 {
 public:
     Importer(Document& merged, const Document& source, Uid prefab) : merged_(merged), source_(source), prefab_(prefab) {}
 
     Uid Mapped(Uid uid) const { return uid ? ImportedNodeUid(prefab_, uid) : 0; }
+    bool DroppedFolder(Uid uid) const { return dropped_.contains(uid); }
 
     void Folders(PrefabScope scope)
     {
@@ -279,11 +311,17 @@ void ImportOutliner(Document& merged, const Document& source, const PrefabNode& 
     }
     if (has(PrefabScope::Lods)) importer.Nodes(merged.lods, source.lods, name);
     if (has(PrefabScope::Skeleton)) {
-        importer.Nodes(merged.bones, source.bones, [](const BoneDefinition& bone) { return bone.bone; });
+        const auto first = merged.bones.size();
+        importer.Nodes(merged.bones, source.bones, [](const BoneDefinition& bone) { return bone.bone; },
+                       [&](BoneDefinition& bone) { bone.owner = importer.Mapped(bone.owner); },
+                       [&](const BoneDefinition& bone) { return importer.DroppedFolder(source.rootDefinition(bone).folder); });
+        AdoptNestedDefinitions(merged, source, node.uid, first);
         importer.Nodes(merged.realigns, source.realigns, name);
-        importer.Nodes(merged.hierarchies, source.hierarchies, unnamed);
     }
-    if (has(PrefabScope::BoneMarkup)) importer.Nodes(merged.boneContents, source.boneContents, unnamed);
+    if (has(PrefabScope::BoneMarkup)) {
+        importer.Nodes(merged.boneContents, source.boneContents, unnamed);
+        importer.Nodes(merged.boneFlags, source.boneFlags, unnamed);
+    }
     if (has(PrefabScope::ProceduralBones) || has(PrefabScope::Jigglebones) || has(PrefabScope::IkData)) {
         std::vector<BoneMarkupNode> entries;
         for (const auto& entry : source.boneMarkups)
@@ -528,10 +566,13 @@ std::vector<Uid> BandNodes(const Document& document, PrefabScope scope, Uid fold
         });
     addIn(document.groups, FolderKind::ModelGroup);
     addIn(document.textureGroups, FolderKind::TextureGroup);
-    addIn(document.bones, FolderKind::BoneDefinition);
+    // A nested definition is listed under its owner, not in the category.
+    if (kind == FolderKind::BoneDefinition)
+        for (const auto& bone : document.bones)
+            if (!bone.owner && bone.folder == folder) uids.push_back(bone.uid);
     addIn(document.realigns, FolderKind::BoneDefinition);
-    addIn(document.hierarchies, FolderKind::BoneDefinition);
     addIn(document.boneContents, FolderKind::BoneMarkup);
+    addIn(document.boneFlags, FolderKind::BoneMarkup);
     addIn(document.attachments, FolderKind::Attachment);
     addIn(document.hitboxSets, FolderKind::HitboxSet);
     for (const auto& node : document.physicsNodes)
@@ -672,8 +713,8 @@ void VisitImportLists(Document& merged, const Document& local, Visit visit)
     visit(merged.lods, local.lods);
     visit(merged.bones, local.bones);
     visit(merged.realigns, local.realigns);
-    visit(merged.hierarchies, local.hierarchies);
     visit(merged.boneContents, local.boneContents);
+    visit(merged.boneFlags, local.boneFlags);
     visit(merged.boneMarkups, local.boneMarkups);
     visit(merged.attachments, local.attachments);
     visit(merged.eyeballs, local.eyeballs);

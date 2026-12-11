@@ -29,9 +29,9 @@ namespace pulse::mdlasm {
 
 namespace limits = pulse::limits;
 
-inline constexpr int kFormatVersion = 11;
+inline constexpr int kFormatVersion = 18;
 // The oldest format read; Studio mirrors it as CompilerOldestFormat (assembly.cpp).
-inline constexpr std::uint32_t kOldestFormat = 11;
+inline constexpr std::uint32_t kOldestFormat = 18;
 
 using Uid = std::uint64_t;
 
@@ -215,35 +215,29 @@ struct MaterialMarkup
     std::vector<MaterialRuleNode> renames, collapses;
 };
 
+// One `$definebone`. A nested definition (`owner`) takes the bone around it as its parent.
 struct BoneDefinition
 {
     struct Bind
     {
         std::string parent;
         math::Vector3 origin, angles;
-        math::Vector3 realignOrigin, realignAngles;
-        bool active = false, unlocked = false, preAligned = false;
+        bool unlocked = false;
     } bind;
 
     Uid uid = 0;
     std::string bone, legacyName;
     bool enabled = true;
-    bool boneMerge = true;
-    bool doNotCollapse = false, alwaysCollapse = false, noRealign = false;
+    Uid owner = 0;
+    // False for a definition Studio has no pose for; it cannot compile.
+    bool poseSet = true;
     Uid folder = 0;
     bool userEnabled = true;
 
     bool targetsBone() const { return enabled && !bone.empty(); }
-    bool marksBone() const { return targetsBone() && boneMerge; }
-    bool keepsBone() const { return targetsBone() && (boneMerge || doNotCollapse); }
-    bool collapsesBone() const { return targetsBone() && alwaysCollapse; }
-    bool editsBindPose() const { return targetsBone() && bind.active; }
-    bool hasOrderedEdits() const { return editsBindPose() || (targetsBone() && noRealign); }
-    bool affectsSkeleton() const { return keepsBone() || collapsesBone() || hasOrderedEdits(); }
 };
 
-// One `$realignbone` edit. The nodes apply in list order after every `$definebone`; a Bone Definition with No
-// realign then drops every one on its bone, as `$norealign` does.
+// One `$realignbone` edit. The nodes apply in list order, and nothing else realigns a bone.
 struct RealignNode
 {
     Uid uid = 0;
@@ -256,11 +250,14 @@ struct RealignNode
     bool targetsBone() const { return enabled && !bone.empty(); }
 };
 
-// One `$hierarchy`: `bone` moves under `parent` (a root when empty). The nodes apply in list order.
-struct HierarchyNode
+enum class BoneFlag : std::uint32_t { BoneMerge, AlwaysCollapse };
+
+// One `$bonemerge` or `$alwayscollapse` on `bone`.
+struct BoneFlagNode
 {
     Uid uid = 0;
-    std::string bone, parent;
+    std::string bone;
+    BoneFlag kind = BoneFlag::BoneMerge;
     bool enabled = true;
     Uid folder = 0;
     bool userEnabled = true;
@@ -965,7 +962,7 @@ struct Document
     MaterialMarkup materials;
     std::vector<BoneDefinition> bones;
     std::vector<RealignNode> realigns;
-    std::vector<HierarchyNode> hierarchies;
+    std::vector<BoneFlagNode> boneFlags;
     std::vector<BoneContentsNode> boneContents;
     std::vector<Attachment> attachments;
     std::vector<Eyeball> eyeballs; // order is the eyeball index
@@ -1007,6 +1004,13 @@ struct Document
     const AnimNode* findAnimNode(Uid uid) const;
     bool folderWithin(Uid folder, Uid ancestor) const;
     HitboxSet* findHitboxSet(Uid uid);
+    const BoneDefinition* findBoneDefinition(Uid uid) const;
+    // The top-level definition `bone` sits in, or `bone` itself.
+    const BoneDefinition& rootDefinition(const BoneDefinition& bone) const;
+    // The parent bone of a definition: the nearest enabled definition around it that names a bone, else its own.
+    const std::string& definedParent(const BoneDefinition& bone) const;
+    // Every definition after the ones around it, otherwise in list order. A definition in a loop is left out.
+    std::vector<const BoneDefinition*> definitionOrder() const;
     bool folderActive(Uid folder) const;
     // Sets every node's `enabled` from its own switch and its folders'.
     void refreshEnabled();

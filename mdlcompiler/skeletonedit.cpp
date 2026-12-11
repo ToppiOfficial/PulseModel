@@ -31,7 +31,7 @@ bool ContainsText(std::string hay, std::string needle) {
     return hay.find(needle) != std::string::npos;
 }
 
-// localBone is a DFS, so one forward sweep marks the whole subtree.
+// Parents come before children, so one forward sweep marks the whole subtree.
 std::vector<char> SubtreeOf(const Source& src, int bone) {
     std::vector<char> sub(src.numbones, 0);
     sub[bone] = 1;
@@ -387,6 +387,87 @@ void CenterizeBone(Source& src, int bone, const std::vector<int>& others) {
     RebindBones(src, pose, moved);
 }
 
+// Moves every selected bone under `parent`, keeping its world pose in each frame.
+void ReparentBones(Source& src, const std::vector<char>& selection, int parent) {
+    const int n = src.numbones;
+
+    std::vector<pm::matrix3x4> global(n);
+    for (SourceAnim& anim : src.anims)
+        for (std::vector<SrcBonePose>& frame : anim.frames) {
+            frame.resize(n);
+
+            for (int i = 0; i < n; ++i) {
+                const pm::matrix3x4 m = LocalMatrix(frame[i]);
+                const int p = src.localBone[i].parent;
+                global[i] = p < 0 ? m : pm::ConcatTransforms(global[p], m);
+            }
+
+            for (int i = 0; i < n; ++i) {
+                if (!selection[i] || src.localBone[i].parent == parent)
+                    continue;
+                const pm::matrix3x4 local = pm::ConcatTransforms(pm::MatrixInvert(global[parent]), global[i]);
+                pm::MatrixAngles(local, frame[i].rot, frame[i].pos);
+            }
+        }
+
+    for (int i = 0; i < n; ++i)
+        if (selection[i])
+            src.localBone[i].parent = parent;
+}
+
+// The present bone order, except that a parent listed after its child moves up in front of it.
+std::vector<int> ParentsFirstOrder(const Source& src) {
+    std::vector<int> order;
+    std::vector<char> placed(src.numbones, 0);
+
+    std::function<void(int)> place = [&](int bone) {
+        if (bone < 0 || placed[bone])
+            return;
+        placed[bone] = 1;
+        place(src.localBone[bone].parent);
+        order.push_back(bone);
+    };
+    for (int i = 0; i < src.numbones; ++i)
+        place(i);
+    return order;
+}
+
+// Moves bone order[i] to index i. Returns the old -> new index map.
+std::vector<int> ReorderBones(Source& src, const std::vector<int>& order) {
+    const int n = src.numbones;
+
+    std::vector<int> remap(n, -1);
+    for (int i = 0; i < n; ++i)
+        remap[order[i]] = i;
+
+    std::vector<LocalBone> bones(n);
+    for (int i = 0; i < n; ++i) {
+        bones[i] = src.localBone[order[i]];
+        if (bones[i].parent >= 0)
+            bones[i].parent = remap[bones[i].parent];
+    }
+    src.localBone.swap(bones);
+
+    if (HasPose(src)) {
+        std::vector<pm::matrix3x4> pose(n);
+        for (int i = 0; i < n; ++i)
+            pose[i] = src.boneToPose[order[i]];
+        src.boneToPose.swap(pose);
+    }
+
+    std::vector<SrcBonePose> rebuilt(n);
+    for (SourceAnim& anim : src.anims)
+        for (std::vector<SrcBonePose>& frame : anim.frames) {
+            frame.resize(n);
+            for (int i = 0; i < n; ++i)
+                rebuilt[i] = frame[order[i]];
+            frame = rebuilt;
+        }
+
+    MoveWeights(src, remap);
+    return remap;
+}
+
 // Rigid move of `bone` (and its subtree with affectChildren) to a new global pose.
 void RealignOne(Source& src, int bone, const EditSkeletonOperation& op) {
     const pm::matrix3x4 base = src.boneToPose[bone];
@@ -487,6 +568,7 @@ bool TargetMissing(const Source& src, const EditSkeletonOperation& op) {
     switch (op.kind) {
     case SkeletonOperation::MergeTo:
     case SkeletonOperation::ScaleBone:
+    case SkeletonOperation::SetParent:
         return FindBone(src, op.name) < 0;
     case SkeletonOperation::SplitLinearTo:
         return std::ranges::any_of(op.targets, missing);
@@ -505,6 +587,8 @@ std::string EditSkeletonMissWarning(const EditSkeletonOperation& op) {
     switch (op.kind) {
     case SkeletonOperation::MergeTo:
         return "$skeletonedit: merge to: no edited mesh has bone \"" + op.name + "\"";
+    case SkeletonOperation::SetParent:
+        return "$skeletonedit: set parent: no edited mesh has bone \"" + op.name + "\"";
     case SkeletonOperation::ScaleBone:
         return "$skeletonedit: $scalebone: no edited mesh has bone \"" + op.name + "\"";
     case SkeletonOperation::SplitLinearTo:
@@ -649,6 +733,27 @@ bool ApplyEditSkeleton(Source& src, const std::vector<EditSkeletonOperation>& op
             std::string failedBone;
             RemoveBones(src, KeptBones(selection), &failedBone, &weightTarget);
             selection.assign(src.numbones, 0);
+        } else if (op.kind == Kind::SetParent) {
+            const int parent = FindBone(src, op.name);
+            if (parent < 0)
+                return fail("set parent: no bone \"" + op.name + "\"");
+            if (selection[parent])
+                return fail("set parent: bone \"" + op.name + "\" is selected, so it cannot be the parent");
+            for (int b = src.localBone[parent].parent; b >= 0; b = src.localBone[b].parent)
+                if (selection[b])
+                    return fail("set parent: bone \"" + op.name + "\" is under selected bone \"" +
+                                src.localBone[b].name + "\"");
+            if (std::find(selection.begin(), selection.end(), 1) == selection.end())
+                continue;
+
+            ReparentBones(src, selection, parent);
+
+            // The bones stay selected under their new indices.
+            const std::vector<int> remap = ReorderBones(src, ParentsFirstOrder(src));
+            std::vector<char> reordered(src.numbones, 0);
+            for (int i = 0; i < src.numbones; ++i)
+                reordered[remap[i]] = selection[i];
+            selection.swap(reordered);
         } else if (op.kind == Kind::SplitLinearTo) {
             if (!HasPose(src))
                 return fail("split linear to: the source has no bind pose");

@@ -374,6 +374,11 @@ bool BoneIsAlwaysCollapse(const Ctx& ctx, const char* pname) {
     return false;
 }
 
+// $definebone keeps its bone unless the input lets $alwayscollapse take it.
+bool DefinedBoneStays(const Ctx& ctx, const char* pname) {
+    return !(ctx.in->alwaysCollapseDefined && BoneIsAlwaysCollapse(ctx, pname));
+}
+
 // A bone a physics body will be built on must survive the collapse pass, or the
 // body would end up bound to some surviving ancestor instead. Only the bones
 // named explicitly by the script count here - the collision geometry's own
@@ -1482,7 +1487,7 @@ void InsertPredefinedBones(Ctx& ctx, bool bUnlocked) {
             k = static_cast<int>(m.bones.size());
             m.bones.push_back(b);
         }
-        m.bones[k].bDontCollapse = true;
+        m.bones[k].bDontCollapse = DefinedBoneStays(ctx, ib.name.c_str());
         m.bones[k].srcRealign = ib.srcRealign;
         m.bones[k].bPreAligned = ib.bPreAligned;
     }
@@ -1686,7 +1691,7 @@ bool BuildGlobalBonetable(Ctx& ctx, std::string* err) {
                 // bones named by a $definebone never collapse
                 for (const ImportBone& ib : ctx.in->importbones) {
                     if (_stricmp(b.name.c_str(), ib.name.c_str()) == 0)
-                        b.bDontCollapse = true;
+                        b.bDontCollapse = DefinedBoneStays(ctx, ib.name.c_str());
                 }
                 m.bones.push_back(b);
                 continue;
@@ -2082,6 +2087,8 @@ bool RealignBones(Ctx& ctx, std::string* err) {
 
     // force bones with IK rules to realign themselves
     for (const IkChain& chain : m.ikchains) {
+        if (!ctx.in->realignIkChains) break;
+
         for (int link = 0; link < 2; link++) {
             const int k = chain.link[link].bone;
             if (noRealign[k] || manual[k]) continue;

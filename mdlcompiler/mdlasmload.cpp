@@ -206,27 +206,43 @@ bool MaterialRenames(Load& l) {
 
 bool BoneDefinitions(Load& l) {
     Ctx& c = l.c;
-    for (const md::BoneDefinition& bone : l.d.bones) {
-        if (!bone.targetsBone()) continue;
 
-        const int line = l.Node("Bone Definition: " + Quoted(bone.bone));
-        if (bone.bind.active) {
-            cm::ImportBone ib;
-            ib.name = bone.bone;
-            ib.parent = bone.bind.parent;
-            ib.bUnlocked = bone.bind.unlocked;
-            ib.rawLocal = Sextet(bone.bind.origin, bone.bind.angles);
-            if (bone.bind.preAligned) {
-                ib.bPreAligned = true;
-                ib.srcRealign = Sextet(bone.bind.realignOrigin, bone.bind.realignAngles);
-            }
-            if (!ApplyDefineBone(c, line, std::move(ib)))
-                return false;
-        }
+    // A .mdlasm realigns only through Realign Bone nodes, and Always Collapse also takes a defined bone.
+    c.in.realignIkChains = false;
+    c.in.alwaysCollapseDefined = true;
 
-        if (bone.boneMerge) FindOrAddMarkup(c, bone.bone).isBonemerge = true;
-        if (bone.doNotCollapse) FindOrAddMarkup(c, bone.bone).doNotCollapse = true;
-        if (bone.alwaysCollapse) c.in.alwaysCollapse.push_back(bone.bone);
+    // $definebone finds a parent only among the bones already inserted, so a nested one follows its owner.
+    const auto order = l.d.definitionOrder();
+    if (order.size() != l.d.bones.size())
+        return c.Fail(l.Node("Bone Definition"), "definitions are nested in a loop");
+
+    for (const md::BoneDefinition* bone : order) {
+        if (!bone->targetsBone()) continue;
+
+        const int line = l.Node("Bone Definition: " + Quoted(bone->bone));
+        if (!bone->poseSet)
+            return c.Fail(line, "the pose is not set");
+
+        cm::ImportBone ib;
+        ib.name = bone->bone;
+        ib.parent = l.d.definedParent(*bone);
+        ib.bUnlocked = bone->bind.unlocked;
+        ib.rawLocal = Sextet(bone->bind.origin, bone->bind.angles);
+        if (!ApplyDefineBone(c, line, std::move(ib)))
+            return false;
+    }
+    return true;
+}
+
+// $bonemerge and $alwayscollapse, one node each.
+bool BoneFlags(Load& l) {
+    for (const md::BoneFlagNode& node : l.d.boneFlags) {
+        if (!node.targetsBone()) continue;
+
+        if (node.kind == md::BoneFlag::BoneMerge)
+            FindOrAddMarkup(l.c, node.bone).isBonemerge = true;
+        else
+            l.c.in.alwaysCollapse.push_back(node.bone);
     }
     return true;
 }
@@ -241,28 +257,6 @@ bool RealignBones(Load& l) {
         edit.line = line;
         if (!ApplyRealignBone(l.c, line, node.bone, edit))
             return false;
-    }
-    return true;
-}
-
-// After every realign, so a Bone Definition's No realign drops the realigns of its bone.
-bool NoRealign(Load& l) {
-    for (const md::BoneDefinition& bone : l.d.bones) {
-        if (!bone.targetsBone() || !bone.noRealign) continue;
-
-        cm::BoneMarkup& markup = FindOrAddMarkup(l.c, bone.bone);
-        markup.noRealign = true;
-        markup.realigns.clear();
-    }
-    return true;
-}
-
-// The Bone Hierarchy nodes in list order; EnforceHierarchy applies them once the bone table exists.
-bool Hierarchies(Load& l) {
-    for (const md::HierarchyNode& node : l.d.hierarchies) {
-        if (!node.targetsBone()) continue;
-
-        l.c.in.forcedHierarchy.push_back({node.bone, node.parent});
     }
     return true;
 }
@@ -1286,8 +1280,7 @@ constexpr Pass kPasses[] = {
     MaterialDirectories,
     BoneDefinitions,
     RealignBones,
-    NoRealign,
-    Hierarchies,
+    BoneFlags,
     BoneContents,
     Meshes,
     Groups,

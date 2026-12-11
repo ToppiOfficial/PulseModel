@@ -1131,6 +1131,8 @@ struct CompileInput {
     uint8_t constDirLightDot = 0;
     int allowRootLods = 0; // $allowrootlods <count> -> numAllowedRootLODs, 0 = engine default
     bool realignBones = false; // $realignbones: realign every single-child chain
+    // IK chain bones aim X at the next link. Off, only an explicit realign edit moves a bone.
+    bool realignIkChains = true;
     // $lockbonelengths: pin every bone to its bind-pose local translation, then
     // re-solve each ik chain so its end bone keeps its authored world position
     bool lockBoneLengths = false;
@@ -1183,6 +1185,8 @@ struct CompileInput {
     std::vector<BoneMarkup> bonemarkups;
     // $alwayscollapse: force-collapse these bones. $donotcollapse wins.
     std::vector<std::string> alwaysCollapse;
+    // Lets alwaysCollapse remove a bone $definebone supplies, which otherwise always stays.
+    bool alwaysCollapseDefined = false;
     std::vector<std::string> limitRotationBones;
     // $renamebone <from> <to>, script order. Applied to the final bone table at
     // the very end of the compile, so every other command still names the
