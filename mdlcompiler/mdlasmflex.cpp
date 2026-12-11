@@ -71,6 +71,8 @@ Sockets SocketsOf(FlexNodeType type) {
     case Type::TwoWay: return {1, 2};
     case Type::NWay: return {2, 1};
     case Type::Eyelid: return {3, 2};
+    case Type::PortalSend: return {1, 0};
+    case Type::PortalReceive: return {0, 1};
     default: return {0, 0};
     }
 }
@@ -93,6 +95,22 @@ const FlexLink* LinkInto(const Document& document, Uid node, int input) {
         return link.to == node && link.toSocket == input;
     });
     return found == document.flexLinks.end() ? nullptr : &*found;
+}
+
+std::size_t PortalSendCount(const Document& document, std::string_view label) {
+    return std::size_t(std::ranges::count_if(document.flexNodes, [&](const FlexNode& node) {
+        return node.type == FlexNodeType::PortalSend && SameName(node.name, label);
+    }));
+}
+
+// The Send a Receive with this label reads: null when the label is empty or not exactly one Send has it.
+const FlexNode* PortalSendOf(const Document& document, std::string_view label) {
+    if (label.empty() || PortalSendCount(document, label) != 1) return nullptr;
+
+    const auto found = std::ranges::find_if(document.flexNodes, [&](const FlexNode& node) {
+        return node.type == FlexNodeType::PortalSend && SameName(node.name, label);
+    });
+    return &*found;
 }
 
 // How a step changes the stack depth.
@@ -190,6 +208,14 @@ struct Emitter {
                 return source->stereo ? (link->fromSocket == 1 ? "right_" : "left_") + source->name : source->name;
             }
 
+            if (source->type == FlexNodeType::PortalReceive && !source->muted) {
+                const FlexNode* send = PortalSendOf(document, source->name);
+                if (!send || send->muted) return std::nullopt;
+
+                link = LinkInto(document, send->uid, 0);
+                continue;
+            }
+
             const bool passes = source->type == FlexNodeType::Reroute || (source->muted && SocketsOf(source->type).inputs > 0);
             if (!passes) return std::nullopt;
 
@@ -218,6 +244,14 @@ struct Emitter {
         }
 
         switch (node.type) {
+        case Type::PortalSend:
+            return Input(node, 0);
+
+        case Type::PortalReceive: {
+            const FlexNode* send = PortalSendOf(document, node.name);
+            return send ? Value(send->uid) : Constant(0);
+        }
+
         case Type::Controller:
             if (!controllerNodes.contains(node.uid)) return Constant(0);
             if (!node.stereo) return Named(Fetch1, node.name);
@@ -446,7 +480,9 @@ int StackDepth(const cm::FlexRule& rule) {
 std::string NodeLabel(const Document& document, Uid uid) {
     const FlexNode* node = document.findFlexNode(uid);
     if (!node) return "Flex Graph";
-    return node->name.empty() ? "Flex Graph node" : "Flex Graph '" + node->name + "'";
+    // A portal label from a prefab ends in the scope the merge added.
+    const std::string name = node->name.substr(0, node->name.find('\x1f'));
+    return name.empty() ? "Flex Graph node" : "Flex Graph '" + name + "'";
 }
 
 void Warn(const Document& document, const Problem& problem) {
@@ -499,6 +535,19 @@ bool RegisterFlexGraph(const Document& document, cm::CompileInput& in, std::stri
         if (!emitter.localvars.insert(Lowered(name)).second) continue;
 
         localvars.push_back(name);
+    }
+
+    // Portals are checked on their own, since one nothing reads never reaches a rule.
+    for (const auto& node : document.flexNodes) {
+        const bool send = node.type == FlexNodeType::PortalSend;
+        if ((!send && node.type != FlexNodeType::PortalReceive) || node.muted) continue;
+
+        if (node.name.empty())
+            emitter.Report(node.uid, "Give this a label.");
+        else if (send && PortalSendCount(document, node.name) > 1)
+            emitter.Report(node.uid, "Another Send uses this label.");
+        else if (!send && PortalSendCount(document, node.name) == 0)
+            emitter.Report(node.uid, "No Send has this label.");
     }
 
     std::vector<Pending> pending;

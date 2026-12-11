@@ -31,7 +31,7 @@ namespace limits = pulse::limits;
 
 inline constexpr int kFormatVersion = 18;
 // The oldest format read; Studio mirrors it as CompilerOldestFormat (assembly.cpp).
-inline constexpr std::uint32_t kOldestFormat = 18;
+inline constexpr std::uint32_t kOldestFormat = 19;
 
 using Uid = std::uint64_t;
 
@@ -80,9 +80,6 @@ enum class ModelRenderPass : std::uint32_t { None, Opaque, MostlyOpaque };
 
 struct RenderDefinition
 {
-    bool present = false;
-    bool active = true;
-    std::string editorName;
     ModelRenderPass pass = ModelRenderPass::None;
     bool ambientBoost = false;
     bool doNotCastShadows = false;
@@ -93,12 +90,26 @@ struct RenderDefinition
     bool forcePhonemeCrossfade = false;
 };
 
-// The children of Model Definition in outliner order, each shown only while present.
 enum class DefinitionNode : std::uint8_t { Render, BoundingBox, ViewBox, LightingOrigin };
-inline constexpr std::size_t DefinitionNodeCount = 4;
+inline constexpr std::uint8_t kDefinitionNodeLast = std::uint8_t(DefinitionNode::LightingOrigin);
 
-// ModelDefinition: model-wide values. `$bbox`, `$cbox` and `$illumposition` are opt-in (off lets the
-// compiler derive them).
+// A child node of Model Definition: the Render Definition, `$bbox`, `$cbox` or `$illumposition`. Each is opt-in (none
+// lets the compiler derive the box or position). The first enabled node of a kind is the one compiled.
+struct DefinitionNodeEntry
+{
+    Uid uid = 0;
+    DefinitionNode kind = DefinitionNode::Render;
+    std::string name;
+    bool enabled = true;
+    RenderDefinition render;
+    // Bounding Box and View Box: minimum and maximum.
+    math::Vector3 box[2];
+    // Lighting Origin: the position, in the space of `illumBone` when set; empty = static position.
+    math::Vector3 illum;
+    std::string illumBone;
+};
+
+// ModelDefinition: model-wide values.
 struct ModelDefinition
 {
     std::string name;        // $modelname
@@ -111,23 +122,10 @@ struct ModelDefinition
     math::Vector3 angles;           // degrees (pitch, yaw, roll), used by Angles
     compile::Archetype archetype = compile::Archetype::General;
 
-    // Each node exists only after the user adds it; the `Set` flag is its switch.
-    bool bboxPresent = false, cboxPresent = false, illumPresent = false;
-    bool bboxSet = false;
-    math::Vector3 bbox[2];
-    bool cboxSet = false;
-    math::Vector3 cbox[2];
-    bool illumSet = false;
-    math::Vector3 illum;
-    std::string illumBone;          // empty = static position
-
     // Face Markup band settings; at their defaults they compile the same as no eye data.
     math::Vector3 eyePosition;      // scaled by $scale
     bool eyeAutoHeight = false;
     float eyeMaxDeflection = 30;    // $maxeyedeflection in degrees; 30 is the engine's own default
-    RenderDefinition render;
-    std::array<DefinitionNode, DefinitionNodeCount> nodeOrder{DefinitionNode::Render, DefinitionNode::BoundingBox,
-        DefinitionNode::ViewBox, DefinitionNode::LightingOrigin};
     int weightFitPoses = limits::kWeightFitPoses;
     compile::BoneCullType boneCullMethod = compile::BoneCullType::Aggressive;
     std::string rootBone;           // $root; empty = bone 0
@@ -667,7 +665,9 @@ enum class FlexNodeType : std::uint32_t
     // Rig nodes: what the game's flex ops do (combo, dominate, 2-way, n-way, eyelid), written as the rule math they equal.
     Combination, Dominate, TwoWay, NWay, Eyelid,
     // Brings the flex graph of the assembly file `name` names; merged before the graph compiles (mdlasmprefab.h).
-    Prefab
+    Prefab,
+    // Wire portals: a Receive reads what the Send with the same label `name` is given, with no link between them.
+    PortalSend, PortalReceive
 };
 
 inline constexpr std::size_t FlexNodeValues = 5;
@@ -680,7 +680,7 @@ struct FlexNode
     bool muted = false, collapsed = false;
     // The enclosing Frame node, 0 when loose.
     Uid parent = 0;
-    // Controller, Local Var and Local Var Get: the variable. Flex Output and Morph Value: the morph. Frame: its label.
+    // Controller, Local Var and Local Var Get: the variable. Flex Output and Morph Value: the morph. Frame, Send and Receive: a label.
     std::string name;
     // Controller only: its `$flexcontroller` group.
     std::string group;
@@ -944,6 +944,15 @@ enum class InheritCategory : std::uint32_t
 inline constexpr std::size_t kInheritCategoryCount = 16;
 
 // The prefab node a category inherits from (0 = none) and the field keys it sets itself.
+// A local switch the importing file puts on a node an Assembly prefab brings in: `original` is the node's uid in the
+// prefab's merged document, `enabled` replaces the prefab's own state.
+struct ImportedSwitch
+{
+    Uid prefab = 0;
+    Uid original = 0;
+    bool enabled = true;
+};
+
 struct CategoryInherit
 {
     Uid prefab = 0;
@@ -954,6 +963,8 @@ struct Document
 {
     std::string game;
     ModelDefinition definition;
+    // Render Definition, Bounding Box, View Box and Lighting Origin nodes in Outliner order.
+    std::vector<DefinitionNodeEntry> definitionNodes;
     std::vector<SourceFile> sources;
     std::vector<MeshEntry> meshes;
     std::vector<MeshEditNode> meshEdits;
@@ -985,6 +996,24 @@ struct Document
     std::vector<Folder> folders;
     // Indexed by InheritCategory.
     std::array<CategoryInherit, kInheritCategoryCount> inherits;
+    std::vector<ImportedSwitch> importedSwitches;
+
+    // The first enabled node of `kind`, or null.
+    const DefinitionNodeEntry* activeDefinitionNode(DefinitionNode kind) const
+    {
+        const auto found = std::ranges::find_if(definitionNodes, [kind](const DefinitionNodeEntry& node) {
+            return node.kind == kind && node.enabled;
+        });
+        return found == definitionNodes.end() ? nullptr : &*found;
+    }
+
+    const ImportedSwitch* findImportedSwitch(Uid prefab, Uid original) const
+    {
+        const auto found = std::ranges::find_if(importedSwitches, [&](const ImportedSwitch& entry) {
+            return entry.prefab == prefab && entry.original == original;
+        });
+        return found == importedSwitches.end() ? nullptr : &*found;
+    }
 
     // Chunk tags this reader does not know and skipped; reported so nothing is dropped silently.
     std::vector<std::string> unknownChunks;

@@ -74,6 +74,18 @@ void AdoptNestedDefinitions(Document& merged, const Document& source, Uid prefab
     }
 }
 
+// The conflict name of a Model Definition node: one node of each kind applies.
+std::string_view DefinitionNodeKey(DefinitionNode kind)
+{
+    switch (kind) {
+    case DefinitionNode::Render: return "render";
+    case DefinitionNode::BoundingBox: return "bbox";
+    case DefinitionNode::ViewBox: return "cbox";
+    case DefinitionNode::LightingOrigin: return "illum";
+    }
+    return {};
+}
+
 class Importer
 {
 public:
@@ -105,6 +117,7 @@ public:
             auto copy = folder;
             copy.uid = Mapped(folder.uid);
             copy.parent = Mapped(folder.parent);
+            if (const auto* local = merged_.findImportedSwitch(prefab_, folder.uid)) copy.enabled = local->enabled;
             merged_.folders.push_back(std::move(copy));
         }
     }
@@ -127,6 +140,7 @@ public:
             copy.uid = Mapped(node.uid);
             if constexpr (requires { copy.folder; }) copy.folder = Mapped(node.folder);
             adjust(copy);
+            ApplySwitch(copy, node.uid);
             target.push_back(std::move(copy));
         }
     }
@@ -152,34 +166,23 @@ public:
     }
 
 private:
+    // The importing file's own switch replaces the prefab's state of the node.
+    template<class Node>
+    void ApplySwitch(Node& node, Uid original) const
+    {
+        if (const auto* local = merged_.findImportedSwitch(prefab_, original)) {
+            if constexpr (requires { node.userEnabled; }) node.userEnabled = local->enabled;
+            node.enabled = local->enabled;
+        }
+        if constexpr (requires { node.userEnabled; node.folder; })
+            node.enabled = node.userEnabled && merged_.folderActive(node.folder);
+    }
+
     Document& merged_;
     const Document& source_;
     Uid prefab_;
     std::set<Uid> dropped_;
 };
-
-void ImportDefinition(Document& merged, const Document& source)
-{
-    auto& local = merged.definition;
-    const auto& from = source.definition;
-
-    if ((!local.render.present || !local.render.active) && from.render.present && from.render.active) local.render = from.render;
-    if ((!local.bboxPresent || !local.bboxSet) && from.bboxPresent && from.bboxSet) {
-        local.bboxPresent = local.bboxSet = true;
-        local.bbox[0] = from.bbox[0];
-        local.bbox[1] = from.bbox[1];
-    }
-    if ((!local.cboxPresent || !local.cboxSet) && from.cboxPresent && from.cboxSet) {
-        local.cboxPresent = local.cboxSet = true;
-        local.cbox[0] = from.cbox[0];
-        local.cbox[1] = from.cbox[1];
-    }
-    if ((!local.illumPresent || !local.illumSet) && from.illumPresent && from.illumSet) {
-        local.illumPresent = local.illumSet = true;
-        local.illum = from.illum;
-        local.illumBone = from.illumBone;
-    }
-}
 
 struct InheritField
 {
@@ -291,7 +294,12 @@ void ImportOutliner(Document& merged, const Document& source, const PrefabNode& 
     const auto unnamed = [](const auto&) { return std::string(); };
 
     importer.Folders(scope);
-    if (scope == PrefabScope::All) ImportDefinition(merged, source);
+    if (scope == PrefabScope::All) {
+        // One node of each kind applies, so a kind an enabled node of the merged document already has keeps it out.
+        importer.Nodes(merged.definitionNodes, source.definitionNodes, [](const DefinitionNodeEntry& entry) {
+            return std::string(DefinitionNodeKey(entry.kind));
+        });
+    }
 
     if (has(PrefabScope::Meshes)) {
         importer.Nodes(merged.meshes, source.meshes, [](const MeshEntry& mesh) { return mesh.edit.name; },
@@ -495,6 +503,11 @@ void ImportFlex(Document& merged, const FlexNode& node, const Document& source)
         auto copy = entry;
         copy.uid = mapped(entry.uid);
         copy.parent = mapped(entry.parent);
+
+        // Portal labels stay inside their own graph, so the merged copies carry the prefab node in theirs.
+        const bool portal = copy.type == FlexNodeType::PortalSend || copy.type == FlexNodeType::PortalReceive;
+        if (portal && !copy.name.empty()) copy.name += '\x1f' + std::to_string(node.uid);
+
         copies.push_back(std::move(copy));
     }
 
@@ -703,6 +716,7 @@ std::string PrefabLabel(const PrefabNode& node)
 template<class Visit>
 void VisitImportLists(Document& merged, const Document& local, Visit visit)
 {
+    visit(merged.definitionNodes, local.definitionNodes);
     visit(merged.meshes, local.meshes);
     visit(merged.meshEdits, local.meshEdits);
     visit(merged.groups, local.groups);
@@ -830,8 +844,6 @@ bool Merge(Document& document, const std::filesystem::path& ownPath, std::vector
         const auto found = std::ranges::find_if(files, [&](const auto& entry) { return uid && entry.first->uid == uid; });
         if (found != files.end()) inherited[category] = found->second;
     }
-    // Model Definition sits above every band, so the nodes it inherits come before any band's imports.
-    if (const auto& file = inherited[std::size_t(InheritCategory::ModelDefinition)]) ImportDefinition(document, *file);
 
     // Imports merge by appending, which decides who wins a name; PlaceImports then moves them to their spots.
     std::vector<ImportSpot> spots;

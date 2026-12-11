@@ -125,17 +125,18 @@ bool Definition(Load& l) {
         c.in.rotationSet = true;
     }
 
-    if (def.bboxSet) {
-        c.in.bbox[0] = def.bbox[0];
-        c.in.bbox[1] = def.bbox[1];
+    if (const auto* box = l.d.activeDefinitionNode(md::DefinitionNode::BoundingBox)) {
+        c.in.bbox[0] = box->box[0];
+        c.in.bbox[1] = box->box[1];
         c.in.bboxSet = true;
     }
-    if (def.cboxSet) {
-        c.in.cbox[0] = def.cbox[0];
-        c.in.cbox[1] = def.cbox[1];
+    if (const auto* box = l.d.activeDefinitionNode(md::DefinitionNode::ViewBox)) {
+        c.in.cbox[0] = box->box[0];
+        c.in.cbox[1] = box->box[1];
         c.in.cboxSet = true;
     }
-    if (def.illumSet && !ApplyIllumPosition(c, line, def.illum, def.illumBone))
+    const auto* lighting = l.d.activeDefinitionNode(md::DefinitionNode::LightingOrigin);
+    if (lighting && !ApplyIllumPosition(c, line, lighting->illum, lighting->illumBone))
         return false;
 
     // The eye position is already in model axes; the compile stage applies $scale. A deflection of 30
@@ -148,9 +149,11 @@ bool Definition(Load& l) {
 }
 
 bool RenderDefinition(Load& l) {
-    const md::RenderDefinition& render = l.d.definition.render;
-    if (!render.present || !render.active)
+    const auto* node = l.d.activeDefinitionNode(md::DefinitionNode::Render);
+    if (!node)
         return true;
+
+    const md::RenderDefinition& render = node->render;
 
     Ctx& c = l.c;
     c.in.renderPass = static_cast<int>(render.pass);

@@ -49,6 +49,7 @@ constexpr std::uint32_t BonesChunk = tag('B', 'D', 'E', 'F');
 constexpr std::uint32_t RealignsChunk = tag('R', 'L', 'G', 'N');
 constexpr std::uint32_t BoneContentsChunk = tag('B', 'C', 'N', 'T');
 constexpr std::uint32_t BoneFlagsChunk = tag('B', 'F', 'L', 'G');
+constexpr std::uint32_t DefinitionNodesChunk = tag('D', 'N', 'O', 'D');
 
 constexpr std::uint32_t AttachmentsChunk = tag('A', 'T', 'T', 'C');
 
@@ -90,6 +91,7 @@ constexpr std::uint32_t AnimLinksChunk = tag('A', 'L', 'N', 'K');
 constexpr std::uint32_t PoseParamsChunk = tag('P', 'P', 'R', 'M');
 // Category inheritance as (category, prefab node, overridden keys) records.
 constexpr std::uint32_t InheritsChunk = tag('I', 'N', 'H', 'R');
+constexpr std::uint32_t ImportedSwitchesChunk = tag('I', 'M', 'S', 'W');
 // Editor-only graph canvas views; nothing in it compiles.
 constexpr std::uint32_t GraphViewsChunk = tag('G', 'V', 'E', 'W');
 // Editor-only node comments; nothing in it compiles.
@@ -119,14 +121,9 @@ math::Vector3 readVector(core::BinaryReader& in)
     return v;
 }
 
-RenderDefinition readRenderDefinition(core::BinaryReader& in)
+RenderDefinition readRenderSettings(core::BinaryReader& in)
 {
     RenderDefinition render;
-    render.present = in.read<bool>();
-    if (!render.present) return render;
-
-    render.active = in.read<bool>();
-    render.editorName = in.text();
     render.pass = readEnum<ModelRenderPass>(in, std::uint32_t(ModelRenderPass::MostlyOpaque));
     render.ambientBoost = in.read<bool>();
     render.doNotCastShadows = in.read<bool>();
@@ -142,18 +139,27 @@ RenderDefinition readRenderDefinition(core::BinaryReader& in)
     return render;
 }
 
-// A stored order that is not a permutation of the nodes falls back to the default.
-bool validOrder(const std::array<DefinitionNode, DefinitionNodeCount>& order)
+DefinitionNodeEntry readDefinitionNode(core::BinaryReader& in)
 {
-    std::array<bool, DefinitionNodeCount> seen{};
-    for (const auto node : order) {
-        if (std::size_t(node) >= DefinitionNodeCount || seen[std::size_t(node)]) return false;
-        seen[std::size_t(node)] = true;
-    }
-    return true;
+    DefinitionNodeEntry node;
+    node.uid = in.read<Uid>();
+    if (!node.uid) throw std::runtime_error("Invalid definition node id.");
+
+    const auto kind = in.read<std::uint8_t>();
+    if (kind > kDefinitionNodeLast) throw std::runtime_error("Invalid definition node kind.");
+
+    node.kind = DefinitionNode(kind);
+    node.enabled = in.read<bool>();
+    node.name = in.text();
+    node.render = readRenderSettings(in);
+    node.box[0] = readVector(in);
+    node.box[1] = readVector(in);
+    node.illum = readVector(in);
+    node.illumBone = in.text();
+    return node;
 }
 
-ModelDefinition readDefinition(core::BinaryReader& in, std::uint32_t version)
+ModelDefinition readDefinition(core::BinaryReader& in)
 {
     ModelDefinition d;
     d.name = in.text();
@@ -163,75 +169,23 @@ ModelDefinition readDefinition(core::BinaryReader& in, std::uint32_t version)
     d.rotationMode = readEnum<RotationMode>(in, std::uint32_t(RotationMode::UpZ));
     d.angles = readVector(in);
     d.archetype = readEnum<compile::Archetype>(in, std::uint32_t(compile::Archetype::Simple));
-    d.bboxSet = in.read<bool>();
-    d.bbox[0] = readVector(in);
-    d.bbox[1] = readVector(in);
-    d.cbox[0] = readVector(in);
-    d.cbox[1] = readVector(in);
-    d.illumSet = in.read<bool>();
-    d.illum = readVector(in);
-    d.illumBone = in.text();
     d.eyePosition = readVector(in);
     d.eyeAutoHeight = in.read<bool>();
 
-    // Format 12 and older stored an Eye Definition node (presence, switch, name) and its place before or after
-    // Render Definition. The eye values are kept; the rest is skipped.
-    const bool eyeNode = version < 13;
-    if (eyeNode) {
-        if (in.remaining()) in.read<bool>();
-        if (in.remaining()) in.read<bool>();
-        if (in.remaining()) in.text();
-    }
-    if (in.remaining()) d.render = readRenderDefinition(in);
-    if (eyeNode && in.remaining()) in.read<bool>();
-    if (in.remaining()) {
-        d.weightFitPoses = in.read<std::int32_t>();
-        if (d.weightFitPoses < 0 || d.weightFitPoses > pulse::limits::kMaxWeightFitPoses)
-            throw std::runtime_error("Invalid weight fit pose count.");
-    }
-    if (in.remaining()) {
-        const auto cull = in.read<std::uint32_t>();
-        if (cull > 1 + std::uint32_t(compile::BoneCullType::Skinned))
-            throw std::runtime_error("Invalid bone cull method.");
-        if (cull) d.boneCullMethod = compile::BoneCullType(cull - 1);
-    }
+    d.weightFitPoses = in.read<std::int32_t>();
+    if (d.weightFitPoses < 0 || d.weightFitPoses > pulse::limits::kMaxWeightFitPoses)
+        throw std::runtime_error("Invalid weight fit pose count.");
 
-    // Records saved before the view box had its own switch treat any value as set.
-    const bool legacyView = d.cbox[0].x != 0 || d.cbox[0].y != 0 || d.cbox[0].z != 0
-                         || d.cbox[1].x != 0 || d.cbox[1].y != 0 || d.cbox[1].z != 0;
-    d.cboxSet = in.remaining() ? in.read<bool>() : legacyView;
-    const std::size_t storedNodes = DefinitionNodeCount + (eyeNode ? 1 : 0);
-    if (in.remaining() >= storedNodes) {
-        std::vector<std::uint8_t> stored(storedNodes);
-        for (auto& node : stored) node = in.read<std::uint8_t>();
-        // The Eye Definition was node 0.
-        if (eyeNode) {
-            std::erase(stored, std::uint8_t(0));
-            for (auto& node : stored) --node;
-        }
+    const auto cull = in.read<std::uint32_t>();
+    if (cull > 1 + std::uint32_t(compile::BoneCullType::Skinned))
+        throw std::runtime_error("Invalid bone cull method.");
+    if (cull) d.boneCullMethod = compile::BoneCullType(cull - 1);
 
-        auto order = d.nodeOrder;
-        if (stored.size() == DefinitionNodeCount) {
-            std::ranges::transform(stored, order.begin(), [](std::uint8_t node) { return DefinitionNode(node); });
-            if (validOrder(order)) d.nodeOrder = order;
-        }
-    }
-    // Records saved before the nodes were opt-in keep the ones that were set.
-    if (in.remaining() >= 3) {
-        d.bboxPresent = in.read<bool>();
-        d.cboxPresent = in.read<bool>();
-        d.illumPresent = in.read<bool>();
-    } else {
-        d.bboxPresent = d.bboxSet;
-        d.cboxPresent = d.cboxSet;
-        d.illumPresent = d.illumSet;
-    }
-    if (in.remaining() >= sizeof(float)) {
-        const auto deflection = in.read<float>();
-        if (std::isfinite(deflection)) d.eyeMaxDeflection = std::clamp(deflection, 0.0f, 89.0f);
-    }
-    if (in.remaining() >= sizeof(std::int32_t)) d.contents = in.read<std::int32_t>();
-    if (in.remaining()) d.rootBone = in.text();
+    const auto deflection = in.read<float>();
+    if (std::isfinite(deflection)) d.eyeMaxDeflection = std::clamp(deflection, 0.0f, 89.0f);
+
+    d.contents = in.read<std::int32_t>();
+    d.rootBone = in.text();
     return d;
 }
 
@@ -1015,7 +969,7 @@ FlexNode readFlexNode(core::BinaryReader& in)
 {
     FlexNode node;
     node.uid = in.read<Uid>();
-    node.type = readEnum<FlexNodeType>(in, std::uint32_t(FlexNodeType::Prefab));
+    node.type = readEnum<FlexNodeType>(in, std::uint32_t(FlexNodeType::PortalReceive));
     node.x = in.read<float>();
     node.y = in.read<float>();
     node.muted = in.read<bool>();
@@ -1470,7 +1424,9 @@ bool known(std::uint32_t type)
            type == LodsChunk || type == LodSettingsChunk || type == FlexNodesChunk || type == FlexLinksChunk ||
            type == FlexWrinklesChunk || type == FlexVarsChunk || type == FlexSplitsChunk || type == AnimNodesChunk ||
            type == AnimLinksChunk || type == PoseParamsChunk || type == RealignsChunk || type == BoneFlagsChunk ||
-           type == BoneContentsChunk || type == TextureGroupsChunk || type == InheritsChunk || type == MeshEditsChunk;
+           type == DefinitionNodesChunk ||
+           type == BoneContentsChunk || type == TextureGroupsChunk || type == InheritsChunk || type == MeshEditsChunk ||
+           type == ImportedSwitchesChunk;
 }
 
 Document readDocument(core::ChunkReader& reader)
@@ -1508,7 +1464,7 @@ Document readDocument(core::ChunkReader& reader)
                 return;
             }
             if (chunk.type == DefinitionChunk) {
-                readSingle(in, [&](core::BinaryReader& record) { document.definition = readDefinition(record, version); });
+                readSingle(in, [&](core::BinaryReader& record) { document.definition = readDefinition(record); });
                 in.finish();
                 return;
             }
@@ -1563,6 +1519,18 @@ Document readDocument(core::ChunkReader& reader)
                     inherit.prefab = record.read<Uid>();
                     inherit.overrides = readStrings(record);
                     document.inherits[std::size_t(category)] = std::move(inherit);
+                });
+            } else if (chunk.type == ImportedSwitchesChunk) {
+                readRecords(in, "imported switch", [&](core::BinaryReader& record) {
+                    ImportedSwitch entry;
+                    entry.prefab = record.read<Uid>();
+                    entry.original = record.read<Uid>();
+                    entry.enabled = record.read<bool>();
+                    document.importedSwitches.push_back(entry);
+                });
+            } else if (chunk.type == DefinitionNodesChunk) {
+                readRecords(in, "definition node", [&](core::BinaryReader& record) {
+                    document.definitionNodes.push_back(readDefinitionNode(record));
                 });
             } else if (chunk.type == BoneFlagsChunk) {
                 readRecords(in, "bone flag", [&](core::BinaryReader& record) {
