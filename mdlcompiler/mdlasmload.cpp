@@ -1208,7 +1208,10 @@ std::string AnimNodeLabel(const md::Document& d, md::Uid uid) {
 
 bool Animations(Load& l) {
     Ctx& c = l.c;
-    if (l.d.animNodes.empty() && l.d.poseParameters.empty())
+    const bool framesOnly = std::all_of(l.d.animNodes.begin(), l.d.animNodes.end(), [](const md::AnimNode& node) {
+        return node.type == md::AnimNodeType::Frame;
+    });
+    if (framesOnly && l.d.poseParameters.empty())
         return true;
 
     const md::AnimScript script = md::emitAnimScript(l.d);

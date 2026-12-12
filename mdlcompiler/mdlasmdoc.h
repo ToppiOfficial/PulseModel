@@ -29,7 +29,7 @@ namespace pulse::mdlasm {
 
 namespace limits = pulse::limits;
 
-inline constexpr int kFormatVersion = 20;
+inline constexpr int kFormatVersion = 21;
 // The oldest format read; Studio mirrors it as CompilerOldestFormat (assembly.cpp).
 inline constexpr std::uint32_t kOldestFormat = 19;
 
@@ -785,7 +785,9 @@ enum class AnimNodeType : std::uint32_t
     // The Animation Outs of the assembly file `name` names, in this node's place; merged before the emit.
     PrefabOut,
     // A nested graph. Graph Input and Graph Output carry links across its border; its Outs compile in its place.
-    Subgraph, GraphInput, GraphOutput
+    Subgraph, GraphInput, GraphOutput,
+    // Editor-only box around other nodes; it has no sockets and compiles to nothing.
+    Frame
 };
 
 // What a socket carries. Animation is a named `$animation`, usable wherever a clip is and as a reference.
@@ -930,6 +932,8 @@ struct AnimNode
     // Prefab Out: the prefab Out number (1-based) each input replaces, in input order.
     std::vector<int> prefabOuts;
     Uid graph = 0; // the Subgraph holding the node, 0 for the root graph
+    Uid parent = 0; // the enclosing Frame node, 0 when loose
+    float width = 240.0f, height = 160.0f; // Frame only
     std::vector<AnimGraphSocket> graphInputs, graphOutputs;
 };
 

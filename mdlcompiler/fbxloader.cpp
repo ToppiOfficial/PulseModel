@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -300,10 +301,27 @@ void LoadMorphs(const std::vector<const ufbx_node*>& meshes, const std::vector<i
     }
 }
 
-} // namespace
+// One vertex can weld corners of several meshes: the first owns it, the rest are extras.
+void RecordMeshIdentity(const std::vector<std::vector<int>>& srcToUnified,
+                        const std::vector<int>& vertexMesh, Source& out) {
+    out.vertexEditMesh.assign(out.vertex.size(), -1);
+    std::vector<int> lastExtra(out.vertex.size(), -1);
 
-bool LoadFbxSource(const std::string& path, Source& out, MaterialTable& mats, float scale,
-                   std::string* err, bool morphSource, MeshFilter* filter, bool animOnly) {
+    for (size_t source = 0; source < srcToUnified.size(); ++source) {
+        const int mesh = vertexMesh[source];
+        for (const int vertex : srcToUnified[source]) {
+            int& owner = out.vertexEditMesh[vertex];
+            if (owner < 0) {
+                owner = mesh;
+            } else if (owner != mesh && lastExtra[vertex] != mesh) {
+                lastExtra[vertex] = mesh;
+                out.extraEditMeshes.emplace_back(vertex, mesh);
+            }
+        }
+    }
+}
+
+ufbx_load_opts LoadOptions() {
     ufbx_load_opts opts = {};
     // Source is right-handed Z-up; ADJUST_TRANSFORMS bakes the conversion into
     // each node so it survives dropping the root node.
@@ -319,45 +337,38 @@ bool LoadFbxSource(const std::string& path, Source& out, MaterialTable& mats, fl
     opts.geometry_transform_handling = UFBX_GEOMETRY_TRANSFORM_HANDLING_PRESERVE;
     opts.generate_missing_normals = true;
     opts.ignore_embedded = true;
+    return opts;
+}
 
-    pulse::dependencies::Note(path);
-    ufbx_error error;
-    ufbx_scene* scene = ufbx_load_file_len(path.c_str(), path.size(), &opts, &error);
-    if (!scene) {
-        if (err) {
-            char buf[1024];
-            ufbx_format_error(buf, sizeof(buf), &error);
-            *err = buf;
-        }
-        return false;
-    }
-
+bool LoadFbxScene(const ufbx_scene* scene, Source& out, MaterialTable& mats, float scale,
+                  std::string* err, bool morphSource, MeshFilter* filter, bool animOnly) {
     std::unordered_map<uint32_t, int> nodeToBone;
     BuildSkeleton(scene, scale, out, nodeToBone);
     if (out.numbones <= 0) {
         if (err) *err = "the scene has no nodes";
-        ufbx_free_scene(scene);
         return false;
     }
 
     // Load takes for every kind, not just animOnly: the source cache treats a
     // higher LoadKind as a superset, so a mesh load must carry the anims too.
     if (!LoadAnimStacks(scene, scale, out, err, nodeToBone)) {
-        ufbx_free_scene(scene);
         return false;
     }
 
     if (animOnly) {
-        ufbx_free_scene(scene);
         return true;
     }
+
+    const bool identity = filter && filter->keepMeshIdentity;
+    const bool trackSources = morphSource || identity;
 
     std::vector<TriInput> tris;
     std::vector<uint32_t> triIndices;
     // every mesh's logical vertices laid end to end, so one id space covers the
-    // whole source. Morph deltas are looked up in it.
-    std::vector<const ufbx_node*> morphMeshes;
-    std::vector<int> morphBase;
+    // whole source. Morph deltas and mesh identity are looked up in it.
+    std::vector<const ufbx_node*> keptMeshes;
+    std::vector<int> meshBase;
+    std::vector<int> vertexMesh; // per source vertex -> kept mesh
     int srcVertexCount = 0;
 
     for (size_t i = 0; i < scene->nodes.count; ++i) {
@@ -376,8 +387,16 @@ bool LoadFbxSource(const std::string& path, Source& out, MaterialTable& mats, fl
         const int meshBone = nodeToBone[node->typed_id];
         const int vertexBase = srcVertexCount;
         srcVertexCount += static_cast<int>(mesh->num_vertices);
-        morphMeshes.push_back(node);
-        morphBase.push_back(vertexBase);
+
+        const int meshIndex = static_cast<int>(keptMeshes.size());
+        keptMeshes.push_back(node);
+        meshBase.push_back(vertexBase);
+
+        if (identity) {
+            out.editMeshes.push_back({std::string(mesh->name.data, mesh->name.length),
+                                      std::string(node->name.data, node->name.length), {}});
+            vertexMesh.resize(srcVertexCount, meshIndex);
+        }
 
         // one deformer only - stacked skins are a rig authoring mistake here
         const ufbx_skin_deformer* skin =
@@ -446,7 +465,7 @@ bool LoadFbxSource(const std::string& path, Source& out, MaterialTable& mats, fl
                     }
                     corner.boneweight =
                         CornerWeights(mesh, skin, clusterToBone, index, meshBone);
-                    if (morphSource)
+                    if (trackSources)
                         corner.srcVertex =
                             vertexBase + static_cast<int>(mesh->vertex_indices.data[index]);
                 }
@@ -456,12 +475,50 @@ bool LoadFbxSource(const std::string& path, Source& out, MaterialTable& mats, fl
     }
 
     std::vector<std::vector<int>> srcToUnified;
-    BuildUnifiedMeshes(tris, out, morphSource ? &srcToUnified : nullptr);
+    BuildUnifiedMeshes(tris, out, trackSources ? &srcToUnified : nullptr);
+    if (identity)
+        RecordMeshIdentity(srcToUnified, vertexMesh, out);
     if (morphSource)
-        LoadMorphs(morphMeshes, morphBase, srcToUnified, scale, out);
+        LoadMorphs(keptMeshes, meshBase, srcToUnified, scale, out);
 
-    ufbx_free_scene(scene);
     return true;
+}
+
+// Frees the scene ufbx returned, or reports why there is none.
+bool TakeScene(ufbx_scene* loaded, const ufbx_error& error, Source& out, MaterialTable& mats,
+               float scale, std::string* err, bool morphSource, MeshFilter* filter, bool animOnly) {
+    const std::unique_ptr<ufbx_scene, decltype(&ufbx_free_scene)> scene(loaded, &ufbx_free_scene);
+    if (!scene) {
+        if (err) {
+            char buf[1024];
+            ufbx_format_error(buf, sizeof(buf), &error);
+            *err = buf;
+        }
+        return false;
+    }
+
+    return LoadFbxScene(scene.get(), out, mats, scale, err, morphSource, filter, animOnly);
+}
+
+} // namespace
+
+bool LoadFbxSource(const std::string& path, Source& out, MaterialTable& mats, float scale,
+                   std::string* err, bool morphSource, MeshFilter* filter, bool animOnly) {
+    const ufbx_load_opts opts = LoadOptions();
+
+    pulse::dependencies::Note(path);
+    ufbx_error error;
+    ufbx_scene* scene = ufbx_load_file_len(path.c_str(), path.size(), &opts, &error);
+    return TakeScene(scene, error, out, mats, scale, err, morphSource, filter, animOnly);
+}
+
+bool LoadFbxSourceMemory(const std::string& bytes, Source& out, MaterialTable& mats, float scale,
+                         std::string* err, bool morphSource, MeshFilter* filter, bool animOnly) {
+    const ufbx_load_opts opts = LoadOptions();
+
+    ufbx_error error;
+    ufbx_scene* scene = ufbx_load_memory(bytes.data(), bytes.size(), &opts, &error);
+    return TakeScene(scene, error, out, mats, scale, err, morphSource, filter, animOnly);
 }
 
 } // namespace pulse::source

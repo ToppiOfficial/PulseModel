@@ -851,7 +851,7 @@ AnimNode readAnimNode(core::BinaryReader& in)
 {
     AnimNode node;
     node.uid = in.read<Uid>();
-    node.type = readEnum<AnimNodeType>(in, std::uint32_t(AnimNodeType::GraphOutput));
+    node.type = readEnum<AnimNodeType>(in, std::uint32_t(AnimNodeType::Frame));
     node.x = in.read<float>();
     node.y = in.read<float>();
     node.muted = in.read<bool>();
@@ -959,8 +959,14 @@ AnimNode readAnimNode(core::BinaryReader& in)
     case AnimNodeType::GraphInput:
     case AnimNodeType::GraphOutput:
         break;
+    case AnimNodeType::Frame:
+        node.width = in.read<float>();
+        node.height = in.read<float>();
+        requireFinite({node.width, node.height});
+        break;
     }
     if (in.remaining()) node.graph = in.read<Uid>();
+    if (in.remaining()) node.parent = in.read<Uid>();
     return node;
 }
 

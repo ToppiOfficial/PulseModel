@@ -362,10 +362,11 @@ public:
 
         for (const Uid out : flat_.outs) listOut(out);
 
-        // Layers name other sequences; those are written after the listed ones.
+        // Layers name other sequences; the ones no Out lists are written after the listed ones.
         while (!pending_.empty()) {
             const Uid uid = pending_.back();
             pending_.pop_back();
+            if (emitted_.contains(uid)) continue;
             if (const auto* node = find(uid)) sequenceOf(*node);
         }
         return std::move(script_);

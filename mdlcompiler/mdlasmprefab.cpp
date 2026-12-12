@@ -413,6 +413,7 @@ void ImportAnimOut(Document& merged, const AnimNode& node, const Document& sourc
         copy.clip.source = mapped(entry.clip.source);
         // The prefab's root graph is the graph the Prefab Out sits in.
         copy.graph = entry.graph ? mapped(entry.graph) : node.graph;
+        copy.parent = mapped(entry.parent);
         copies.push_back(std::move(copy));
     }
     std::vector<AnimLink> links;

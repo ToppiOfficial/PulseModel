@@ -868,12 +868,14 @@ source::Source* LoadSource(Ctx& c, const std::string& filename, int line,
 
     if (edit && (!edit->filter.editStreams.empty() || edit->filter.keepMeshIdentity) &&
         (IsSmdPath(filename) || IsFbxPath(filename))) {
-        // A .mdlasm Meshes band edit matches nothing here instead.
+        // A .mdlasm Meshes band edit matches nothing here instead. An FBX embedded in a
+        // .mdlasm keeps its mesh names, so it takes mesh selectors.
+        const bool namedMeshes = IsFbxPath(filename) && c.memorySources.count(filename) != 0;
         for (size_t index = 0; index < edit->editBlocks.size(); ++index) {
             if (index < edit->sharedEditBlocks.size() && edit->sharedEditBlocks[index]) continue;
             for (const auto& op : edit->editBlocks[index])
                 if (op.kind == source::MeshOperation::SelectStream ||
-                    op.kind == source::MeshOperation::SelectMesh ||
+                    (op.kind == source::MeshOperation::SelectMesh && !namedMeshes) ||
                     op.kind == source::MeshOperation::SelectMeshByStream ||
                     op.kind == source::MeshOperation::SwitchUV ||
                     (op.kind == source::MeshOperation::Inflate &&
@@ -910,8 +912,15 @@ source::Source* LoadSource(Ctx& c, const std::string& filename, int line,
         }
     } else if (IsFbxPath(filename)) {
         std::printf("%s\n", head.c_str());
-        if (!source::LoadFbxSource(full.string(), *src, mats, c.in.scale, &loadErr, morphSource,
-                                   edit ? &edit->filter : nullptr, animOnly)) {
+        const auto embedded = c.memorySources.find(full.string());
+        source::MeshFilter* filter = edit ? &edit->filter : nullptr;
+        const bool loaded =
+            embedded != c.memorySources.end()
+                ? source::LoadFbxSourceMemory(*embedded->second, *src, mats, c.in.scale, &loadErr,
+                                              morphSource, filter, animOnly)
+                : source::LoadFbxSource(full.string(), *src, mats, c.in.scale, &loadErr, morphSource,
+                                        filter, animOnly);
+        if (!loaded) {
             c.Fail(line, "cannot load \"" + full.string() + "\": " + loadErr);
             return nullptr;
         }

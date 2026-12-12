@@ -4,9 +4,8 @@
 // via the vendored ufbx reader (libs/ufbx, MIT). DMX stays the primary format;
 // this is an import convenience for authoring tools that only export FBX.
 //
-// The whole surface: node hierarchy (skeleton, rest pose), polygon meshes
-// (triangulated, skinned, one UV set) and blend shapes (morphs). Markup and
-// animation stacks are not read - author those in .pulseqc.
+// The whole surface: node hierarchy (skeleton, rest pose), animation stacks, polygon
+// meshes (triangulated, skinned, one UV set) and blend shapes (morphs). Markup is not read.
 
 #ifndef PULSEMDL_FBXLOADER_H
 #define PULSEMDL_FBXLOADER_H
@@ -27,6 +26,11 @@ namespace pulse::source {
 bool LoadFbxSource(const std::string& path, Source& out, MaterialTable& mats, float scale,
                    std::string* err, bool morphSource = false, MeshFilter* filter = nullptr,
                    bool animOnly = false);
+
+// The same load from bytes already in memory (a source embedded in a .mdlasm).
+bool LoadFbxSourceMemory(const std::string& bytes, Source& out, MaterialTable& mats, float scale,
+                         std::string* err, bool morphSource = false, MeshFilter* filter = nullptr,
+                         bool animOnly = false);
 
 } // namespace pulse::source
 
