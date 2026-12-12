@@ -1,6 +1,7 @@
 // mdlasmprefab.cpp - Assembly prefab merge; the rules are in mdlasmprefab.h.
 
 #include "mdlasmprefab.h"
+#include "mdlasmanim.h"
 
 #include <algorithm>
 #include <array>
@@ -380,29 +381,46 @@ void ImportOutliner(Document& merged, const Document& source, const PrefabNode& 
     }
 }
 
-std::vector<Uid> AnimOuts(const Document& document)
+// Whether a Subgraph, or one inside it, holds an Animation Out.
+bool HoldsOut(const Document& document, Uid graph)
+{
+    return std::ranges::any_of(document.animNodes, [&](const AnimNode& node) {
+        if (node.graph != graph) return false;
+        return node.type == AnimNodeType::Out || (node.type == AnimNodeType::Subgraph && HoldsOut(document, node.uid));
+    });
+}
+
+// The root Out slots, which number the Outs a Prefab Out replaces.
+std::vector<Uid> AnimOutSlots(const Document& document)
 {
     std::vector<Uid> outs;
-    for (const auto& node : document.animNodes)
-        if (node.type == AnimNodeType::Out) outs.push_back(node.uid);
+    for (const auto& node : document.animNodes) {
+        const bool slot = node.type == AnimNodeType::Out || (node.type == AnimNodeType::Subgraph && HoldsOut(document, node.uid));
+        if (!node.graph && slot) outs.push_back(node.uid);
+    }
     return outs;
 }
 
 void ImportAnimOut(Document& merged, const AnimNode& node, const Document& source, PrefabResult& out)
 {
     const auto mapped = [&](Uid uid) { return uid ? ImportedNodeUid(node.uid, uid) : 0; };
-    const auto outs = AnimOuts(source);
+    const auto outs = AnimOutSlots(source);
 
     std::vector<AnimNode> copies;
     for (const auto& entry : source.animNodes) {
         auto copy = entry;
         copy.uid = mapped(entry.uid);
         copy.clip.source = mapped(entry.clip.source);
+        // The prefab's root graph is the graph the Prefab Out sits in.
+        copy.graph = entry.graph ? mapped(entry.graph) : node.graph;
         copies.push_back(std::move(copy));
     }
     std::vector<AnimLink> links;
-    for (const auto& link : source.animLinks)
+    std::set<std::pair<Uid, int>> modelInputs;
+    for (const auto& link : source.animLinks) {
         links.push_back({mapped(link.from), mapped(link.to), link.fromSocket, link.toSocket});
+        if (animLinkKind(source, link) == AnimSocket::Model) modelInputs.insert({mapped(link.to), link.toSocket});
+    }
 
     // Input i replaces the sequences of the prefab's Out prefabOuts[i]; its Include Models stay.
     for (std::size_t input = 0; input < node.prefabOuts.size(); ++input) {
@@ -422,12 +440,16 @@ void ImportAnimOut(Document& merged, const AnimNode& node, const Document& sourc
             continue;
         }
 
-        const Uid target = mapped(outs[std::size_t(number - 1)]);
-        std::erase_if(links, [&](const AnimLink& link) {
-            if (link.to != target) return false;
+        const Uid original = outs[std::size_t(number - 1)];
+        const auto* slot = source.findAnimNode(original);
+        if (!slot || slot->type == AnimNodeType::Subgraph) {
+            out.problems.push_back("Prefab Out: Out " + std::to_string(number) + " is a Subgraph, which cannot be replaced.");
+            continue;
+        }
 
-            const auto copy = std::ranges::find(copies, link.from, &AnimNode::uid);
-            return copy == copies.end() || copy->type != AnimNodeType::IncludeModel;
+        const Uid target = mapped(original);
+        std::erase_if(links, [&](const AnimLink& link) {
+            return link.to == target && !modelInputs.contains({link.to, link.toSocket});
         });
         int socket = 1 << 20;
         for (const auto& link : replacing) links.push_back({link.from, target, link.fromSocket, socket++});
@@ -438,7 +460,10 @@ void ImportAnimOut(Document& merged, const AnimNode& node, const Document& sourc
 
     // The prefab's Outs take this node's place in the Out order; everything else follows the graph.
     std::vector<AnimNode> placed, rest;
-    for (auto& copy : copies) (copy.type == AnimNodeType::Out ? placed : rest).push_back(std::move(copy));
+    for (auto& copy : copies) {
+        const bool slot = copy.graph == node.graph && (copy.type == AnimNodeType::Out || copy.type == AnimNodeType::Subgraph);
+        (slot ? placed : rest).push_back(std::move(copy));
+    }
     const auto at = std::ranges::find(merged.animNodes, node.uid, &AnimNode::uid);
     const auto index = at - merged.animNodes.begin();
     merged.animNodes.erase(at);

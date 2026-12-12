@@ -100,6 +100,8 @@ constexpr std::uint32_t NotesChunk = tag('N', 'O', 'T', 'E');
 constexpr std::uint32_t MeshEditsChunk = tag('M', 'E', 'D', 'T');
 // Editor-only compile output folder; Studio moves the compiled files, nothing in it compiles.
 constexpr std::uint32_t CompileTargetChunk = tag('O', 'U', 'T', 'P');
+// Editor-only Studio scripts; nothing in it compiles.
+constexpr std::uint32_t ScriptsChunk = tag('S', 'C', 'R', 'P');
 
 enum class MaterialRecord : std::uint32_t { Directory, Rename, Collapse };
 
@@ -833,11 +835,23 @@ AnimSequenceData readAnimSequence(core::BinaryReader& in)
     return data;
 }
 
+std::vector<AnimGraphSocket> readGraphSockets(core::BinaryReader& in)
+{
+    std::vector<AnimGraphSocket> sockets;
+    for (auto remaining = in.count(8); remaining; --remaining) {
+        AnimGraphSocket socket;
+        socket.name = in.text();
+        socket.kind = readEnum<AnimSocket>(in, std::uint32_t(AnimSocket::Any));
+        sockets.push_back(std::move(socket));
+    }
+    return sockets;
+}
+
 AnimNode readAnimNode(core::BinaryReader& in)
 {
     AnimNode node;
     node.uid = in.read<Uid>();
-    node.type = readEnum<AnimNodeType>(in, std::uint32_t(AnimNodeType::PrefabOut));
+    node.type = readEnum<AnimNodeType>(in, std::uint32_t(AnimNodeType::GraphOutput));
     node.x = in.read<float>();
     node.y = in.read<float>();
     node.muted = in.read<bool>();
@@ -938,7 +952,15 @@ AnimNode readAnimNode(core::BinaryReader& in)
     case AnimNodeType::PrefabOut:
         for (auto remaining = in.count(4); remaining; --remaining) node.prefabOuts.push_back(in.read<std::int32_t>());
         break;
+    case AnimNodeType::Subgraph:
+        node.graphInputs = readGraphSockets(in);
+        node.graphOutputs = readGraphSockets(in);
+        break;
+    case AnimNodeType::GraphInput:
+    case AnimNodeType::GraphOutput:
+        break;
     }
+    if (in.remaining()) node.graph = in.read<Uid>();
     return node;
 }
 
@@ -1442,7 +1464,9 @@ Document readDocument(core::ChunkReader& reader)
         throw std::runtime_error("This model assembly uses an older format. Open and save it in PulseStudio.");
 
     for (const auto& chunk : reader.chunks()) {
-        if (chunk.type == GraphViewsChunk || chunk.type == NotesChunk || chunk.type == CompileTargetChunk) continue;
+        if (chunk.type == GraphViewsChunk || chunk.type == NotesChunk || chunk.type == CompileTargetChunk ||
+            chunk.type == ScriptsChunk)
+            continue;
         if (!known(chunk.type)) {
             if (chunk.flags & core::ChunkRequired)
                 throw std::runtime_error("This model assembly needs a newer PulseModel (section \"" +

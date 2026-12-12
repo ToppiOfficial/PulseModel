@@ -51,6 +51,99 @@ std::string lowered(std::string text)
 
 constexpr const char* WalkInputs[9] = {"Center", "N", "NE", "E", "SE", "S", "SW", "W", "NW"};
 
+// The link feeding a Subgraph output, from whichever of its Graph Output nodes has one.
+const AnimLink* inputLink(const Document& document, Uid uid, int socket);
+
+const AnimLink* graphOutputLink(const Document& document, Uid graph, int socket)
+{
+    for (const auto& node : document.animNodes) {
+        if (node.graph != graph || node.type != AnimNodeType::GraphOutput || node.muted) continue;
+        if (const auto* link = inputLink(document, node.uid, socket)) return link;
+    }
+    return nullptr;
+}
+
+AnimSocket declaredKind(const Document& document, Uid from, int socket)
+{
+    const auto* node = document.findAnimNode(from);
+    if (!node) return AnimSocket::Any;
+
+    const auto* owner = node->type == AnimNodeType::GraphInput ? document.findAnimNode(node->graph) : node;
+    if (!owner || owner->type != AnimNodeType::Subgraph) return AnimSocket::Any;
+
+    const auto& sockets = node->type == AnimNodeType::GraphInput ? owner->graphInputs : owner->graphOutputs;
+    return socket >= 0 && socket < int(sockets.size()) ? sockets[std::size_t(socket)].kind : AnimSocket::Any;
+}
+
+AnimSocket outputKind(AnimNodeType type)
+{
+    switch (type) {
+    case AnimNodeType::Animation: return AnimSocket::Animation;
+    case AnimNodeType::Sequence:
+    case AnimNodeType::Layer: return AnimSocket::Sequence;
+    case AnimNodeType::WeightList: return AnimSocket::Weights;
+    case AnimNodeType::Blend:
+    case AnimNodeType::Walk: return AnimSocket::ClipSet;
+    case AnimNodeType::PoseParam: return AnimSocket::Pose;
+    case AnimNodeType::ActivityModifier: return AnimSocket::Modifier;
+    case AnimNodeType::IkLock: return AnimSocket::IkLock;
+    case AnimNodeType::IkRule: return AnimSocket::IkRule;
+    case AnimNodeType::KeyValues: return AnimSocket::KeyValues;
+    case AnimNodeType::IncludeModel: return AnimSocket::Model;
+    case AnimNodeType::DeclareSequence: return AnimSocket::Declare;
+    case AnimNodeType::DeclareAnimation: return AnimSocket::DeclareAnim;
+    default: return AnimSocket::Clip;
+    }
+}
+
+// Whether an input of a node takes what a link carries after its Subgraph borders are removed.
+bool inputFits(const AnimNode& to, int socket, AnimSocket kind)
+{
+    if (kind == AnimSocket::Any) return true;
+
+    switch (to.type) {
+    case AnimNodeType::Out:
+        return kind == AnimSocket::Model || kind == AnimSocket::Sequence || kind == AnimSocket::Animation ||
+               kind == AnimSocket::Declare || kind == AnimSocket::DeclareAnim;
+    case AnimNodeType::Animation:
+        if (socket >= 2) return kind == AnimSocket::IkRule;
+        return socket == 0 ? kind == AnimSocket::Clip : kind == AnimSocket::Weights;
+    case AnimNodeType::Sequence:
+        if (socket >= 3)
+            return kind == AnimSocket::Modifier || kind == AnimSocket::IkLock || kind == AnimSocket::IkRule || kind == AnimSocket::KeyValues;
+        if (socket == 2) return kind == AnimSocket::Pose;
+        return socket == 0 ? kind == AnimSocket::Clip || kind == AnimSocket::ClipSet || kind == AnimSocket::Animation ||
+                                 kind == AnimSocket::DeclareAnim
+                           : kind == AnimSocket::Weights;
+    case AnimNodeType::Command: return kind == AnimSocket::Clip || (socket == 1 && kind == AnimSocket::Animation);
+    case AnimNodeType::Blend:
+    case AnimNodeType::Walk:
+        if (to.type == AnimNodeType::Blend ? socket < 2 : socket >= 9) return kind == AnimSocket::Pose;
+        return kind == AnimSocket::Clip || kind == AnimSocket::Animation || kind == AnimSocket::DeclareAnim;
+    case AnimNodeType::Layer:
+        if (socket == 2) return kind == AnimSocket::Pose;
+        return kind == AnimSocket::Sequence || (socket == 1 && kind == AnimSocket::Declare);
+    default: return false;
+    }
+}
+
+void listOuts(const Document& document, Uid graph, std::vector<Uid>& outs)
+{
+    for (const auto& node : document.animNodes) {
+        if (node.graph != graph) continue;
+
+        if (node.type == AnimNodeType::Out) outs.push_back(node.uid);
+        else if (node.type == AnimNodeType::Subgraph && !node.muted) listOuts(document, node.uid, outs);
+    }
+}
+
+struct FlatAnimGraph
+{
+    std::vector<AnimLink> links; // node to node, without Subgraph and socket nodes
+    std::vector<Uid> outs;       // Animation Outs in compile order, a Subgraph's at its place
+    std::vector<Problem> problems;
+};
+
 // The links in the ordered input list; fixed sockets before it are not counted.
 int linkedInputCount(const Document& document, Uid uid, int first = 0)
 {
@@ -93,8 +186,8 @@ const AnimNode* inputNode(const Document& document, const AnimNode& node, int so
     const auto* link = inputLink(document, node.uid, socket);
     if (!link) return nullptr;
 
-    const auto* source = document.findAnimNode(link->from);
-    return source && !source->muted ? source : nullptr;
+    const auto source = animSourceOf(document, link->from, link->fromSocket);
+    return source.muted ? nullptr : source.node;
 }
 
 // The entries of one type a Sequence or Animation lists, in order; muted ones are left out.
@@ -112,16 +205,105 @@ std::vector<Uid> animEntries(const Document& document, const AnimNode& node, Ani
 }
 
 
-// The Animation Out nodes in compile order, which is their order in the document.
+// The root graph's Animation Out nodes in document order.
 std::vector<Uid> animOuts(const Document& document)
 {
     std::vector<Uid> outs;
     for (const auto& node : document.animNodes)
-        if (node.type == AnimNodeType::Out) outs.push_back(node.uid);
+        if (node.type == AnimNodeType::Out && !node.graph) outs.push_back(node.uid);
     return outs;
 }
 
+// Ordered lists are read as contiguous inputs, so those of dropped links close up.
+void closeInputGaps(const Document& document, std::vector<AnimLink>& links)
+{
+    for (const auto& node : document.animNodes) {
+        const bool ordered = node.type == AnimNodeType::Out || node.type == AnimNodeType::Blend ||
+                             node.type == AnimNodeType::Sequence || node.type == AnimNodeType::Animation;
+        if (!ordered) continue;
+
+        const int first = animOrderedFirst(node.type);
+        std::vector<AnimLink*> own;
+        for (auto& link : links)
+            if (link.to == node.uid && link.toSocket >= first) own.push_back(&link);
+
+        std::ranges::stable_sort(own, {}, [](const AnimLink* link) { return link->toSocket; });
+        int next = first;
+        for (auto* link : own) link->toSocket = next++;
+    }
+}
+
+FlatAnimGraph flattenAnimGraph(const Document& document)
+{
+    FlatAnimGraph flat;
+    const bool nested = std::ranges::any_of(document.animNodes, [](const AnimNode& node) { return node.type == AnimNodeType::Subgraph; });
+    if (!nested) {
+        flat.links = document.animLinks;
+        flat.outs = animOuts(document);
+        return flat;
+    }
+
+    listOuts(document, 0, flat.outs);
+
+    for (const auto& link : document.animLinks) {
+        const auto* to = document.findAnimNode(link.to);
+        if (!to || to->type == AnimNodeType::Subgraph || to->type == AnimNodeType::GraphOutput) continue;
+        if (animGraphMuted(document, to->graph)) continue;
+
+        const auto source = animSourceOf(document, link.from, link.fromSocket);
+        if (!source.node || source.muted) continue;
+
+        // Only a link that crossed a border can carry what its input does not take.
+        if (source.node->uid != link.from && !inputFits(*to, link.toSocket, animLinkKind(document, link))) {
+            flat.problems.push_back({to->uid, "A Subgraph socket brings a link this input does not take."});
+            continue;
+        }
+        flat.links.push_back({source.node->uid, link.to, source.socket, link.toSocket});
+    }
+    closeInputGaps(document, flat.links);
+    return flat;
+}
+
 } // namespace
+
+AnimSource animSourceOf(const Document& document, Uid from, int fromSocket)
+{
+    bool muted = false;
+
+    // A loop through socket nodes ends once every node was passed.
+    for (std::size_t step = 0; step <= document.animNodes.size(); ++step) {
+        const auto* node = document.findAnimNode(from);
+        if (!node) return {};
+        muted = muted || node->muted;
+
+        const AnimLink* link = nullptr;
+        if (node->type == AnimNodeType::GraphInput) link = inputLink(document, node->graph, fromSocket);
+        else if (node->type == AnimNodeType::Subgraph) link = graphOutputLink(document, node->uid, fromSocket);
+        else return {node, fromSocket, muted || animGraphMuted(document, node->graph)};
+
+        if (!link) return {};
+        from = link->from;
+        fromSocket = link->fromSocket;
+    }
+    return {};
+}
+
+AnimSocket animLinkKind(const Document& document, const AnimLink& link)
+{
+    const auto source = animSourceOf(document, link.from, link.fromSocket);
+    return source.node ? outputKind(source.node->type) : declaredKind(document, link.from, link.fromSocket);
+}
+
+bool animGraphMuted(const Document& document, Uid graph)
+{
+    for (std::size_t step = 0; graph && step <= document.animNodes.size(); ++step) {
+        const auto* node = document.findAnimNode(graph);
+        if (!node) return false;
+        if (node->muted) return true;
+        graph = node->graph;
+    }
+    return false;
+}
 
 bool animCommandHasReference(const AnimCommand& command)
 {
@@ -149,9 +331,12 @@ std::vector<Uid> animUpstream(const Document& document, Uid uid)
         stack.pop_back();
 
         for (const auto& link : document.animLinks) {
-            if (link.to != current || !seen.insert(link.from).second) continue;
-            found.push_back(link.from);
-            stack.push_back(link.from);
+            if (link.to != current) continue;
+
+            const auto source = animSourceOf(document, link.from, link.fromSocket);
+            if (!source.node || !seen.insert(source.node->uid).second) continue;
+            found.push_back(source.node->uid);
+            stack.push_back(source.node->uid);
         }
     }
     return found;
@@ -164,17 +349,18 @@ class Emitter
 {
 public:
     // The nodes and the link into each input, indexed once: a graph of a thousand slots is read many times per emit.
-    explicit Emitter(const Document& document) : document_(document)
+    explicit Emitter(const Document& document) : document_(document), flat_(flattenAnimGraph(document))
     {
         for (const auto& node : document.animNodes) nodes_.emplace(node.uid, &node);
-        for (const auto& link : document.animLinks) inputs_.emplace(std::pair{link.to, link.toSocket}, &link);
+        for (const auto& link : flat_.links) inputs_.emplace(std::pair{link.to, link.toSocket}, &link);
+        script_.problems = flat_.problems;
     }
 
     AnimScript run()
     {
         declareParameters();
 
-        for (const Uid out : animOuts(document_)) listOut(out);
+        for (const Uid out : flat_.outs) listOut(out);
 
         // Layers name other sequences; those are written after the listed ones.
         while (!pending_.empty()) {
@@ -247,7 +433,7 @@ private:
     void listOut(Uid out)
     {
         std::vector<const AnimLink*> listed;
-        for (const auto& link : document_.animLinks)
+        for (const auto& link : flat_.links)
             if (link.to == out) listed.push_back(&link);
         std::ranges::stable_sort(listed, [](const AnimLink* a, const AnimLink* b) { return a->toSocket < b->toSocket; });
 
@@ -901,6 +1087,7 @@ private:
     }
 
     const Document& document_;
+    const FlatAnimGraph flat_; // the index below points into its links
     std::unordered_map<Uid, const AnimNode*> nodes_;
     std::map<std::pair<Uid, int>, const AnimLink*> inputs_;
     std::unordered_map<std::string, Uid> animNames_;

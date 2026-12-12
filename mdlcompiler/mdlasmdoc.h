@@ -29,7 +29,7 @@ namespace pulse::mdlasm {
 
 namespace limits = pulse::limits;
 
-inline constexpr int kFormatVersion = 18;
+inline constexpr int kFormatVersion = 20;
 // The oldest format read; Studio mirrors it as CompilerOldestFormat (assembly.cpp).
 inline constexpr std::uint32_t kOldestFormat = 19;
 
@@ -783,7 +783,9 @@ enum class AnimNodeType : std::uint32_t
     Out, Clip, Animation, Sequence, WeightList, Command, Blend, Walk, Layer, PoseParam, ActivityModifier, IkLock, IkRule,
     IncludeModel, DeclareSequence, DeclareAnimation, KeyValues,
     // The Animation Outs of the assembly file `name` names, in this node's place; merged before the emit.
-    PrefabOut
+    PrefabOut,
+    // A nested graph. Graph Input and Graph Output carry links across its border; its Outs compile in its place.
+    Subgraph, GraphInput, GraphOutput
 };
 
 // What a socket carries. Animation is a named `$animation`, usable wherever a clip is and as a reference.
@@ -793,7 +795,15 @@ enum class AnimNodeType : std::uint32_t
 // name. DeclareAnim is a `$declareanimation` slot, usable wherever a named animation fills a sequence or grid.
 enum class AnimSocket : std::uint8_t
 {
-    Clip, ClipSet, Animation, Weights, Sequence, Pose, Modifier, IkLock, IkRule, Model, Declare, DeclareAnim, KeyValues
+    Clip, ClipSet, Animation, Weights, Sequence, Pose, Modifier, IkLock, IkRule, Model, Declare, DeclareAnim, KeyValues,
+    Any // a Subgraph interface socket that takes whatever is linked to it
+};
+
+// One socket of a Subgraph's interface.
+struct AnimGraphSocket
+{
+    std::string name;
+    AnimSocket kind = AnimSocket::Any;
 };
 
 // A DMX clip: which embedded source, which clip inside it, and the frames taken from it.
@@ -919,6 +929,8 @@ struct AnimNode
     std::string text; // Key Values: the block contents, kept verbatim
     // Prefab Out: the prefab Out number (1-based) each input replaces, in input order.
     std::vector<int> prefabOuts;
+    Uid graph = 0; // the Subgraph holding the node, 0 for the root graph
+    std::vector<AnimGraphSocket> graphInputs, graphOutputs;
 };
 
 // One declared pose parameter (`$poseparameter`). The order is the index the compiled model gives it.

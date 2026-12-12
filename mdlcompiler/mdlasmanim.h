@@ -54,6 +54,20 @@ struct AnimScript
 // sequences name (layers) after it. A muted node is left out.
 AnimScript emitAnimScript(const Document& document);
 
+// The node behind an output: Graph Input and Subgraph outputs are followed to what feeds them.
+struct AnimSource
+{
+    const AnimNode* node = nullptr; // null when the path ends in a free socket
+    int socket = 0;
+    bool muted = false;             // the node, its Subgraph or a socket node on the way is muted
+};
+
+AnimSource animSourceOf(const Document& document, Uid from, int fromSocket);
+// What a link carries: the output of the node behind it, else the kind of the free interface socket.
+AnimSocket animLinkKind(const Document& document, const AnimLink& link);
+// Whether a Subgraph holding the graph is muted, `graph` itself included.
+bool animGraphMuted(const Document& document, Uid graph);
+
 // The nodes a Sequence or Animation reads, upstream of `uid` (not including it).
 std::vector<Uid> animUpstream(const Document& document, Uid uid);
 
