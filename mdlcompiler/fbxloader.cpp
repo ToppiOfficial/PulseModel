@@ -8,11 +8,13 @@
 
 #include "fbxloader.h"
 #include "dependencies.h"
+#include "diagnostic.h"
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -301,6 +303,78 @@ void LoadMorphs(const std::vector<const ufbx_node*>& meshes, const std::vector<i
     }
 }
 
+// The layer of one mesh that answers one requested data stream; both null when it has none.
+struct StreamLayer {
+    const ufbx_vertex_vec2* uv = nullptr;
+    const ufbx_vertex_vec4* color = nullptr;
+};
+
+// An unnamed layer answers to the DMX-style name of its index.
+std::string LayerName(const ufbx_string& name, const char* prefix, uint32_t index) {
+    if (name.length)
+        return std::string(name.data, name.length);
+    return prefix + std::to_string(index);
+}
+
+std::vector<std::string> LayerNames(const ufbx_mesh* mesh) {
+    std::vector<std::string> names;
+    for (size_t i = 0; i < mesh->uv_sets.count; ++i) {
+        const ufbx_uv_set& set = mesh->uv_sets.data[i];
+        names.push_back(LayerName(set.name, "texcoord$", set.index));
+    }
+    for (size_t i = 0; i < mesh->color_sets.count; ++i) {
+        const ufbx_color_set& set = mesh->color_sets.data[i];
+        names.push_back(LayerName(set.name, "color$", set.index));
+    }
+    return names;
+}
+
+// UV streams read UV layers and channel streams read color layers; FBX has no float layer.
+StreamLayer FindStreamLayer(const ufbx_mesh* mesh, const Source::EditStream& request) {
+    StreamLayer layer;
+    if (request.kind == EditStreamKind::UV) {
+        for (size_t i = 0; i < mesh->uv_sets.count && !layer.uv; ++i) {
+            const ufbx_uv_set& set = mesh->uv_sets.data[i];
+            const std::string name = LayerName(set.name, "texcoord$", set.index);
+            if (set.vertex_uv.exists && _stricmp(name.c_str(), request.name.c_str()) == 0)
+                layer.uv = &set.vertex_uv;
+        }
+    } else if (request.kind == EditStreamKind::Channel) {
+        for (size_t i = 0; i < mesh->color_sets.count && !layer.color; ++i) {
+            const ufbx_color_set& set = mesh->color_sets.data[i];
+            const std::string name = LayerName(set.name, "color$", set.index);
+            if (set.vertex_color.exists && _stricmp(name.c_str(), request.name.c_str()) == 0)
+                layer.color = &set.vertex_color;
+        }
+    }
+    return layer;
+}
+
+// NaN without a layer; a UV stream flips V as the main UV does.
+float StreamValue(const StreamLayer& layer, int component, uint32_t index) {
+    if (layer.uv) {
+        const ufbx_vec2 uv = ufbx_get_vertex_vec2(layer.uv, index);
+        return component == 0 ? static_cast<float>(uv.x) : 1.0f - static_cast<float>(uv.y);
+    }
+    if (layer.color) {
+        const ufbx_vec4 color = ufbx_get_vertex_vec4(layer.color, index);
+        return static_cast<float>(color.v[component]);
+    }
+    return std::numeric_limits<float>::quiet_NaN();
+}
+
+// Layer names that differ only by case would all answer to one stream name; the first wins.
+void WarnRepeatedLayers(const ufbx_mesh* mesh, const std::string& meshName) {
+    const std::vector<std::string> names = LayerNames(mesh);
+    for (size_t i = 1; i < names.size(); ++i)
+        for (size_t j = 0; j < i; ++j)
+            if (_stricmp(names[i].c_str(), names[j].c_str()) == 0) {
+                pulse::diag::Warnf("mesh \"%s\" has more than one layer named \"%s\", using the first\n",
+                                   meshName.c_str(), names[i].c_str());
+                return;
+            }
+}
+
 // One vertex can weld corners of several meshes: the first owns it, the rest are extras.
 void RecordMeshIdentity(const std::vector<std::vector<int>>& srcToUnified,
                         const std::vector<int>& vertexMesh, Source& out) {
@@ -359,7 +433,8 @@ bool LoadFbxScene(const ufbx_scene* scene, Source& out, MaterialTable& mats, flo
         return true;
     }
 
-    const bool identity = filter && filter->keepMeshIdentity;
+    // stream edits keep identity too, so a missing stream error can name the mesh
+    const bool identity = filter && (filter->keepMeshIdentity || !filter->editStreams.empty());
     const bool trackSources = morphSource || identity;
 
     std::vector<TriInput> tris;
@@ -370,6 +445,13 @@ bool LoadFbxScene(const ufbx_scene* scene, Source& out, MaterialTable& mats, flo
     std::vector<int> meshBase;
     std::vector<int> vertexMesh; // per source vertex -> kept mesh
     int srcVertexCount = 0;
+
+    // requested data streams, one value per triangle corner
+    std::vector<Source::EditStream> cornerStreams;
+    int cornerCount = 0;
+    if (filter)
+        for (const MeshFilter::EditStream& request : filter->editStreams)
+            cornerStreams.push_back({request.name, {}, request.component, request.kind});
 
     for (size_t i = 0; i < scene->nodes.count; ++i) {
         const ufbx_node* node = scene->nodes.data[i];
@@ -395,7 +477,19 @@ bool LoadFbxScene(const ufbx_scene* scene, Source& out, MaterialTable& mats, flo
         if (identity) {
             out.editMeshes.push_back({std::string(mesh->name.data, mesh->name.length),
                                       std::string(node->name.data, node->name.length), {}});
+            if (filter->selectMeshStreams)
+                out.editMeshes.back().streams = LayerNames(mesh);
             vertexMesh.resize(srcVertexCount, meshIndex);
+        }
+
+        std::vector<StreamLayer> layers;
+        if (!cornerStreams.empty()) {
+            WarnRepeatedLayers(mesh, std::string(mesh->name.data, mesh->name.length));
+            for (size_t s = 0; s < cornerStreams.size(); ++s) {
+                layers.push_back(FindStreamLayer(mesh, cornerStreams[s]));
+                if (layers[s].uv || layers[s].color)
+                    filter->editStreams[s].found = true;
+            }
         }
 
         // one deformer only - stacked skins are a rig authoring mistake here
@@ -468,6 +562,22 @@ bool LoadFbxScene(const ufbx_scene* scene, Source& out, MaterialTable& mats, flo
                     if (trackSources)
                         corner.srcVertex =
                             vertexBase + static_cast<int>(mesh->vertex_indices.data[index]);
+
+                    if (layers.empty())
+                        continue;
+                    corner.streamCorner = cornerCount++;
+                    for (size_t s = 0; s < cornerStreams.size(); ++s) {
+                        const float value = StreamValue(layers[s], cornerStreams[s].component, index);
+                        if ((layers[s].uv || layers[s].color) && !std::isfinite(value)) {
+                            if (err)
+                                *err = std::string(layers[s].uv ? "invalid UV stream \""
+                                                                : "invalid vector stream \"") +
+                                       cornerStreams[s].name + "\" on mesh \"" +
+                                       std::string(mesh->name.data, mesh->name.length) + "\"";
+                            return false;
+                        }
+                        cornerStreams[s].values.push_back(value);
+                    }
                 }
                 tris.push_back(tri);
             }
@@ -475,7 +585,8 @@ bool LoadFbxScene(const ufbx_scene* scene, Source& out, MaterialTable& mats, flo
     }
 
     std::vector<std::vector<int>> srcToUnified;
-    BuildUnifiedMeshes(tris, out, trackSources ? &srcToUnified : nullptr);
+    BuildUnifiedMeshes(tris, out, trackSources ? &srcToUnified : nullptr,
+                       cornerStreams.empty() ? nullptr : &cornerStreams);
     if (identity)
         RecordMeshIdentity(srcToUnified, vertexMesh, out);
     if (morphSource)

@@ -5,7 +5,8 @@
 // this is an import convenience for authoring tools that only export FBX.
 //
 // The whole surface: node hierarchy (skeleton, rest pose), animation stacks, polygon
-// meshes (triangulated, skinned, one UV set) and blend shapes (morphs). Markup is not read.
+// meshes (triangulated, skinned, one UV set,
+// plus UV and color layers as mesh edit data streams) and blend shapes (morphs). Markup is not read.
 
 #ifndef PULSEMDL_FBXLOADER_H
 #define PULSEMDL_FBXLOADER_H

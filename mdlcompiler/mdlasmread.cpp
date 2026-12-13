@@ -350,6 +350,7 @@ MeshEntry readMesh(core::BinaryReader& in, std::uint32_t version)
             block.ignoreSelectWarn = !block.operations.empty() && block.operations.front().ignoreSelectWarn;
         }
     }
+    if (version >= 22) mesh.importScale = in.read<float>();
 
     for (auto& block : edit.editBlocks) {
         if (!block.skeleton) continue;

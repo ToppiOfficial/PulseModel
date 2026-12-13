@@ -140,6 +140,7 @@ struct MeshEntry
     RenderMeshEdit edit;
     Uid folder = 0;
     bool userEnabled = true;
+    float importScale = 1; // scales the source before $scale
 };
 
 // A Mesh Edit or Skeleton Edit in the Meshes band or a mesh folder instead of under one mesh. It edits every mesh

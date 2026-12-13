@@ -213,7 +213,7 @@ struct Source {
     // comparator + same libc = same order).
     std::vector<SrcVertex> vertex;
 
-    // Requested model 22 streams, per unified vertex; NaN means absent. A vector
+    // Requested data streams (DMX model 22 or FBX layers), per unified vertex; NaN means absent. A vector
     // stream is one entry per component: UV 0/1, or Channel 0-3 (r/x .. a/w).
     struct EditStream {
         std::string name;
@@ -223,7 +223,7 @@ struct Source {
     };
     std::vector<EditStream> editStreams;
 
-    // Original DMX membership retained while mesh selectors execute.
+    // Source mesh membership retained while mesh selectors execute.
     struct EditMeshInfo {
         std::string name, dagName;
         std::vector<std::string> streams;
@@ -297,6 +297,7 @@ struct TriCorner {
     // The caller's own vertex id, so a morph authored against the source's
     // vertices can find the unified verts it became. -1 = unused.
     int srcVertex = -1;
+    int streamCorner = -1; // index into the builder's cornerStreams values
 };
 
 struct TriInput {
@@ -312,8 +313,12 @@ struct TriInput {
 // `srcToUnified`, when given, comes back indexed by TriCorner::srcVertex: the
 // final unified vertices each source vertex produced. One source vertex fans
 // out to several whenever a material, UV or normal seam splits it.
+//
+// `cornerStreams`, when given, holds data stream values per TriCorner::streamCorner, NaN where
+// absent. Corners with differing values stay apart and the values land in out.editStreams.
 void BuildUnifiedMeshes(const std::vector<TriInput>& tris, Source& out,
-                        std::vector<std::vector<int>>* srcToUnified = nullptr);
+                        std::vector<std::vector<int>>* srcToUnified = nullptr,
+                        const std::vector<Source::EditStream>* cornerStreams = nullptr);
 
 } // namespace pulse::source
 

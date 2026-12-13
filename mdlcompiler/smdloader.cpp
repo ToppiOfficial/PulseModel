@@ -268,6 +268,7 @@ struct UVert {
     pm::Vector2 tc;
     SrcBoneWeight bone;
     int m = 0;        // material
+    int corner = -1;  // streamCorner of the first corner that made this vertex
     int lastref = 0;
     int next = -1;    // next unique vert in the same hash bucket
 };
@@ -308,8 +309,23 @@ uint32_t Bits(float f) {
     return u;
 }
 
-int LookupIndex(TriState& st, int material, const pm::Vector3& pos, const pm::Vector3& normal,
-                const pm::Vector2& tc, const SrcBoneWeight& bone) {
+// Matches the DMX unify: corners merge only when every stream agrees, NaN agreeing with NaN.
+bool SameStreams(const std::vector<Source::EditStream>& streams, int a, int b) {
+    for (const Source::EditStream& stream : streams) {
+        const float first = stream.values[a], second = stream.values[b];
+        if (first != second && !(std::isnan(first) && std::isnan(second)))
+            return false;
+    }
+    return true;
+}
+
+int LookupIndex(TriState& st, int material, const TriCorner& corner,
+                const std::vector<Source::EditStream>* streams) {
+    const pm::Vector3& pos = corner.position;
+    const pm::Vector3& normal = corner.normal;
+    const pm::Vector2& tc = corner.texcoord;
+    const SrcBoneWeight& bone = corner.boneweight;
+
     TriState::Key key{material, Bits(pos.x), Bits(pos.y), Bits(pos.z), Bits(tc.x), Bits(tc.y)};
     const int numvlist = static_cast<int>(st.verts.size());
 
@@ -330,6 +346,8 @@ int LookupIndex(TriState& st, int material, const pm::Vector3& pos, const pm::Ve
                 }
             if (!same)
                 continue;
+            if (streams && !SameStreams(*streams, u.corner, corner.streamCorner))
+                continue;
             st.verts[i].lastref = numvlist; // set on re-reference
             return i;
         }
@@ -342,6 +360,7 @@ int LookupIndex(TriState& st, int material, const pm::Vector3& pos, const pm::Ve
     nv.tc = tc;
     nv.bone = bone;
     nv.m = material;
+    nv.corner = corner.streamCorner;
     nv.lastref = numvlist; // == this vertex's own index (pre-grow)
     if (it != st.map.end()) {
         nv.next = it->second; // prepend to the existing bucket chain
@@ -526,7 +545,8 @@ bool GrabTriangles(LineReader& r, int version, float scale, MaterialTable& mats,
 } // namespace
 
 void BuildUnifiedMeshes(const std::vector<TriInput>& tris, Source& out,
-                        std::vector<std::vector<int>>* srcToUnified) {
+                        std::vector<std::vector<int>>* srcToUnified,
+                        const std::vector<Source::EditStream>* cornerStreams) {
     TriState st;
     std::vector<std::pair<int, int>> srcPairs; // (srcVertex, creation-order unified)
     int maxSrc = -1;
@@ -534,8 +554,7 @@ void BuildUnifiedMeshes(const std::vector<TriInput>& tris, Source& out,
         uint32_t idx[3];
         for (int j = 0; j < 3; ++j) {
             idx[j] = static_cast<uint32_t>(
-                LookupIndex(st, t.material, t.v[j].position, t.v[j].normal, t.v[j].texcoord,
-                            t.v[j].boneweight));
+                LookupIndex(st, t.material, t.v[j], cornerStreams));
             // recorded per corner, not per new vertex: two source vertices that
             // unify into one must both reach it
             if (srcToUnified && t.v[j].srcVertex >= 0) {
@@ -572,6 +591,16 @@ void BuildUnifiedMeshes(const std::vector<TriInput>& tris, Source& out,
         v.texcoord = u.tc;
         v.boneweight = u.bone;
         v.material = u.m;
+    }
+
+    if (cornerStreams) {
+        out.editStreams.clear();
+        for (const Source::EditStream& stream : *cornerStreams) {
+            std::vector<float> values(numvlist);
+            for (int i = 0; i < numvlist; ++i)
+                values[i] = stream.values[st.verts[v_listsort[i]].corner];
+            out.editStreams.push_back({stream.name, std::move(values), stream.component, stream.kind});
+        }
     }
 
     // PointMeshesToVertexAndFaceData

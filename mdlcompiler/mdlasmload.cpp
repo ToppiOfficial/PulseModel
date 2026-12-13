@@ -372,6 +372,17 @@ void WarnUnreached(Load& l, const std::vector<BandEdit>& edits) {
     }
 }
 
+// Multiplies the model $scale for the loads in one scope.
+struct ScopedScale {
+    float& target;
+    const float previous;
+
+    ScopedScale(float& scale, float factor) : target(scale), previous(scale) { target *= factor; }
+    ~ScopedScale() { target = previous; }
+    ScopedScale(const ScopedScale&) = delete;
+    ScopedScale& operator=(const ScopedScale&) = delete;
+};
+
 bool Meshes(Load& l) {
     Ctx& c = l.c;
 
@@ -420,6 +431,10 @@ bool Meshes(Load& l) {
         }
         RequestStreams(edit.filter, edit.editBlocks);
 
+        if (!std::isfinite(entry.importScale) || entry.importScale <= 0.0f)
+            return c.Fail(line, "import scale must be finite and greater than 0");
+
+        const ScopedScale scale(c.in.scale, entry.importScale);
         if (!ApplyRenderMesh(c, line, source.name, VirtualName(entry.source, *file), edit))
             return false;
     }

@@ -438,7 +438,7 @@ bool ParseEditMesh(Ctx& c, const Token& cmd, MeshEdit& edit) {
                 const bool byStream = name == "selectmeshbystream";
                 op.kind = byStream ? MeshOperation::SelectMeshByStream : MeshOperation::SelectMesh;
                 op.contains = name == "selectmeshsubstring";
-                if (!want(byStream ? "a DMX stream name"
+                if (!want(byStream ? "a stream name"
                           : op.contains ? "a DMX mesh name substring"
                                         : "a DMX mesh name", op.name))
                     return false;
@@ -469,7 +469,7 @@ bool ParseEditMesh(Ctx& c, const Token& cmd, MeshEdit& edit) {
                 }
             } else {
                 op.kind = MeshOperation::SelectStream;
-                if (!want("a DMX float stream name", op.name)) return false;
+                if (!want("a float stream name", op.name)) return false;
                 if (hasArg() && !number("a selection threshold", op.value)) return false;
 
                 op.channel = SplitStreamChannel(op.name);
@@ -479,7 +479,7 @@ bool ParseEditMesh(Ctx& c, const Token& cmd, MeshEdit& edit) {
             }
         } else if (name == "switchuv") {
             op.kind = MeshOperation::SwitchUV;
-            if (!want("a DMX UV stream name", op.name)) return false;
+            if (!want("a UV stream name", op.name)) return false;
             if (op.name.empty()) return c.Fail(t->line, where + " requires a nonempty name");
 
             RequestEditStream(edit.filter, op.name, source::EditStreamKind::UV, 0);
@@ -577,11 +577,11 @@ bool ParseEditMesh(Ctx& c, const Token& cmd, MeshEdit& edit) {
                         return c.Fail(t->line, where + ": thicknessclamp must be 0 or above");
                     clampSeen = true;
                 } else if (option == "directionstream" && op.directionStream.empty()) {
-                    if (!want("a DMX vector stream name", op.directionStream)) return false;
+                    if (!want("a vector stream name", op.directionStream)) return false;
                     if (op.directionStream.empty())
                         return c.Fail(t->line, where + ": directionstream requires a nonempty name");
                 } else if (option == "weightstream" && op.weightStream.empty()) {
-                    if (!want("a DMX stream name", op.weightStream)) return false;
+                    if (!want("a stream name", op.weightStream)) return false;
                     if (op.weightStream.empty())
                         return c.Fail(t->line, where + ": weightstream requires a nonempty name");
                 } else if (option == "flipy" && !op.flipY) {
@@ -866,29 +866,32 @@ source::Source* LoadSource(Ctx& c, const std::string& filename, int line,
     src->filename = filename;
     src->kind = kind;
 
+    // SMD has no data streams or mesh names. An FBX on disk takes stream selectors but not mesh names,
+    // which an FBX embedded in a .mdlasm keeps. A .mdlasm Meshes band edit matches nothing instead.
+    const bool smd = IsSmdPath(filename);
+    const bool unnamedFbx = IsFbxPath(filename) && c.memorySources.count(filename) == 0;
     if (edit && (!edit->filter.editStreams.empty() || edit->filter.keepMeshIdentity) &&
-        (IsSmdPath(filename) || IsFbxPath(filename))) {
-        // A .mdlasm Meshes band edit matches nothing here instead. An FBX embedded in a
-        // .mdlasm keeps its mesh names, so it takes mesh selectors.
-        const bool namedMeshes = IsFbxPath(filename) && c.memorySources.count(filename) != 0;
+        (smd || unnamedFbx)) {
         for (size_t index = 0; index < edit->editBlocks.size(); ++index) {
             if (index < edit->sharedEditBlocks.size() && edit->sharedEditBlocks[index]) continue;
-            for (const auto& op : edit->editBlocks[index])
-                if (op.kind == source::MeshOperation::SelectStream ||
-                    (op.kind == source::MeshOperation::SelectMesh && !namedMeshes) ||
-                    op.kind == source::MeshOperation::SelectMeshByStream ||
-                    op.kind == source::MeshOperation::SwitchUV ||
-                    (op.kind == source::MeshOperation::Inflate &&
-                     (!op.directionStream.empty() || !op.weightStream.empty()))) {
+            for (const auto& op : edit->editBlocks[index]) {
+                const bool streamStep = op.kind == source::MeshOperation::SelectStream ||
+                                        op.kind == source::MeshOperation::SelectMeshByStream ||
+                                        op.kind == source::MeshOperation::SwitchUV ||
+                                        (op.kind == source::MeshOperation::Inflate &&
+                                         (!op.directionStream.empty() || !op.weightStream.empty()));
+                if (op.kind == source::MeshOperation::SelectMesh || (smd && streamStep)) {
                     const char* selector = op.kind == source::MeshOperation::SelectStream ? "$selectdatastream"
                         : op.kind == source::MeshOperation::SelectMesh
                             ? (op.contains ? "$selectmeshsubstring" : "$selectmesh")
                         : op.kind == source::MeshOperation::SwitchUV ? "$switchuv"
                         : op.kind == source::MeshOperation::Inflate ? "$inflate streams"
                         : "$selectmeshbystream";
-                    c.Fail(op.line, std::string("$meshedit: ") + selector + " needs a DMX source");
+                    const char* needs = streamStep ? " needs a DMX or FBX source" : " needs a DMX source";
+                    c.Fail(op.line, std::string("$meshedit: ") + selector + needs);
                     return nullptr;
                 }
+            }
         }
     }
 
