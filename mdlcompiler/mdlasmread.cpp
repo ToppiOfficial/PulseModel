@@ -71,6 +71,10 @@ constexpr std::uint32_t EyelidsChunk = tag('E', 'Y', 'L', 'D');
 
 constexpr std::uint32_t PrefabsChunk = tag('P', 'R', 'F', 'B');
 
+constexpr std::uint32_t SetFlexesChunk = tag('S', 'F', 'L', 'X');
+
+constexpr std::uint32_t BindPosesChunk = tag('S', 'B', 'N', 'D');
+
 constexpr std::uint32_t LodsChunk = tag('L', 'O', 'D', 'S');
 
 constexpr std::uint32_t LodSettingsChunk = tag('L', 'O', 'D', 'C');
@@ -506,6 +510,45 @@ Attachment readAttachment(core::BinaryReader& in)
     if (in.remaining()) attachment.declare = in.read<bool>();
     if (!attachment.uid) throw std::runtime_error("Invalid attachment ID.");
     return attachment;
+}
+
+SetBindPoseNode readSetBindPose(core::BinaryReader& in)
+{
+    SetBindPoseNode node;
+    node.uid = in.read<Uid>();
+    if (!node.uid) throw std::runtime_error("Invalid Set Bind Pose ID.");
+
+    node.enabled = in.read<bool>();
+    node.mode = readEnum<BindPoseMode>(in, std::uint32_t(BindPoseMode::Pose));
+    node.source = in.read<Uid>();
+    node.clip = in.text();
+    node.frame = in.read<int>();
+    node.meshOnly = in.read<bool>();
+
+    const auto count = in.read<std::uint64_t>();
+    for (std::uint64_t i = 0; i < count; ++i) {
+        auto& bone = node.bones.emplace_back();
+        bone.bone = in.text();
+        bone.position = readVector(in);
+        bone.angles = readVector(in);
+        for (const auto& v : {bone.position, bone.angles})
+            if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z))
+                throw std::runtime_error("Invalid Set Bind Pose transform.");
+    }
+    return node;
+}
+
+SetFlexNode readSetFlex(core::BinaryReader& in)
+{
+    SetFlexNode node;
+    node.uid = in.read<Uid>();
+    if (!node.uid) throw std::runtime_error("Invalid Set Flex ID.");
+
+    node.enabled = in.read<bool>();
+    node.morph = in.text();
+    node.strength = in.read<float>();
+    if (!std::isfinite(node.strength)) throw std::runtime_error("Invalid Set Flex strength.");
+    return node;
 }
 
 EyelidNode readEyelid(core::BinaryReader& in)
@@ -1306,6 +1349,7 @@ void attachFolders(Document& document, const std::vector<StoredFolder>& stored)
         case FolderKind::BoneDefinition:
             assign(document.bones, folder.uid, members);
             assign(document.realigns, folder.uid, members);
+            assign(document.setBindPoses, folder.uid, members);
             break;
         case FolderKind::Attachment: assign(document.attachments, folder.uid, members); break;
         case FolderKind::HitboxSet: assign(document.hitboxSets, folder.uid, members); break;
@@ -1410,6 +1454,7 @@ void visitFolderMembers(Document& document, Visit&& visit)
     for (auto& node : document.textureGroups) visit(node, FolderKind::TextureGroup);
     for (auto& node : document.bones) visit(node, FolderKind::BoneDefinition);
     for (auto& node : document.realigns) visit(node, FolderKind::BoneDefinition);
+    for (auto& node : document.setBindPoses) visit(node, FolderKind::BoneDefinition);
     for (auto& node : document.boneContents) visit(node, FolderKind::BoneMarkup);
     for (auto& node : document.boneFlags) visit(node, FolderKind::BoneMarkup);
     for (auto& node : document.attachments) visit(node, FolderKind::Attachment);
@@ -1456,7 +1501,7 @@ bool known(std::uint32_t type)
            type == AnimLinksChunk || type == PoseParamsChunk || type == RealignsChunk || type == BoneFlagsChunk ||
            type == DefinitionNodesChunk ||
            type == BoneContentsChunk || type == TextureGroupsChunk || type == InheritsChunk || type == MeshEditsChunk ||
-           type == ImportedSwitchesChunk;
+           type == ImportedSwitchesChunk || type == SetFlexesChunk || type == BindPosesChunk;
 }
 
 Document readDocument(core::ChunkReader& reader)
@@ -1601,6 +1646,10 @@ Document readDocument(core::ChunkReader& reader)
                 readRecords(in, "attachment", [&](core::BinaryReader& record) { document.attachments.push_back(readAttachment(record)); });
             } else if (chunk.type == EyeballsChunk) {
                 readRecords(in, "eyeball", [&](core::BinaryReader& record) { document.eyeballs.push_back(readEyeball(record)); });
+            } else if (chunk.type == BindPosesChunk) {
+                readRecords(in, "Set Bind Pose", [&](core::BinaryReader& record) { document.setBindPoses.push_back(readSetBindPose(record)); });
+            } else if (chunk.type == SetFlexesChunk) {
+                readRecords(in, "Set Flex", [&](core::BinaryReader& record) { document.setFlexes.push_back(readSetFlex(record)); });
             } else if (chunk.type == EyelidsChunk) {
                 readRecords(in, "eyelid", [&](core::BinaryReader& record) { document.eyelids.push_back(readEyelid(record)); });
             } else if (chunk.type == PrefabsChunk) {
@@ -1683,6 +1732,7 @@ Document readDocument(core::ChunkReader& reader)
     keepOwnSwitch(document.textureGroups);
     keepOwnSwitch(document.bones);
     keepOwnSwitch(document.realigns);
+    keepOwnSwitch(document.setBindPoses);
     keepOwnSwitch(document.boneContents);
     keepOwnSwitch(document.boneFlags);
     keepOwnSwitch(document.attachments);

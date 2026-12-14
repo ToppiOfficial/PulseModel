@@ -326,6 +326,10 @@ void ImportOutliner(Document& merged, const Document& source, const PrefabNode& 
                        [&](const BoneDefinition& bone) { return importer.DroppedFolder(source.rootDefinition(bone).folder); });
         AdoptNestedDefinitions(merged, source, node.uid, first);
         importer.Nodes(merged.realigns, source.realigns, name);
+        // The compiler takes one bind pose, so an enabled node of the merged document keeps the prefab's out.
+        importer.Nodes(merged.setBindPoses, source.setBindPoses,
+                       [](const SetBindPoseNode&) { return std::string("bindpose"); },
+                       [&](SetBindPoseNode& pose) { pose.source = importer.Mapped(pose.source); });
     }
     if (has(PrefabScope::BoneMarkup)) {
         importer.Nodes(merged.boneContents, source.boneContents, unnamed);
@@ -365,6 +369,7 @@ void ImportOutliner(Document& merged, const Document& source, const PrefabNode& 
     if (has(PrefabScope::Eyeballs)) {
         importer.Nodes(merged.eyeballs, source.eyeballs, name);
         importer.Nodes(merged.eyelids, source.eyelids, name);
+        importer.Nodes(merged.setFlexes, source.setFlexes, unnamed);
     }
     if (has(PrefabScope::Hitboxes))
         importer.Nodes(merged.hitboxSets, source.hitboxSets, name, [&](HitboxSet& set) {
@@ -608,6 +613,7 @@ std::vector<Uid> BandNodes(const Document& document, PrefabScope scope, Uid fold
     } else if (scope == PrefabScope::Eyeballs) {
         add(document.eyeballs);
         add(document.eyelids);
+        add(document.setFlexes);
     }
     if (!kind) return uids;
 
@@ -622,6 +628,7 @@ std::vector<Uid> BandNodes(const Document& document, PrefabScope scope, Uid fold
         for (const auto& bone : document.bones)
             if (!bone.owner && bone.folder == folder) uids.push_back(bone.uid);
     addIn(document.realigns, FolderKind::BoneDefinition);
+    addIn(document.setBindPoses, FolderKind::BoneDefinition);
     addIn(document.boneContents, FolderKind::BoneMarkup);
     addIn(document.boneFlags, FolderKind::BoneMarkup);
     addIn(document.attachments, FolderKind::Attachment);
@@ -765,12 +772,14 @@ void VisitImportLists(Document& merged, const Document& local, Visit visit)
     visit(merged.lods, local.lods);
     visit(merged.bones, local.bones);
     visit(merged.realigns, local.realigns);
+    visit(merged.setBindPoses, local.setBindPoses);
     visit(merged.boneContents, local.boneContents);
     visit(merged.boneFlags, local.boneFlags);
     visit(merged.boneMarkups, local.boneMarkups);
     visit(merged.attachments, local.attachments);
     visit(merged.eyeballs, local.eyeballs);
     visit(merged.eyelids, local.eyelids);
+    visit(merged.setFlexes, local.setFlexes);
     visit(merged.hitboxSets, local.hitboxSets);
     visit(merged.physicsNodes, local.physicsNodes);
     visit(merged.prefabs, local.prefabs);

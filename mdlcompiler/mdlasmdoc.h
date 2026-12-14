@@ -29,7 +29,7 @@ namespace pulse::mdlasm {
 
 namespace limits = pulse::limits;
 
-inline constexpr int kFormatVersion = 21;
+inline constexpr int kFormatVersion = 25;
 // The oldest format read; Studio mirrors it as CompilerOldestFormat (assembly.cpp).
 inline constexpr std::uint32_t kOldestFormat = 19;
 
@@ -250,6 +250,31 @@ struct RealignNode
     bool targetsBone() const { return enabled && !bone.empty(); }
 };
 
+enum class BindPoseMode : std::uint32_t { Animation, Pose };
+
+// A hand-posed bone: its world transform in source space, the position without `$scale` and the angles as
+// (pitch, yaw, roll) degrees.
+struct BindPoseBone
+{
+    std::string bone;
+    math::Vector3 position, angles;
+};
+
+// One `$setbindpose`: a frame of an embedded animation, or bones posed by hand.
+struct SetBindPoseNode
+{
+    Uid uid = 0;
+    BindPoseMode mode = BindPoseMode::Animation;
+    Uid source = 0;
+    std::string clip;
+    int frame = 0;
+    bool meshOnly = false;
+    std::vector<BindPoseBone> bones;
+    bool enabled = true;
+    Uid folder = 0;
+    bool userEnabled = true;
+};
+
 enum class BoneFlag : std::uint32_t { BoneMerge, AlwaysCollapse };
 
 // One `$bonemerge` or `$alwayscollapse` on `bone`.
@@ -295,6 +320,15 @@ struct Attachment
 // from the bounding box center of the vertices wearing the material.
 // One pose of an eyelid: the morph that shapes the lid there and the height on the eye, in source units, where it
 // applies.
+// One `$setflex`: a fixed amount of a morph baked into the rest mesh.
+struct SetFlexNode
+{
+    Uid uid = 0;
+    std::string morph;
+    float strength = 1;
+    bool enabled = true;
+};
+
 struct EyelidPose
 {
     std::string morph;
@@ -996,6 +1030,8 @@ struct Document
     std::vector<Attachment> attachments;
     std::vector<Eyeball> eyeballs; // order is the eyeball index
     std::vector<EyelidNode> eyelids;
+    std::vector<SetFlexNode> setFlexes;
+    std::vector<SetBindPoseNode> setBindPoses;
     std::vector<HitboxSet> hitboxSets;
     PhysicsSettings physics;
     std::vector<PhysicsNode> physicsNodes;

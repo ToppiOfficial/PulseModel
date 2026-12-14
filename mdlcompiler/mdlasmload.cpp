@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <utility>
 
 #include "dependencies.h"
 #include "diagnostic.h"
@@ -608,6 +609,93 @@ bool Face(Load& l) {
             entry.eyelid.basedesc = stereo ? lid.name + (left ? "_left" : "_right") : lid.name;
             c.face.entries.push_back(std::move(entry));
         }
+    }
+    return true;
+}
+
+// `$setflex` in list order; the bake itself is the .qc one (compile.cpp ApplyBindPoseBake).
+bool SetFlexes(Load& l) {
+    Ctx& c = l.c;
+    for (const md::SetFlexNode& node : l.d.setFlexes) {
+        if (!node.enabled || node.morph.empty()) continue;
+
+        const int line = l.Node("Set Flex: " + Quoted(node.morph));
+        const bool found = std::ranges::any_of(c.in.sources, [&](const auto& source) {
+            return std::ranges::any_of(source->morphs, [&](const source::SrcMorphAnim& morph) {
+                return _stricmp(morph.name.c_str(), node.morph.c_str()) == 0 && !morph.vanims.empty();
+            });
+        });
+        if (!found) {
+            l.Warn(line, "names no morph of the model and is skipped");
+            continue;
+        }
+        if (node.strength < 0.0f || node.strength > 1.0f)
+            l.Warn(line, "strength is outside [0,1] and is clamped");
+
+        cm::CompileInput::FixedFlex flex;
+        flex.name = node.morph;
+        flex.value = node.strength;
+        flex.line = line;
+        c.in.fixedFlexes.push_back(std::move(flex));
+    }
+    return true;
+}
+
+// A hand pose as a one-frame source: every stored bone a root, so frame 0 is where the bake puts it.
+std::unique_ptr<source::Source> PosedSource(const md::SetBindPoseNode& node, float scale) {
+    auto pose = std::make_unique<source::Source>();
+    pose->filename = "Set Bind Pose";
+    pose->kind = source::LoadKind::Animation;
+    pose->numbones = static_cast<int>(node.bones.size());
+
+    source::SourceAnim& anim = pose->anims.emplace_back();
+    anim.name = "pose";
+    std::vector<source::SrcBonePose>& frame = anim.frames.emplace_back();
+    for (const md::BindPoseBone& bone : node.bones) {
+        pose->localBone.emplace_back().name = bone.bone;
+
+        const pm::Vector3 origin{bone.position.x * scale, bone.position.y * scale, bone.position.z * scale};
+        source::SrcBonePose& posed = frame.emplace_back();
+        pm::MatrixAngles(Sextet(origin, bone.angles), posed.rot, posed.pos);
+    }
+    return pose;
+}
+
+// `$setbindpose`; the bake itself is the .qc one (compile.cpp ApplyBindPoseBake). A hand pose is held apart from
+// the loaded sources, so no other pass reads it.
+bool SetBindPoses(Load& l) {
+    Ctx& c = l.c;
+    bool enabled = false;
+    for (const md::SetBindPoseNode& node : l.d.setBindPoses) {
+        if (!node.enabled) continue;
+
+        const int line = l.Node("Set Bind Pose");
+        if (std::exchange(enabled, true))
+            return c.Fail(line, "only one can be enabled");
+
+        if (node.mode == md::BindPoseMode::Pose) {
+            if (node.bones.empty()) {
+                l.Warn(line, "has no posed bone and is skipped");
+                continue;
+            }
+            c.in.bindPoseOwned = PosedSource(node, c.in.scale);
+            c.in.bindPoseSource = c.in.bindPoseOwned.get();
+        } else {
+            if (!node.source) {
+                l.Warn(line, "has no animation file and is skipped");
+                continue;
+            }
+            const md::SourceFile* file = l.d.findSource(node.source);
+            if (!file || !file->bytes)
+                return c.Fail(line, "the animation source is missing");
+
+            c.in.bindPoseSource = LoadAnimationSource(c, line, VirtualName(node.source, *file));
+            if (!c.in.bindPoseSource)
+                return false;
+            c.in.bindPoseFrame = node.frame;
+            c.in.bindPoseClip = node.clip;
+        }
+        c.in.bindPoseMeshOnly = node.meshOnly;
     }
     return true;
 }
@@ -1311,6 +1399,8 @@ constexpr Pass kPasses[] = {
     MaterialRenames,
     TextureGroups,
     Face,
+    SetFlexes,
+    SetBindPoses,
     Attachments,
     Hitboxes,
     BoneMarkups,
