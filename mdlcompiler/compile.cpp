@@ -1187,6 +1187,112 @@ bool MapProceduralBones(Ctx& ctx, std::string* err) {
     return true;
 }
 
+// A chained entry is authored against the helper's bind under its original parent. Past the first it compiles on a
+// bone with an identity bind, so its poses are re-expressed as deltas from that bind.
+static void RebaseChainTriggers(ProceduralBone& pb, const matrix3x4& bind) {
+    Quaternion bindQuat;
+    Vector3 bindPos;
+    pm::MatrixAngles(bind, bindQuat, bindPos);
+    const Quaternion bindInverse{-bindQuat.x, -bindQuat.y, -bindQuat.z, bindQuat.w};
+
+    for (ProceduralBoneTrigger& tr : pb.triggers) {
+        if (tr.absolutePose) {
+            Quaternion relative;
+            pm::QuaternionMult(bindInverse, tr.quat, relative);
+            tr.quat = relative;
+            tr.pos = pm::VectorITransform(tr.pos, bind);
+            tr.absolutePose = false;
+        } else {
+            tr.pos = pm::VectorIRotate(tr.pos, bind);
+        }
+    }
+}
+
+// The engine reads one rule per bone. N entries on a helper compile onto `<helper>_proc1` .. `_proc<N-1>` chained
+// above it and the helper itself, in list order, so each adds its own pose. Runs on the rebuilt local poses.
+bool ChainProceduralBones(Ctx& ctx, std::string* err) {
+    CompiledModel& m = *ctx.out;
+    std::vector<ProceduralBone>& pbs = m.proceduralbones;
+
+    std::vector<char> grouped(pbs.size(), 0);
+    for (size_t first = 0; first < pbs.size(); ++first) {
+        if (!pbs[first].chain || grouped[first])
+            continue;
+
+        const std::string name = pbs[first].helpername;
+        std::vector<size_t> members;
+        for (size_t i = first; i < pbs.size(); ++i) {
+            if (!pbs[i].chain || _stricmp(pbs[i].helpername.c_str(), name.c_str()) != 0)
+                continue;
+            members.push_back(i);
+            grouped[i] = 1;
+        }
+        if (members.size() < 2)
+            continue;
+
+        const int helper = FindGlobalBone(m, name);
+        if (helper < 0)
+            continue;
+        const int parent = m.bones[helper].parent;
+        if (parent < 0) {
+            if (err) *err = "animconstraint \"" + name + "\": several entries need a helper with a parent bone";
+            return false;
+        }
+
+        const int links = static_cast<int>(members.size()) - 1;
+        std::vector<std::string> names;
+        for (int k = 0; k < links; ++k) {
+            names.push_back(name + "_proc" + std::to_string(k + 1));
+            if (FindGlobalBone(m, names.back()) >= 0) {
+                if (err) *err = "animconstraint \"" + name + "\": bone \"" + names.back() + "\" already exists";
+                return false;
+            }
+        }
+        names.push_back(m.bones[helper].name);
+
+        const matrix3x4 bind = m.bones[helper].rawLocal;
+        Bone link = m.bones[helper];
+        link.skinned = false;
+        link.bDontCollapse = true;
+        link.bPreDefined = false;
+        link.bPreAligned = false;
+        link.surfaceprop.clear();
+
+        // The links go right before the helper, so every parent still precedes its children.
+        for (Bone& bone : m.bones)
+            if (bone.parent >= helper)
+                bone.parent += links;
+        m.bones.insert(m.bones.begin() + helper, links, link);
+
+        for (int k = 0; k <= links; ++k) {
+            Bone& bone = m.bones[helper + k];
+            bone.name = names[k];
+            bone.parent = k == 0 ? parent : helper + k - 1;
+            if (k == 0)
+                continue;
+            pm::AngleMatrix(RadianEuler{}, Vector3{}, bone.rawLocal);
+            bone.rot = {};
+            bone.pos = {};
+        }
+
+        for (int k = 0; k <= links; ++k) {
+            ProceduralBone& pb = pbs[members[k]];
+            pb.helpername = names[k];
+            pb.helperparentname.clear();
+            if (k > 0)
+                RebaseChainTriggers(pb, bind);
+        }
+
+        // A driver that is this helper now hangs from a link, whatever parent a collapse recorded.
+        for (ProceduralBone& pb : pbs)
+            if (_stricmp(pb.drivername.c_str(), name.c_str()) == 0)
+                pb.driverparentname.clear();
+
+        std::printf("Chaining %zu procedural entries on bone \"%s\"\n", members.size(), name.c_str());
+    }
+    return true;
+}
+
 bool GetAccumulatedBoneEditDelta(const Ctx& ctx, int globalBone, matrix3x4& outD);
 
 // ---------------------------------------------------------------------------
@@ -11604,8 +11710,12 @@ bool Compile(CompileInput& input, CompiledModel& out, std::string* err) {
     // NOTE: CollapseBones needs anims list for BoneHasAnimation - built above.
     { PULSE_TIME_PASS("CollapseBones"); CollapseBones(ctx); }
 
-    // $modelbudget bones is the final count after collapse, not a mid-process
-    // ceiling - check it against what CollapseBones left behind.
+    { PULSE_TIME_PASS("RebuildLocalPose"); RebuildLocalPose(ctx); }
+    if (!ChainProceduralBones(ctx, err))
+        return false;
+
+    // $modelbudget bones is the final count after collapse and chaining, not a mid-process
+    // ceiling - check it against what those passes left behind.
     if (out.bones.size() > static_cast<size_t>(input.budgetBones)) {
         if (err)
             *err = "too many bones (" + std::to_string(out.bones.size()) + ", max " +
@@ -11613,7 +11723,6 @@ bool Compile(CompileInput& input, CompiledModel& out, std::string* err) {
         return false;
     }
 
-    { PULSE_TIME_PASS("RebuildLocalPose"); RebuildLocalPose(ctx); }
     { PULSE_TIME_PASS("MapSources"); MapSources(ctx); }
 
     // bone morph driver names -> global bone indices

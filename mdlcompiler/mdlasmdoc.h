@@ -56,6 +56,7 @@ struct RenderMeshEdit
     source::MeshFilter filter;
     std::vector<MeshEditBlock> editBlocks;
     bool noMorph = false;
+    bool ignoreMorphNormals = false; // morphs move vertices, the mesh keeps its own normals
     bool skeletalAwareDecimation = false;
     std::vector<std::pair<float, int>> decimates; // (factor, face tag or -1 = all)
 };

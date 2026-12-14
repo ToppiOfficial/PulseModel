@@ -416,6 +416,7 @@ bool Meshes(Load& l) {
         edit.name = source.name;
         edit.filter = source.filter;
         edit.noMorph = source.noMorph;
+        edit.ignoreMorphNormals = source.ignoreMorphNormals;
         edit.skeletalAwareDecimation = source.skeletalAwareDecimation;
         edit.decimates = source.decimates;
         for (const md::MeshEditBlock& block : source.editBlocks)
@@ -722,6 +723,7 @@ bool BoneMarkups(Load& l) {
                                        cm::ProceduralBone& pb) {
                     pb.helpername = name;
                     pb.drivername = procedural->driver;
+                    pb.chain = true;
                     if (procedural->influenceInput > 0.0f) pb.influenceInput = procedural->influenceInput;
                     if (influenceOutput >= 0.0f) pb.influenceOutput = influenceOutput;
                     for (const md::ProceduralTrigger& trigger : procedural->triggers) {

@@ -235,6 +235,9 @@ struct ProceduralBone {
     // resolves "ValveBiped.Bip01_R_Thigh") - the VRD form only.
     bool strictName = true;
 
+    // Set by the .mdlasm loader: entries sharing a helper are chained instead of the engine reading only one.
+    bool chain = false;
+
     // $driverbone only. input scales the driver's rotation from bind, output
     // scales the helper pose from bind. 1.0 is skipped entirely.
     float influenceInput = 1.0f;

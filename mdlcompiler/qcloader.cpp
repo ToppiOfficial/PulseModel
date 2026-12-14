@@ -1360,6 +1360,14 @@ bool ApplyRenderMesh(Ctx& c, int startLine, const std::string& name, const std::
         if (tally)
             for (size_t i = 0; i < reached.size() && i < tally->size(); ++i) (*tally)[i] |= reached[i];
     }
+
+    // After the edits, so none of them can bring normal deltas back.
+    if (edit.ignoreMorphNormals) {
+        for (auto& morph : src->morphs)
+            for (auto& vertex : morph.vanims)
+                vertex.normal = {};
+    }
+
     src->editStreams.clear();
     src->editMeshes.clear();
     src->vertexEditMesh.clear();

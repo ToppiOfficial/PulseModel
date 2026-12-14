@@ -351,6 +351,7 @@ MeshEntry readMesh(core::BinaryReader& in, std::uint32_t version)
         }
     }
     if (version >= 22) mesh.importScale = in.read<float>();
+    if (version >= 23) edit.ignoreMorphNormals = in.read<bool>();
 
     for (auto& block : edit.editBlocks) {
         if (!block.skeleton) continue;

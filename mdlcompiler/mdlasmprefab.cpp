@@ -336,7 +336,19 @@ void ImportOutliner(Document& merged, const Document& source, const PrefabNode& 
         for (const auto& entry : source.boneMarkups)
             if (has(MarkupScope(entry))) entries.push_back(entry);
 
-        const std::function<bool(const BoneMarkupNode&)> chainTaken = [&](const BoneMarkupNode& entry) {
+        // Driver entries of one file chain on a bone, so one only loses to an entry already there or of another kind.
+        const auto driverEntry = [](const BoneMarkupNode& entry) {
+            const auto* procedural = std::get_if<ProceduralSettings>(&entry.value);
+            return procedural && procedural->mode == ProceduralMode::Driver;
+        };
+        const std::size_t before = merged.boneMarkups.size();
+        const std::function<bool(const BoneMarkupNode&)> taken = [&](const BoneMarkupNode& entry) {
+            for (std::size_t i = 0; i < merged.boneMarkups.size(); ++i) {
+                const auto& other = merged.boneMarkups[i];
+                if (!other.enabled || entry.bone.empty() || !SameName(other.bone, entry.bone)) continue;
+                if (i < before || !driverEntry(entry) || !driverEntry(other)) return true;
+            }
+
             const auto* ik = std::get_if<IkSettings>(&entry.value);
             if (!ik || ik->chain.empty()) return false;
             return std::ranges::any_of(merged.boneMarkups, [&](const BoneMarkupNode& other) {
@@ -344,8 +356,8 @@ void ImportOutliner(Document& merged, const Document& source, const PrefabNode& 
                 return other.enabled && otherIk && SameName(otherIk->chain, ik->chain);
             });
         };
-        importer.Nodes(merged.boneMarkups, entries, [](const BoneMarkupNode& entry) { return entry.bone; },
-                       [](BoneMarkupNode&) {}, chainTaken);
+        const auto unnamedEntry = [](const BoneMarkupNode&) { return std::string(); };
+        importer.Nodes(merged.boneMarkups, entries, unnamedEntry, [](BoneMarkupNode&) {}, taken);
     }
     if (has(PrefabScope::Attachments))
         importer.Nodes(merged.attachments, source.attachments,
