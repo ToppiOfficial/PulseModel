@@ -30,8 +30,8 @@ namespace pulse::mdlasm {
 namespace limits = pulse::limits;
 
 inline constexpr int kFormatVersion = 25;
-// The oldest format read; Studio mirrors it as CompilerOldestFormat (assembly.cpp).
-inline constexpr std::uint32_t kOldestFormat = 19;
+// The oldest format read, the first official one; Studio mirrors it as CompilerOldestFormat (assembly.cpp).
+inline constexpr std::uint32_t kOldestFormat = 25;
 
 using Uid = std::uint64_t;
 

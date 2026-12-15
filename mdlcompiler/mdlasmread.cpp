@@ -220,7 +220,7 @@ source::SelectionVolume readVolume(core::BinaryReader& in)
     return volume;
 }
 
-source::EditMeshOperation readOperation(core::BinaryReader& in, std::uint32_t version)
+source::EditMeshOperation readOperation(core::BinaryReader& in)
 {
     source::EditMeshOperation op;
     op.kind = readEnum<source::MeshOperation>(in, std::uint32_t(source::MeshOperation::SelectSphere));
@@ -245,18 +245,14 @@ source::EditMeshOperation readOperation(core::BinaryReader& in, std::uint32_t ve
     op.contains = in.read<bool>();
     op.worldAxes = in.read<bool>();
     op.ignoreSelectWarn = in.read<bool>();
-    if (version >= 12) op.volume = readVolume(in);
+    op.volume = readVolume(in);
     return op;
 }
 
-source::EditSkeletonOperation readSkeletonOperation(core::BinaryReader& in, std::uint32_t version)
+source::EditSkeletonOperation readSkeletonOperation(core::BinaryReader& in)
 {
     source::EditSkeletonOperation op;
-    // Format 15 used the later numbers for other steps.
-    const auto lastKind = version >= 17 ? source::SkeletonOperation::SetParent
-                          : version == 15 ? source::SkeletonOperation::SplitLinearTo
-                                          : source::SkeletonOperation::MergeToParent;
-    op.kind = readEnum<source::SkeletonOperation>(in, std::uint32_t(lastKind));
+    op.kind = readEnum<source::SkeletonOperation>(in, std::uint32_t(source::SkeletonOperation::SetParent));
     op.combine = readEnum<source::SelectionCombine>(in, std::uint32_t(source::SelectionCombine::Intersect));
     op.name = in.text();
     op.parent = in.text();
@@ -272,13 +268,10 @@ source::EditSkeletonOperation readSkeletonOperation(core::BinaryReader& in, std:
     op.keepParents = in.read<bool>();
     op.selectNew = in.read<bool>();
     op.ignoreSelectWarn = in.read<bool>();
-    if (version >= 12) {
-        op.volume = readVolume(in);
-        for (auto i = in.count(8); i; --i) op.targets.push_back(in.text());
-        op.smoothness = in.read<float>();
-    }
-    if (version >= 15) op.centerize = in.read<bool>();
-    if (version == 15) in.read<bool>(); // format 15 holds one more flag per step
+    op.volume = readVolume(in);
+    for (auto i = in.count(8); i; --i) op.targets.push_back(in.text());
+    op.smoothness = in.read<float>();
+    op.centerize = in.read<bool>();
     return op;
 }
 
@@ -308,7 +301,7 @@ source::MeshFilter readFilter(core::BinaryReader& in)
     return filter;
 }
 
-MeshEntry readMesh(core::BinaryReader& in, std::uint32_t version)
+MeshEntry readMesh(core::BinaryReader& in)
 {
     MeshEntry mesh;
     mesh.uid = in.read<Uid>();
@@ -323,10 +316,9 @@ MeshEntry readMesh(core::BinaryReader& in, std::uint32_t version)
         auto& block = edit.editBlocks.emplace_back();
         block.skeleton = in.read<bool>();
         if (block.skeleton) {
-            for (auto ops = in.count(32); ops; --ops)
-                block.skeletonOperations.push_back(readSkeletonOperation(in, version));
+            for (auto ops = in.count(32); ops; --ops) block.skeletonOperations.push_back(readSkeletonOperation(in));
         } else {
-            for (auto ops = in.count(32); ops; --ops) block.operations.push_back(readOperation(in, version));
+            for (auto ops = in.count(32); ops; --ops) block.operations.push_back(readOperation(in));
         }
     }
 
@@ -338,24 +330,16 @@ MeshEntry readMesh(core::BinaryReader& in, std::uint32_t version)
         edit.decimates.emplace_back(factor, in.read<std::int32_t>());
     }
 
-    mesh.enabled = in.remaining() ? in.read<bool>() : true;
-    if (in.remaining()) {
-        for (auto& block : edit.editBlocks) {
-            block.uid = in.read<Uid>();
-            if (!block.uid) throw std::runtime_error("Invalid mesh edit block id.");
-            block.enabled = in.read<bool>();
-            block.ignoreSelectWarn = in.read<bool>();
-        }
-        if (in.remaining())
-            for (auto& block : edit.editBlocks) block.editorName = in.text();
-    } else {
-        for (auto& block : edit.editBlocks) {
-            block.uid = newUid();
-            block.ignoreSelectWarn = !block.operations.empty() && block.operations.front().ignoreSelectWarn;
-        }
+    mesh.enabled = in.read<bool>();
+    for (auto& block : edit.editBlocks) {
+        block.uid = in.read<Uid>();
+        if (!block.uid) throw std::runtime_error("Invalid mesh edit block id.");
+        block.enabled = in.read<bool>();
+        block.ignoreSelectWarn = in.read<bool>();
     }
-    if (version >= 22) mesh.importScale = in.read<float>();
-    if (version >= 23) edit.ignoreMorphNormals = in.read<bool>();
+    for (auto& block : edit.editBlocks) block.editorName = in.text();
+    mesh.importScale = in.read<float>();
+    edit.ignoreMorphNormals = in.read<bool>();
 
     for (auto& block : edit.editBlocks) {
         if (!block.skeleton) continue;
@@ -364,7 +348,7 @@ MeshEntry readMesh(core::BinaryReader& in, std::uint32_t version)
     return mesh;
 }
 
-MeshEditNode readMeshEditNode(core::BinaryReader& in, std::uint32_t version)
+MeshEditNode readMeshEditNode(core::BinaryReader& in)
 {
     MeshEditNode node;
     node.uid = in.read<Uid>();
@@ -373,10 +357,10 @@ MeshEditNode readMeshEditNode(core::BinaryReader& in, std::uint32_t version)
     node.ignoreSelectWarn = in.read<bool>();
     node.skeleton = in.read<bool>();
     if (node.skeleton) {
-        for (auto ops = in.count(32); ops; --ops) node.skeletonOperations.push_back(readSkeletonOperation(in, version));
+        for (auto ops = in.count(32); ops; --ops) node.skeletonOperations.push_back(readSkeletonOperation(in));
         for (auto& op : node.skeletonOperations) op.ignoreSelectWarn = node.ignoreSelectWarn;
     } else {
-        for (auto ops = in.count(32); ops; --ops) node.operations.push_back(readOperation(in, version));
+        for (auto ops = in.count(32); ops; --ops) node.operations.push_back(readOperation(in));
     }
     node.editorName = in.text();
     node.position = in.read<std::uint32_t>();
@@ -507,7 +491,7 @@ Attachment readAttachment(core::BinaryReader& in)
     attachment.absolute = in.read<bool>();
     attachment.rigid = in.read<bool>();
     attachment.worldAlign = in.read<bool>();
-    if (in.remaining()) attachment.declare = in.read<bool>();
+    attachment.declare = in.read<bool>();
     if (!attachment.uid) throw std::runtime_error("Invalid attachment ID.");
     return attachment;
 }
@@ -587,23 +571,13 @@ Eyeball readEyeball(core::BinaryReader& in)
     eyeball.pupilScale = in.read<float>();
     if (!eyeball.uid) throw std::runtime_error("Invalid eyeball ID.");
 
-    // Eyeball records of 27.68.0 carried their lids; lids are their own nodes now, so those are skipped.
-    if (in.remaining()) {
-        for (int lid = 0; lid < 2; ++lid) {
-            for (int pose = 0; pose < 3; ++pose) {
-                in.text();
-                in.read<float>();
-            }
-            in.read<float>();
-        }
-    }
 
     for (const auto value : {eyeball.diameter, eyeball.angle, eyeball.pupilScale})
         if (!std::isfinite(value)) throw std::runtime_error("Invalid eyeball value.");
     return eyeball;
 }
 
-PrefabNode readPrefab(core::BinaryReader& in, std::uint32_t version)
+PrefabNode readPrefab(core::BinaryReader& in)
 {
     PrefabNode node;
     node.uid = in.read<Uid>();
@@ -615,23 +589,18 @@ PrefabNode readPrefab(core::BinaryReader& in, std::uint32_t version)
     node.proceduralbones = in.read<bool>();
     node.hitboxes = in.read<bool>();
     node.attachments = in.read<bool>();
-    if (in.remaining())
-        for (auto renames = in.count(25); renames; --renames) {
-            HitboxSetRename rename;
-            rename.uid = in.read<Uid>();
-            rename.enabled = in.read<bool>();
-            rename.from = in.text();
-            rename.to = in.text();
-            node.hitboxSetRenames.push_back(std::move(rename));
-        }
-    if (in.remaining()) {
-        node.path = in.text();
-        node.scope = readEnum<PrefabScope>(in, kPrefabScopeLast);
+    for (auto renames = in.count(25); renames; --renames) {
+        HitboxSetRename rename;
+        rename.uid = in.read<Uid>();
+        rename.enabled = in.read<bool>();
+        rename.from = in.text();
+        rename.to = in.text();
+        node.hitboxSetRenames.push_back(std::move(rename));
     }
-    if (version >= 14) {
-        node.position = in.read<std::uint32_t>();
-        node.importType = readEnum<PrefabImportType>(in, std::uint32_t(PrefabImportType::First));
-    }
+    node.path = in.text();
+    node.scope = readEnum<PrefabScope>(in, kPrefabScopeLast);
+    node.position = in.read<std::uint32_t>();
+    node.importType = readEnum<PrefabImportType>(in, std::uint32_t(PrefabImportType::First));
     if (!node.uid) throw std::runtime_error("Invalid prefab ID.");
     return node;
 }
@@ -673,12 +642,11 @@ LodNode readLod(core::BinaryReader& in)
     s.acrossSeams = in.read<bool>();
     s.lockBorder = in.read<bool>();
 
-    if (in.remaining())
-        for (auto count = in.count(12); count; --count) {
-            auto& component = node.removeComponents.emplace_back();
-            component.kind = readEnum<LodComponentKind>(in, std::uint32_t(LodComponentKind::Mesh));
-            component.name = in.text();
-        }
+    for (auto count = in.count(12); count; --count) {
+        auto& component = node.removeComponents.emplace_back();
+        component.kind = readEnum<LodComponentKind>(in, std::uint32_t(LodComponentKind::Mesh));
+        component.name = in.text();
+    }
 
     for (const auto value : {node.switchValue, s.targetTriangles, s.maxError, s.normalWeight, s.uvWeight, s.jointWeight,
                              s.weldTolerance})
@@ -920,7 +888,7 @@ AnimNode readAnimNode(core::BinaryReader& in)
         break;
     case AnimNodeType::Sequence:
         node.sequence = readAnimSequence(in);
-        if (in.remaining()) in.text();
+        in.text();
         break;
     case AnimNodeType::WeightList:
         for (auto remaining = in.count(8); remaining; --remaining) {
@@ -1010,8 +978,8 @@ AnimNode readAnimNode(core::BinaryReader& in)
         requireFinite({node.width, node.height});
         break;
     }
-    if (in.remaining()) node.graph = in.read<Uid>();
-    if (in.remaining()) node.parent = in.read<Uid>();
+    node.graph = in.read<Uid>();
+    node.parent = in.read<Uid>();
     return node;
 }
 
@@ -1055,11 +1023,8 @@ FlexNode readFlexNode(core::BinaryReader& in)
     for (float& value : node.values) value = in.read<float>();
     node.width = in.read<float>();
     node.height = in.read<float>();
-    // Records written before stereo and Math end here.
-    if (in.remaining()) {
-        node.stereo = in.read<bool>();
-        node.mode = std::clamp(in.read<std::int32_t>(), 0, 5);
-    }
+    node.stereo = in.read<bool>();
+    node.mode = std::clamp(in.read<std::int32_t>(), 0, 5);
     if (!node.uid) throw std::runtime_error("Invalid flex node ID.");
 
     for (const auto value : {node.x, node.y, node.min, node.max, node.width, node.height})
@@ -1102,7 +1067,7 @@ StoredHitbox readHitbox(core::BinaryReader& in)
     hitbox.max = readVector(in);
     hitbox.angles = readVector(in);
     hitbox.radius = in.read<float>();
-    if (in.remaining()) stored.owner = in.read<Uid>();
+    stored.owner = in.read<Uid>();
     if (!hitbox.uid || !std::isfinite(hitbox.radius) || hitbox.radius <= 0)
         throw std::runtime_error("Invalid hitbox.");
     for (const auto& value : {hitbox.min, hitbox.max, hitbox.angles})
@@ -1186,7 +1151,7 @@ PhysicsShape readPhysicsShape(core::BinaryReader& in)
     shape.maxDepth = in.read<int>();
     for (auto* list : {&shape.extraBones, &shape.excludedMeshes})
         for (auto remaining = in.count(8); remaining; --remaining) list->push_back(in.text());
-    if (in.remaining()) shape.merge = in.read<bool>();
+    shape.merge = in.read<bool>();
     return shape;
 }
 
@@ -1248,49 +1213,30 @@ BoneMarkupNode readBoneMarkup(core::BinaryReader& in)
         procedural.up = readVector(in);
         procedural.aim = readVector(in);
 
-        // Files saved before the influence options end here.
-        if (in.remaining() >= 2 * sizeof(float)) {
-            procedural.influenceInput = in.read<float>();
-            procedural.influenceOutput = in.read<float>();
-            if (!(procedural.influenceInput > 0.0f)) procedural.influenceInput = 1.0f;
-            if (!(procedural.influenceOutput >= 0.0f)) procedural.influenceOutput = 1.0f;
+        procedural.influenceInput = in.read<float>();
+        procedural.influenceOutput = in.read<float>();
+        if (!(procedural.influenceInput > 0.0f)) procedural.influenceInput = 1.0f;
+        if (!(procedural.influenceOutput >= 0.0f)) procedural.influenceOutput = 1.0f;
+
+        for (auto& trigger : procedural.triggers) trigger.enabled = in.read<bool>();
+        for (auto& trigger : procedural.triggers) {
+            trigger.kind = readEnum<TriggerKind>(in, std::uint32_t(TriggerKind::Twist));
+            trigger.twistAxis = readEnum<TwistAxis>(in, std::uint32_t(TwistAxis::Z));
+            trigger.twistAngle = in.read<float>();
+            if (!std::isfinite(trigger.twistAngle)) throw std::runtime_error("Invalid twist angle.");
         }
+        for (auto& trigger : procedural.triggers) trigger.invertHelperTwist = in.read<bool>();
 
-        // Files saved before the trigger switches end here.
-        if (in.remaining() >= procedural.triggers.size())
-            for (auto& trigger : procedural.triggers) trigger.enabled = in.read<bool>();
-
-        // Files saved before twist triggers end here.
-        if (in.remaining() >= procedural.triggers.size() * 12)
-            for (auto& trigger : procedural.triggers) {
-                trigger.kind = readEnum<TriggerKind>(in, std::uint32_t(TriggerKind::Twist));
-                trigger.twistAxis = readEnum<TwistAxis>(in, std::uint32_t(TwistAxis::Z));
-                trigger.twistAngle = in.read<float>();
-                if (!std::isfinite(trigger.twistAngle)) throw std::runtime_error("Invalid twist angle.");
-            }
-
-        // Files saved before the inverted helper twist end here.
-        if (in.remaining() >= procedural.triggers.size())
-            for (auto& trigger : procedural.triggers) trigger.invertHelperTwist = in.read<bool>();
-
-        // Files saved before further helper bones end here.
-        if (in.remaining() >= sizeof(std::uint64_t))
-            for (auto remaining = in.count(sizeof(std::uint64_t) + sizeof(float)); remaining; --remaining) {
-                auto& helper = procedural.helpers.emplace_back();
-                helper.bone = in.text();
-                helper.influenceOutput = in.read<float>();
-                if (!(helper.influenceOutput >= 0.0f)) helper.influenceOutput = 1.0f;
-            }
-
-        // Files saved before per-bone trigger poses end here.
-        if (in.remaining() >= procedural.triggers.size() * sizeof(std::uint64_t))
-            for (auto& trigger : procedural.triggers)
-                for (auto remaining = in.count(6 * sizeof(float)); remaining; --remaining)
-                    trigger.additionalPoses.push_back({readVector(in), readVector(in)});
-
-        // Files saved before the twist helpers switch end here.
-        if (in.remaining() >= procedural.triggers.size())
-            for (auto& trigger : procedural.triggers) trigger.twistHelpers = in.read<bool>();
+        for (auto remaining = in.count(sizeof(std::uint64_t) + sizeof(float)); remaining; --remaining) {
+            auto& helper = procedural.helpers.emplace_back();
+            helper.bone = in.text();
+            helper.influenceOutput = in.read<float>();
+            if (!(helper.influenceOutput >= 0.0f)) helper.influenceOutput = 1.0f;
+        }
+        for (auto& trigger : procedural.triggers)
+            for (auto remaining = in.count(6 * sizeof(float)); remaining; --remaining)
+                trigger.additionalPoses.push_back({readVector(in), readVector(in)});
+        for (auto& trigger : procedural.triggers) trigger.twistHelpers = in.read<bool>();
         break;
     }
     case BoneMarkupKind::Ik: {
@@ -1327,8 +1273,8 @@ StoredFolder readFolder(core::BinaryReader& in)
     if (!folder.uid) throw std::runtime_error("Invalid folder ID.");
 
     for (auto members = in.count(sizeof(Uid)); members; --members) stored.members.push_back(in.read<Uid>());
-    if (in.remaining()) folder.parent = in.read<Uid>();
-    if (in.remaining()) folder.position = in.read<std::uint32_t>();
+    folder.parent = in.read<Uid>();
+    folder.position = in.read<std::uint32_t>();
     return stored;
 }
 
@@ -1566,10 +1512,10 @@ Document readDocument(core::ChunkReader& reader)
             if (chunk.type == SourcesChunk) {
                 readRecords(in, "source", [&](core::BinaryReader& record) { document.sources.push_back(readSource(record)); });
             } else if (chunk.type == MeshesChunk) {
-                readRecords(in, "mesh", [&](core::BinaryReader& record) { document.meshes.push_back(readMesh(record, version)); });
+                readRecords(in, "mesh", [&](core::BinaryReader& record) { document.meshes.push_back(readMesh(record)); });
             } else if (chunk.type == MeshEditsChunk) {
                 readRecords(in, "mesh edit", [&](core::BinaryReader& record) {
-                    auto node = readMeshEditNode(record, version);
+                    auto node = readMeshEditNode(record);
                     if (document.findMeshEdit(node.uid)) throw std::runtime_error("Duplicate mesh edit ID.");
                     document.meshEdits.push_back(std::move(node));
                 });
@@ -1653,7 +1599,7 @@ Document readDocument(core::ChunkReader& reader)
             } else if (chunk.type == EyelidsChunk) {
                 readRecords(in, "eyelid", [&](core::BinaryReader& record) { document.eyelids.push_back(readEyelid(record)); });
             } else if (chunk.type == PrefabsChunk) {
-                readRecords(in, "prefab", [&](core::BinaryReader& record) { document.prefabs.push_back(readPrefab(record, version)); });
+                readRecords(in, "prefab", [&](core::BinaryReader& record) { document.prefabs.push_back(readPrefab(record)); });
             } else if (chunk.type == LodsChunk) {
                 readRecords(in, "LOD", [&](core::BinaryReader& record) { document.lods.push_back(readLod(record)); });
             } else if (chunk.type == FlexNodesChunk) {
@@ -1668,7 +1614,7 @@ Document readDocument(core::ChunkReader& reader)
                     wrinkle.morph = record.text();
                     wrinkle.scale = record.read<float>();
                     if (!std::isfinite(wrinkle.scale)) throw std::runtime_error("Invalid wrinkle scale.");
-                    if (record.remaining()) wrinkle.source = record.read<bool>();
+                    wrinkle.source = record.read<bool>();
                     document.flexWrinkles.push_back(std::move(wrinkle));
                 });
             } else if (chunk.type == FlexSplitsChunk) {
@@ -1677,7 +1623,7 @@ Document readDocument(core::ChunkReader& reader)
                     split.morph = record.text();
                     split.factor = record.read<float>();
                     if (!std::isfinite(split.factor)) throw std::runtime_error("Invalid morph split factor.");
-                    if (record.remaining()) split.split = record.read<bool>();
+                    split.split = record.read<bool>();
                     document.flexSplits.push_back(std::move(split));
                 });
             } else if (chunk.type == AnimNodesChunk) {
