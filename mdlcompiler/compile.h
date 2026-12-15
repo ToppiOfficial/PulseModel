@@ -1196,8 +1196,8 @@ struct CompileInput {
     // source bone.
     std::vector<std::pair<std::string, std::string>> boneRenames;
     // $hierarchy: reparent a bone once the global bone table exists. An empty
-    // parent makes the child a root.
-    struct ForcedHierarchy { std::string child, parent; };
+    // parent makes the child a root. keepIfMissing warns on an unknown parent instead of failing.
+    struct ForcedHierarchy { std::string child, parent; bool keepIfMissing = false; };
     std::vector<ForcedHierarchy> forcedHierarchy;
     // bonemarkuplist container properties
     BoneCullType boneCullType = BoneCullType::Aggressive; // bone_cull_type

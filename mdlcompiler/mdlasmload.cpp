@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <set>
 #include <utility>
 
 #include "dependencies.h"
@@ -220,6 +221,13 @@ bool BoneDefinitions(Load& l) {
     if (order.size() != l.d.bones.size())
         return c.Fail(l.Node("Bone Definition"), "definitions are nested in a loop");
 
+    // The bones whose parent is already settled: a locked definition settles it at insert.
+    const auto less = [](const std::string& a, const std::string& b) { return _stricmp(a.c_str(), b.c_str()) < 0; };
+    std::set<std::string, decltype(less)> settled(less);
+    for (const md::BoneDefinition* bone : order)
+        if (bone->targetsBone() && !bone->bind.unlocked)
+            settled.insert(bone->bone);
+
     for (const md::BoneDefinition* bone : order) {
         if (!bone->targetsBone()) continue;
 
@@ -232,6 +240,11 @@ bool BoneDefinitions(Load& l) {
         ib.parent = l.d.definedParent(*bone);
         ib.bUnlocked = bone->bind.unlocked;
         ib.rawLocal = Sextet(bone->bind.origin, bone->bind.angles);
+
+        // An unlocked definition leaves a source bone alone at insert, so its parent is forced afterwards.
+        if (ib.bUnlocked && settled.insert(ib.name).second)
+            c.in.forcedHierarchy.push_back({ib.name, ib.parent, true});
+
         if (!ApplyDefineBone(c, line, std::move(ib)))
             return false;
     }

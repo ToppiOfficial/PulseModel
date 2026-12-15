@@ -1672,6 +1672,11 @@ bool EnforceHierarchy(Ctx& ctx, std::string* err) {
         const int j = FindGlobalBone(m, fh.parent);
         const int k = FindGlobalBone(m, fh.child);
         if (j == -1 && !fh.parent.empty()) {
+            if (fh.keepIfMissing) {
+                pulse::diag::Warnf("Bone \"%s\" keeps its parent: \"%s\" is not in the model.\n",
+                                   fh.child.c_str(), fh.parent.c_str());
+                continue;
+            }
             if (err) *err = "unknown bone: \"" + fh.parent + "\" in forced hierarchy";
             return false;
         }
