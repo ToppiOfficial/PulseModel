@@ -341,15 +341,21 @@ void ImportOutliner(Document& merged, const Document& source, const PrefabNode& 
             if (has(MarkupScope(entry))) entries.push_back(entry);
 
         // Driver entries of one file chain on a bone, so one only loses to an entry already there or of another kind.
+        // A Driver entry and a jigglebone always share a bone.
         const auto driverEntry = [](const BoneMarkupNode& entry) {
             const auto* procedural = std::get_if<ProceduralSettings>(&entry.value);
             return procedural && procedural->mode == ProceduralMode::Driver;
         };
+        const auto jiggleEntry = [](const BoneMarkupNode& entry) { return entry.kind() == BoneMarkupKind::Jiggle; };
         const std::size_t before = merged.boneMarkups.size();
         const std::function<bool(const BoneMarkupNode&)> taken = [&](const BoneMarkupNode& entry) {
             for (std::size_t i = 0; i < merged.boneMarkups.size(); ++i) {
                 const auto& other = merged.boneMarkups[i];
                 if (!other.enabled || entry.bone.empty() || !SameName(other.bone, entry.bone)) continue;
+
+                const bool sharing = (driverEntry(entry) && jiggleEntry(other))
+                    || (jiggleEntry(entry) && driverEntry(other));
+                if (sharing) continue;
                 if (i < before || !driverEntry(entry) || !driverEntry(other)) return true;
             }
 

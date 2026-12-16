@@ -237,6 +237,9 @@ struct ProceduralBone {
 
     // Set by the .mdlasm loader: entries sharing a helper are chained instead of the engine reading only one.
     bool chain = false;
+    // Set by the .mdlasm loader when the helper is also a jigglebone: GhostJiggleHelpers moves the entry onto a
+    // `<helper>_helper` bone above it.
+    bool jiggleHelper = false;
 
     // $driverbone only. input scales the driver's rotation from bind, output
     // scales the helper pose from bind. 1.0 is skipped entirely.
@@ -296,6 +299,7 @@ struct Bone {
     bool bDontCollapse = false;
     bool bPreAligned = false;  // $definebone provided the realign - RealignBones skips it
     bool skinned = false;      // weighted by an active-model vertex (not inherited from children)
+    bool alignToParent = false; // jigglebone helper or its chain link: RealignBones keeps it on its parent's axes
     int physicsbone = 0;       // index into the .phy solid list; 0 with no physics
     Vector3 pos;      // local, rebuilt from boneToPose
     RadianEuler rot;  // local, rebuilt from boneToPose

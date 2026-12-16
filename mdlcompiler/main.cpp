@@ -459,7 +459,7 @@ int main(int argc, char** argv) {
     int rc;
     try {
         if (api) {
-            pulse::api::Begin();
+            pulse::api::Begin(nullptr, kAppVersion);
             const nlohmann::json request = pulse::api::ReadRequest();
 
             if (request.at("method") == "catalog") {

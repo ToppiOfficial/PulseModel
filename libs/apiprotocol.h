@@ -12,7 +12,7 @@ namespace pulse::api {
 constexpr int kVersion = 2;
 
 bool Active();
-void Begin(const char* tool = nullptr);
+void Begin(const char* tool = nullptr, const char* toolVersion = nullptr);
 
 // One JSON object read from stdin to EOF; its "version" must be kVersion and
 // "method" a string. Each member a tool reads must be listed in CheckMembers.

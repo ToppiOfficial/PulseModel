@@ -825,6 +825,10 @@ bool BoneMarkups(Load& l) {
                     pb.helpername = name;
                     pb.drivername = procedural->driver;
                     pb.chain = true;
+                    pb.jiggleHelper = std::ranges::any_of(l.d.boneMarkups, [&](const md::BoneMarkupNode& other) {
+                        return other.targetsBone() && other.kind() == md::BoneMarkupKind::Jiggle &&
+                               _stricmp(other.bone.c_str(), name.c_str()) == 0;
+                    });
                     if (procedural->influenceInput > 0.0f) pb.influenceInput = procedural->influenceInput;
                     if (influenceOutput >= 0.0f) pb.influenceOutput = influenceOutput;
                     for (const md::ProceduralTrigger& trigger : procedural->triggers) {
@@ -1250,8 +1254,8 @@ bool Prefabs(Load& l) {
 // Flex graph, wrinkle scales and morph splits
 // ---------------------------------------------------------------------------
 
-// A wrinkle or split that names no morph of the model is ignored with a warning, as the Model
-// Assembler ignores it; the graph itself registers once the bodies' morph descs exist.
+// A wrinkle that names no morph of the model is ignored with a warning, a split silently, so one
+// .mdlasm can serve characters with different morphs; the graph registers once the morph descs exist.
 bool Flex(Load& l) {
     Ctx& c = l.c;
     const md::Document& d = l.d;
@@ -1292,12 +1296,8 @@ bool Flex(Load& l) {
         if (!split.split)
             continue;
         const std::string* morph = spelled(split.morph);
-        if (!morph && split.imported)
+        if (!morph)
             continue;
-        if (!morph) {
-            l.Warn(l.Node("Morph Split: " + Quoted(split.morph)), "names no morph of the model and is ignored");
-            continue;
-        }
         const bool listed = std::ranges::any_of(c.manual.stereoSplits, [&](const auto& entry) {
             return _stricmp(entry.name.c_str(), morph->c_str()) == 0;
         });

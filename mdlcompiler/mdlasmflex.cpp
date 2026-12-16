@@ -500,7 +500,7 @@ bool RegisterFlexGraph(const Document& document, cm::CompileInput& in, std::stri
 
     std::vector<cm::FlexController> controllers;
     for (const auto& node : document.flexNodes) {
-        if (node.type != FlexNodeType::Controller) continue;
+        if (node.type != FlexNodeType::Controller || node.muted) continue;
 
         if (!NameUsable(node.name)) {
             emitter.Report(node.uid, "Use letters, digits and _, and not min or max.");

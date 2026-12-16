@@ -1208,6 +1208,109 @@ static void RebaseChainTriggers(ProceduralBone& pb, const matrix3x4& bind) {
     }
 }
 
+// A driver that the engine animates itself (jigglebone, procedural or aim-at helper) cannot drive a jigglebone helper.
+static bool IsEngineDrivenBone(const CompiledModel& m, const std::string& name) {
+    const auto same = [&](const std::string& other) { return _stricmp(other.c_str(), name.c_str()) == 0; };
+    for (const JiggleBone& jb : m.jigglebones)
+        if (same(jb.bonename)) return true;
+    for (const ProceduralBone& pb : m.proceduralbones)
+        if (same(pb.helpername)) return true;
+    for (const AimAtBone& ab : m.aimatbones)
+        if (same(ab.bonename)) return true;
+    return false;
+}
+
+// A jigglebone under a procedural bone wobbles unless that bone keeps its parent's axes. Driver entries on a
+// jigglebone drive `<bone>_helper` instead: inserted above it on the parent's axes at the bone's bind position,
+// with poses re-expressed so the jigglebone lands where authored. Runs before ChainProceduralBones.
+bool GhostJiggleHelpers(Ctx& ctx, std::string* err) {
+    CompiledModel& m = *ctx.out;
+    std::vector<ProceduralBone>& pbs = m.proceduralbones;
+
+    for (const ProceduralBone& pb : pbs) {
+        if (!pb.jiggleHelper || !IsEngineDrivenBone(m, pb.drivername)) continue;
+
+        if (err)
+            *err = "animconstraint \"" + pb.helpername + "\": the driver \"" + pb.drivername +
+                   "\" of a jigglebone helper must be an animated bone, not a jigglebone or procedural bone";
+        return false;
+    }
+
+    std::vector<char> grouped(pbs.size(), 0);
+    for (size_t first = 0; first < pbs.size(); ++first) {
+        if (!pbs[first].jiggleHelper || grouped[first]) continue;
+
+        const std::string name = pbs[first].helpername;
+        std::vector<size_t> members;
+        for (size_t i = first; i < pbs.size(); ++i) {
+            if (!pbs[i].jiggleHelper || _stricmp(pbs[i].helpername.c_str(), name.c_str()) != 0) continue;
+            members.push_back(i);
+            grouped[i] = 1;
+        }
+
+        const int bone = FindGlobalBone(m, name);
+        if (bone < 0) continue;
+        const std::string ghostName = m.bones[bone].name + "_helper";
+        if (FindGlobalBone(m, ghostName) >= 0) {
+            if (err) *err = "animconstraint \"" + name + "\": bone \"" + ghostName + "\" already exists";
+            return false;
+        }
+
+        Quaternion bindQuat;
+        Vector3 bindPos;
+        pm::MatrixAngles(m.bones[bone].rawLocal, bindQuat, bindPos);
+        const Quaternion bindInverse{-bindQuat.x, -bindQuat.y, -bindQuat.z, bindQuat.w};
+        const int parent = m.bones[bone].parent;
+
+        Bone ghost = m.bones[bone];
+        ghost.name = ghostName;
+        ghost.skinned = false;
+        ghost.bDontCollapse = true;
+        ghost.bPreDefined = false;
+        ghost.bPreAligned = false;
+        ghost.alignToParent = true;
+        ghost.surfaceprop.clear();
+        pm::AngleMatrix(RadianEuler{}, bindPos, ghost.rawLocal);
+        ghost.rot = {};
+        ghost.pos = bindPos;
+        ghost.boneToPose = parent < 0 ? ghost.rawLocal
+                                      : pm::ConcatTransforms(m.bones[parent].boneToPose, ghost.rawLocal);
+        ghost.poseToBone = pm::MatrixInvert(ghost.boneToPose);
+
+        // The ghost goes right before the bone, so every parent still precedes its children.
+        for (Bone& other : m.bones)
+            if (other.parent >= bone) ++other.parent;
+        m.bones.insert(m.bones.begin() + bone, ghost);
+
+        Bone& jiggle = m.bones[bone + 1];
+        jiggle.parent = bone;
+        MatrixSetColumn(Vector3{}, 3, jiggle.rawLocal);
+        jiggle.pos = {};
+
+        // Each pose becomes absolute, the same fold MapProceduralBones does, then moves off the bone's bind rotation.
+        for (size_t index : members) {
+            ProceduralBone& pb = pbs[index];
+            for (ProceduralBoneTrigger& tr : pb.triggers) {
+                if (!tr.absolutePose) {
+                    Quaternion absolute;
+                    pm::QuaternionMult(bindQuat, tr.quat, absolute);
+                    tr.quat = absolute;
+                    tr.pos = {bindPos.x + tr.pos.x, bindPos.y + tr.pos.y, bindPos.z + tr.pos.z};
+                    tr.absolutePose = true;
+                }
+                Quaternion moved;
+                pm::QuaternionMult(tr.quat, bindInverse, moved);
+                tr.quat = moved;
+            }
+            pb.helpername = ghostName;
+            pb.helperparentname.clear();
+        }
+
+        std::printf("Adding helper bone \"%s\" above jigglebone \"%s\"\n", ghostName.c_str(), name.c_str());
+    }
+    return true;
+}
+
 // The engine reads one rule per bone. N entries on a helper compile onto `<helper>_proc1` .. `_proc<N-1>` chained
 // above it and the helper itself, in list order, so each adds its own pose. Runs on the rebuilt local poses.
 bool ChainProceduralBones(Ctx& ctx, std::string* err) {
@@ -2163,6 +2266,44 @@ void TranslateAnimationSource(Ctx& ctx, const src::Source* source,
     PopAnimSrcRealignOverride(ctx, saved);
 }
 
+// A jigglebone helper and its chain links turn with their parent's realign about their own origin, so the
+// jigglebone below never hangs from rotated axes. Folded as a bind edit, which RemapProceduralBones carries
+// into their poses.
+static void AlignHelpersToParents(Ctx& ctx, std::vector<matrix3x4>& boneToPose, std::vector<bool>& rebuildLocal) {
+    CompiledModel& m = *ctx.out;
+    BoneEditState& st = ctx.boneEdits;
+    const size_t numbones = m.bones.size();
+
+    for (size_t k = 0; k < numbones; k++) {
+        const int parent = m.bones[k].parent;
+        if (!m.bones[k].alignToParent || parent < 0) continue;
+
+        matrix3x4 aligned = boneToPose[k];
+        float change = 0.0f;
+        for (int axis = 0; axis < 3; ++axis) {
+            const Vector3 target = MatrixGetColumn(boneToPose[parent], axis);
+            const Vector3 current = MatrixGetColumn(aligned, axis);
+            change = std::max({change, fabsf(target.x - current.x), fabsf(target.y - current.y),
+                               fabsf(target.z - current.z)});
+            MatrixSetColumn(target, axis, aligned);
+        }
+        if (change < 1e-5f) continue;
+
+        if (st.hasOrigSrcRealign.size() != numbones) {
+            st.origSrcRealign.assign(numbones, matrix3x4{});
+            st.origBoneToPose.assign(numbones, matrix3x4{});
+            st.postEditRealign.assign(numbones, matrix3x4{});
+            st.hasOrigSrcRealign.assign(numbones, 0);
+        }
+        FoldBoneEditDelta(ctx, static_cast<int>(k), m.bones[k].boneToPose, aligned, false);
+        boneToPose[k] = aligned;
+
+        rebuildLocal[k] = true;
+        for (size_t child = k + 1; child < numbones; child++)
+            if (m.bones[child].parent == static_cast<int>(k)) rebuildLocal[child] = true;
+    }
+}
+
 // Align selected axes, preserve bind-pose compensation, then rebuild locals.
 // Unselected pre-aligned bones retain their supplied realignment transforms.
 bool RealignBones(Ctx& ctx, std::string* err) {
@@ -2376,6 +2517,8 @@ bool RealignBones(Ctx& ctx, std::string* err) {
                           ab.basepos.z + after.z - aimBefore[i].z};
         }
     }
+
+    AlignHelpersToParents(ctx, boneToPose, rebuildLocal);
 
     // build realignment transforms
     for (size_t k = 0; k < numbones; k++) {
@@ -11716,6 +11859,8 @@ bool Compile(CompileInput& input, CompiledModel& out, std::string* err) {
     { PULSE_TIME_PASS("CollapseBones"); CollapseBones(ctx); }
 
     { PULSE_TIME_PASS("RebuildLocalPose"); RebuildLocalPose(ctx); }
+    if (!GhostJiggleHelpers(ctx, err))
+        return false;
     if (!ChainProceduralBones(ctx, err))
         return false;
 
