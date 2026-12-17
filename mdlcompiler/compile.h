@@ -14,6 +14,7 @@
 #include "math/math.h"
 #include "pulselimits.h"
 #include "simplify.h"
+#include "skeletonedit.h"
 #include "source.h"
 
 namespace pulse::compile {
@@ -1243,6 +1244,15 @@ struct CompileInput {
     std::string bindPoseClip;
     // A pose no file holds (.mdlasm Set Bind Pose, Pose mode); bindPoseSource points at it.
     std::unique_ptr<source::Source> bindPoseOwned;
+
+    // Skeleton edits that run on every loaded source (render meshes after their own edits, animations, collision,
+    // LOD and pose files) before the bone pipeline, so a bone they remove is gone from the whole compile.
+    // `label` names the node a warning comes from. Only the .mdlasm front end fills this.
+    struct SourceSkeletonEdit {
+        std::vector<source::EditSkeletonOperation> operations;
+        std::string label;
+    };
+    std::vector<SourceSkeletonEdit> sourceSkeletonEdits;
     // $setflex <morph> <strength>: fixed morph amounts baked into the rest mesh,
     // in script order, on top of any $setbindpose. Strength clamps to [0,1];
     // the morph's remaining delta scales by (1 - strength).

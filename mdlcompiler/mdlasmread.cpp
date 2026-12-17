@@ -6,8 +6,10 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 #include "mdlasmdoc.h"
 #include "mdlasmfile.h"
@@ -30,67 +32,20 @@ constexpr std::uint32_t tag(char a, char b, char c, char d)
 }
 
 constexpr std::uint32_t SummaryChunk = tag('S', 'U', 'M', 'M');
-
 constexpr std::uint32_t DefinitionChunk = tag('M', 'D', 'E', 'F');
-
 constexpr std::uint32_t SourcesChunk = tag('S', 'R', 'C', 'S');
-
 constexpr std::uint32_t BlobChunk = tag('B', 'L', 'O', 'B');
-
-constexpr std::uint32_t MeshesChunk = tag('M', 'E', 'S', 'H');
-
-constexpr std::uint32_t GroupsChunk = tag('M', 'G', 'R', 'P');
-constexpr std::uint32_t TextureGroupsChunk = tag('T', 'X', 'G', 'R');
-
-constexpr std::uint32_t MaterialsChunk = tag('M', 'M', 'R', 'K');
-
-constexpr std::uint32_t BonesChunk = tag('B', 'D', 'E', 'F');
-
-constexpr std::uint32_t RealignsChunk = tag('R', 'L', 'G', 'N');
-constexpr std::uint32_t BoneContentsChunk = tag('B', 'C', 'N', 'T');
-constexpr std::uint32_t BoneFlagsChunk = tag('B', 'F', 'L', 'G');
-constexpr std::uint32_t DefinitionNodesChunk = tag('D', 'N', 'O', 'D');
-
-constexpr std::uint32_t AttachmentsChunk = tag('A', 'T', 'T', 'C');
-
-constexpr std::uint32_t HitboxesChunk = tag('H', 'B', 'O', 'X');
-
-constexpr std::uint32_t HitboxSetsChunk = tag('H', 'S', 'E', 'T');
-
+// The Outliner tree: one record per band, holding its rows nested as the Outliner shows them.
+constexpr std::uint32_t OutlineChunk = tag('T', 'R', 'E', 'E');
 constexpr std::uint32_t PhysicsSettingsChunk = tag('P', 'H', 'Y', 'S');
-
-constexpr std::uint32_t PhysicsNodesChunk = tag('P', 'H', 'Y', 'N');
-
-constexpr std::uint32_t FoldersChunk = tag('F', 'L', 'D', 'R');
-
-constexpr std::uint32_t BoneMarkupChunk = tag('B', 'M', 'R', 'K');
-
-constexpr std::uint32_t EyeballsChunk = tag('E', 'Y', 'E', 'B');
-
-constexpr std::uint32_t EyelidsChunk = tag('E', 'Y', 'L', 'D');
-
-constexpr std::uint32_t PrefabsChunk = tag('P', 'R', 'F', 'B');
-
-constexpr std::uint32_t SetFlexesChunk = tag('S', 'F', 'L', 'X');
-
-constexpr std::uint32_t BindPosesChunk = tag('S', 'B', 'N', 'D');
-
-constexpr std::uint32_t LodsChunk = tag('L', 'O', 'D', 'S');
-
 constexpr std::uint32_t LodSettingsChunk = tag('L', 'O', 'D', 'C');
-
 constexpr std::uint32_t FlexNodesChunk = tag('F', 'L', 'X', 'N');
-
 constexpr std::uint32_t FlexLinksChunk = tag('F', 'L', 'X', 'L');
-
 constexpr std::uint32_t FlexWrinklesChunk = tag('F', 'L', 'X', 'W');
-
 constexpr std::uint32_t FlexVarsChunk = tag('F', 'L', 'X', 'V');
-
 constexpr std::uint32_t FlexSplitsChunk = tag('F', 'L', 'X', 'S');
-
+// The root graph's nodes, each Subgraph holding its own nodes and links, and the root graph's links.
 constexpr std::uint32_t AnimNodesChunk = tag('A', 'N', 'O', 'D');
-
 constexpr std::uint32_t AnimLinksChunk = tag('A', 'L', 'N', 'K');
 constexpr std::uint32_t PoseParamsChunk = tag('P', 'P', 'R', 'M');
 // Category inheritance as (category, prefab node, overridden keys) records.
@@ -100,14 +55,10 @@ constexpr std::uint32_t ImportedSwitchesChunk = tag('I', 'M', 'S', 'W');
 constexpr std::uint32_t GraphViewsChunk = tag('G', 'V', 'E', 'W');
 // Editor-only node comments; nothing in it compiles.
 constexpr std::uint32_t NotesChunk = tag('N', 'O', 'T', 'E');
-// Meshes band edits (MeshEditNode).
-constexpr std::uint32_t MeshEditsChunk = tag('M', 'E', 'D', 'T');
 // Editor-only compile output folder; Studio moves the compiled files, nothing in it compiles.
 constexpr std::uint32_t CompileTargetChunk = tag('O', 'U', 'T', 'P');
 // Editor-only Studio scripts; nothing in it compiles.
 constexpr std::uint32_t ScriptsChunk = tag('S', 'C', 'R', 'P');
-
-enum class MaterialRecord : std::uint32_t { Directory, Rename, Collapse };
 
 // Enumerations stored as u32 are range checked so a bad value fails its record, not the file.
 template<class E>
@@ -301,6 +252,26 @@ source::MeshFilter readFilter(core::BinaryReader& in)
     return filter;
 }
 
+// A Mesh Edit or Skeleton Edit, under its mesh or in a band.
+MeshEditBlock readEditBlock(core::BinaryReader& in)
+{
+    MeshEditBlock block;
+    block.uid = in.read<Uid>();
+    if (!block.uid) throw std::runtime_error("Invalid mesh edit id.");
+    block.enabled = in.read<bool>();
+    block.ignoreSelectWarn = in.read<bool>();
+    block.skeleton = in.read<bool>();
+    if (block.skeleton) {
+        for (auto ops = in.count(32); ops; --ops) block.skeletonOperations.push_back(readSkeletonOperation(in));
+        for (auto& op : block.skeletonOperations) op.ignoreSelectWarn = block.ignoreSelectWarn;
+    } else {
+        for (auto ops = in.count(32); ops; --ops) block.operations.push_back(readOperation(in));
+    }
+    block.editorName = in.text();
+    return block;
+}
+
+// The mesh's own edits are rows under it.
 MeshEntry readMesh(core::BinaryReader& in)
 {
     MeshEntry mesh;
@@ -311,17 +282,6 @@ MeshEntry readMesh(core::BinaryReader& in)
     auto& edit = mesh.edit;
     edit.name = in.text();
     edit.filter = readFilter(in);
-
-    for (auto blocks = in.count(8); blocks; --blocks) {
-        auto& block = edit.editBlocks.emplace_back();
-        block.skeleton = in.read<bool>();
-        if (block.skeleton) {
-            for (auto ops = in.count(32); ops; --ops) block.skeletonOperations.push_back(readSkeletonOperation(in));
-        } else {
-            for (auto ops = in.count(32); ops; --ops) block.operations.push_back(readOperation(in));
-        }
-    }
-
     edit.noMorph = in.read<bool>();
     edit.skeletalAwareDecimation = in.read<bool>();
 
@@ -331,39 +291,15 @@ MeshEntry readMesh(core::BinaryReader& in)
     }
 
     mesh.enabled = in.read<bool>();
-    for (auto& block : edit.editBlocks) {
-        block.uid = in.read<Uid>();
-        if (!block.uid) throw std::runtime_error("Invalid mesh edit block id.");
-        block.enabled = in.read<bool>();
-        block.ignoreSelectWarn = in.read<bool>();
-    }
-    for (auto& block : edit.editBlocks) block.editorName = in.text();
     mesh.importScale = in.read<float>();
     edit.ignoreMorphNormals = in.read<bool>();
-
-    for (auto& block : edit.editBlocks) {
-        if (!block.skeleton) continue;
-        for (auto& op : block.skeletonOperations) op.ignoreSelectWarn = block.ignoreSelectWarn;
-    }
     return mesh;
 }
 
 MeshEditNode readMeshEditNode(core::BinaryReader& in)
 {
     MeshEditNode node;
-    node.uid = in.read<Uid>();
-    if (!node.uid) throw std::runtime_error("Invalid mesh edit id.");
-    node.enabled = in.read<bool>();
-    node.ignoreSelectWarn = in.read<bool>();
-    node.skeleton = in.read<bool>();
-    if (node.skeleton) {
-        for (auto ops = in.count(32); ops; --ops) node.skeletonOperations.push_back(readSkeletonOperation(in));
-        for (auto& op : node.skeletonOperations) op.ignoreSelectWarn = node.ignoreSelectWarn;
-    } else {
-        for (auto ops = in.count(32); ops; --ops) node.operations.push_back(readOperation(in));
-    }
-    node.editorName = in.text();
-    node.position = in.read<std::uint32_t>();
+    static_cast<MeshEditBlock&>(node) = readEditBlock(in);
     return node;
 }
 
@@ -419,7 +355,6 @@ BoneDefinition readBoneDefinition(core::BinaryReader& in)
     bind.origin = readVector(in);
     bind.angles = readVector(in);
     bind.unlocked = in.read<bool>();
-    bone.owner = in.read<Uid>();
     bone.poseSet = in.read<bool>();
 
     for (const auto& v : {bind.origin, bind.angles})
@@ -589,20 +524,21 @@ PrefabNode readPrefab(core::BinaryReader& in)
     node.proceduralbones = in.read<bool>();
     node.hitboxes = in.read<bool>();
     node.attachments = in.read<bool>();
-    for (auto renames = in.count(25); renames; --renames) {
-        HitboxSetRename rename;
-        rename.uid = in.read<Uid>();
-        rename.enabled = in.read<bool>();
-        rename.from = in.text();
-        rename.to = in.text();
-        node.hitboxSetRenames.push_back(std::move(rename));
-    }
     node.path = in.text();
-    node.scope = readEnum<PrefabScope>(in, kPrefabScopeLast);
-    node.position = in.read<std::uint32_t>();
     node.importType = readEnum<PrefabImportType>(in, std::uint32_t(PrefabImportType::First));
     if (!node.uid) throw std::runtime_error("Invalid prefab ID.");
     return node;
+}
+
+HitboxSetRename readHitboxRename(core::BinaryReader& in)
+{
+    HitboxSetRename rename;
+    rename.uid = in.read<Uid>();
+    if (!rename.uid) throw std::runtime_error("Invalid hitbox set rename ID.");
+    rename.enabled = in.read<bool>();
+    rename.from = in.text();
+    rename.to = in.text();
+    return rename;
 }
 
 std::vector<std::string> readStrings(core::BinaryReader& in)
@@ -978,7 +914,6 @@ AnimNode readAnimNode(core::BinaryReader& in)
         requireFinite({node.width, node.height});
         break;
     }
-    node.graph = in.read<Uid>();
     node.parent = in.read<Uid>();
     return node;
 }
@@ -1045,55 +980,35 @@ FlexLink readFlexLink(core::BinaryReader& in)
     return link;
 }
 
-struct StoredHitbox
+Hitbox readHitbox(core::BinaryReader& in)
 {
-    Hitbox box;
-    std::string setName;
-    Uid owner = 0;
-};
-
-StoredHitbox readHitbox(core::BinaryReader& in)
-{
-    StoredHitbox stored;
-    auto& hitbox = stored.box;
+    Hitbox hitbox;
     hitbox.uid = in.read<Uid>();
     hitbox.name = in.text();
     hitbox.enabled = in.read<bool>();
     hitbox.bone = in.text();
-    stored.setName = in.text();
     hitbox.group = in.read<std::int32_t>();
     hitbox.capsule = in.read<bool>();
     hitbox.min = readVector(in);
     hitbox.max = readVector(in);
     hitbox.angles = readVector(in);
     hitbox.radius = in.read<float>();
-    stored.owner = in.read<Uid>();
     if (!hitbox.uid || !std::isfinite(hitbox.radius) || hitbox.radius <= 0)
         throw std::runtime_error("Invalid hitbox.");
     for (const auto& value : {hitbox.min, hitbox.max, hitbox.angles})
         if (!std::isfinite(value.x) || !std::isfinite(value.y) || !std::isfinite(value.z))
             throw std::runtime_error("Invalid hitbox transform.");
-    return stored;
+    return hitbox;
 }
 
-void attachHitboxes(Document& document, std::vector<StoredHitbox>& hitboxes)
+HitboxSet readHitboxSet(core::BinaryReader& in)
 {
-    for (auto& entry : hitboxes) {
-        auto* owner = entry.owner ? document.findHitboxSet(entry.owner) : nullptr;
-        if (!owner) {
-            const auto name = entry.setName.empty() ? std::string("default") : std::move(entry.setName);
-            const auto found = std::ranges::find(document.hitboxSets, name, &HitboxSet::name);
-            if (found == document.hitboxSets.end()) {
-                auto& added = document.hitboxSets.emplace_back();
-                added.uid = entry.owner ? entry.owner : newUid();
-                added.name = name;
-                owner = &added;
-            } else {
-                owner = &*found;
-            }
-        }
-        owner->boxes.push_back(std::move(entry.box));
-    }
+    HitboxSet set;
+    set.uid = in.read<Uid>();
+    set.name = in.text();
+    set.enabled = in.read<bool>();
+    if (!set.uid) throw std::runtime_error("Invalid hitbox set ID.");
+    return set;
 }
 
 PhysicsSettings readPhysicsSettings(core::BinaryReader& in)
@@ -1256,64 +1171,14 @@ BoneMarkupNode readBoneMarkup(core::BinaryReader& in)
     return node;
 }
 
-struct StoredFolder
+Folder readFolder(core::BinaryReader& in)
 {
     Folder folder;
-    std::vector<Uid> members;
-};
-
-StoredFolder readFolder(core::BinaryReader& in)
-{
-    StoredFolder stored;
-    auto& folder = stored.folder;
     folder.uid = in.read<Uid>();
     folder.name = in.text();
-    folder.kind = readEnum<FolderKind>(in, kFolderKindLast);
     folder.enabled = in.read<bool>();
     if (!folder.uid) throw std::runtime_error("Invalid folder ID.");
-
-    for (auto members = in.count(sizeof(Uid)); members; --members) stored.members.push_back(in.read<Uid>());
-    folder.parent = in.read<Uid>();
-    folder.position = in.read<std::uint32_t>();
-    return stored;
-}
-
-void attachFolders(Document& document, const std::vector<StoredFolder>& stored)
-{
-    const auto assign = [](auto& nodes, Uid folder, const std::vector<Uid>& members) {
-        for (auto& node : nodes)
-            if (std::ranges::find(members, node.uid) != members.end()) node.folder = folder;
-    };
-    for (const auto& [folder, members] : stored) {
-        switch (folder.kind) {
-        case FolderKind::Mesh:
-            assign(document.meshes, folder.uid, members);
-            assign(document.meshEdits, folder.uid, members);
-            break;
-        case FolderKind::ModelGroup: assign(document.groups, folder.uid, members); break;
-        case FolderKind::TextureGroup: assign(document.textureGroups, folder.uid, members); break;
-        case FolderKind::BoneDefinition:
-            assign(document.bones, folder.uid, members);
-            assign(document.realigns, folder.uid, members);
-            assign(document.setBindPoses, folder.uid, members);
-            break;
-        case FolderKind::Attachment: assign(document.attachments, folder.uid, members); break;
-        case FolderKind::HitboxSet: assign(document.hitboxSets, folder.uid, members); break;
-        case FolderKind::Physics:
-        case FolderKind::PhysicsShape: assign(document.physicsNodes, folder.uid, members); break;
-        case FolderKind::BoneMarkup:
-            assign(document.boneContents, folder.uid, members);
-            assign(document.boneFlags, folder.uid, members);
-            break;
-        case FolderKind::ProceduralBone:
-        case FolderKind::Jigglebone:
-        case FolderKind::IkData: assign(document.boneMarkups, folder.uid, members); break;
-        }
-        for (auto& node : document.prefabs)
-            if (node.kind == PrefabKind::Assembly && PrefabFolderKind(node.scope) == folder.kind &&
-                std::ranges::find(members, node.uid) != members.end())
-                node.folder = folder.uid;
-    }
+    return folder;
 }
 
 enum class PhysicsRecord : std::uint32_t { Shape, Joint, Body, Pair };
@@ -1374,41 +1239,25 @@ void readSingle(core::BinaryReader& in, Parse&& parse)
     for (auto i = count - 1; i; --i) in.text();
 }
 
-void readMaterialRecord(core::BinaryReader& in, MaterialMarkup& materials)
+MaterialPath readMaterialPath(core::BinaryReader& in)
 {
-    const auto type = readEnum<MaterialRecord>(in, std::uint32_t(MaterialRecord::Collapse));
-    MaterialRuleNode node;
-    node.from = in.text();
-    if (type != MaterialRecord::Directory) node.to = in.text();
+    MaterialPath node;
     node.uid = in.read<Uid>();
-    node.enabled = in.read<bool>();
     if (!node.uid) throw std::runtime_error("Invalid material markup id.");
-
-    switch (type) {
-    case MaterialRecord::Directory: materials.directories.push_back({node.uid, node.enabled, std::move(node.from)}); break;
-    case MaterialRecord::Rename: materials.renames.push_back(std::move(node)); break;
-    case MaterialRecord::Collapse: materials.collapses.push_back(std::move(node)); break;
-    }
+    node.enabled = in.read<bool>();
+    node.path = in.text();
+    return node;
 }
 
-
-template<class Visit>
-void visitFolderMembers(Document& document, Visit&& visit)
+MaterialRuleNode readMaterialRule(core::BinaryReader& in)
 {
-    VisitMeshBand(document, [&](auto& node) { visit(node, FolderKind::Mesh); });
-    for (auto& node : document.groups) visit(node, FolderKind::ModelGroup);
-    for (auto& node : document.textureGroups) visit(node, FolderKind::TextureGroup);
-    for (auto& node : document.bones) visit(node, FolderKind::BoneDefinition);
-    for (auto& node : document.realigns) visit(node, FolderKind::BoneDefinition);
-    for (auto& node : document.setBindPoses) visit(node, FolderKind::BoneDefinition);
-    for (auto& node : document.boneContents) visit(node, FolderKind::BoneMarkup);
-    for (auto& node : document.boneFlags) visit(node, FolderKind::BoneMarkup);
-    for (auto& node : document.attachments) visit(node, FolderKind::Attachment);
-    for (auto& node : document.hitboxSets) visit(node, FolderKind::HitboxSet);
-    for (auto& node : document.physicsNodes) visit(node, PhysicsFolderKind(node));
-    for (auto& node : document.boneMarkups) visit(node, MarkupFolderKind(node));
-    for (auto& node : document.prefabs)
-        if (const auto kind = node.kind == PrefabKind::Assembly ? PrefabFolderKind(node.scope) : std::nullopt) visit(node, *kind);
+    MaterialRuleNode node;
+    node.uid = in.read<Uid>();
+    if (!node.uid) throw std::runtime_error("Invalid material markup id.");
+    node.enabled = in.read<bool>();
+    node.from = in.text();
+    node.to = in.text();
+    return node;
 }
 
 // Reads a count-prefixed list of records. A record that fails stops the compile: Studio writes only
@@ -1437,31 +1286,261 @@ std::string tagName(std::uint32_t type)
 
 bool known(std::uint32_t type)
 {
-    return type == SummaryChunk || type == DefinitionChunk || type == SourcesChunk ||
-           type == BlobChunk || type == MeshesChunk || type == GroupsChunk || type == MaterialsChunk ||
-           type == BonesChunk || type == AttachmentsChunk || type == HitboxesChunk || type == HitboxSetsChunk ||
-           type == PhysicsSettingsChunk || type == PhysicsNodesChunk || type == FoldersChunk ||
-           type == BoneMarkupChunk || type == EyeballsChunk || type == EyelidsChunk || type == PrefabsChunk ||
-           type == LodsChunk || type == LodSettingsChunk || type == FlexNodesChunk || type == FlexLinksChunk ||
-           type == FlexWrinklesChunk || type == FlexVarsChunk || type == FlexSplitsChunk || type == AnimNodesChunk ||
-           type == AnimLinksChunk || type == PoseParamsChunk || type == RealignsChunk || type == BoneFlagsChunk ||
-           type == DefinitionNodesChunk ||
-           type == BoneContentsChunk || type == TextureGroupsChunk || type == InheritsChunk || type == MeshEditsChunk ||
-           type == ImportedSwitchesChunk || type == SetFlexesChunk || type == BindPosesChunk;
+    return type == SummaryChunk || type == DefinitionChunk || type == SourcesChunk || type == BlobChunk
+        || type == OutlineChunk || type == PhysicsSettingsChunk || type == LodSettingsChunk || type == FlexNodesChunk
+        || type == FlexLinksChunk || type == FlexWrinklesChunk || type == FlexVarsChunk || type == FlexSplitsChunk
+        || type == AnimNodesChunk || type == AnimLinksChunk || type == PoseParamsChunk || type == InheritsChunk
+        || type == ImportedSwitchesChunk;
+}
+
+template<class List>
+auto* findNode(List& list, Uid uid)
+{
+    const auto found = std::ranges::find_if(list, [uid](const auto& node) { return node.uid == uid; });
+    return found == list.end() ? nullptr : &*found;
+}
+
+// Reads the Outliner tree into the node lists. A row record is its row type, its node's record, then the rows under
+// it: first the child nodes the node owns, then the rows of the tree.
+class OutlineReader
+{
+public:
+    explicit OutlineReader(Document& document) : document_(document) {}
+
+    std::vector<OutlineItem> items(core::BinaryReader& in, const std::optional<RowRef>& parent)
+    {
+        std::vector<OutlineItem> result;
+        readRecords(in, "Outliner", [&](core::BinaryReader& record) {
+            const auto type = readEnum<RowType>(record, kRowTypeLast);
+            std::optional<RowRef> row;
+            core::parseRecord(record.text(), [&](core::BinaryReader& payload) { row = node(type, payload, parent); });
+
+            auto children = items(record, row);
+            if (owned(type)) {
+                if (!children.empty()) throw std::runtime_error("A child node holds rows.");
+                return;
+            }
+            result.push_back({*row, std::move(children)});
+        });
+        return result;
+    }
+
+private:
+    static bool owned(RowType type)
+    {
+        return type == RowType::MeshEdit || type == RowType::Hitbox || type == RowType::HitboxRename;
+    }
+
+    template<class List, class Node>
+    RowRef push(List& list, RowType type, Node node)
+    {
+        const RowRef row{type, node.uid};
+        if (!node.uid || !rows_.insert(row).second) throw std::runtime_error("Duplicate Outliner node ID.");
+
+        list.push_back(std::move(node));
+        return row;
+    }
+
+    // Owned child nodes join the node above them.
+    template<class Owner>
+    Owner& owner(std::vector<Owner>& list, const std::optional<RowRef>& parent, RowType type)
+    {
+        auto* found = parent && parent->type == type ? findNode(list, parent->uid) : nullptr;
+        if (!found) throw std::runtime_error("A child node sits outside its owner.");
+        return *found;
+    }
+
+    void claim(Uid uid)
+    {
+        if (!uid || !owned_.insert(uid).second) throw std::runtime_error("Duplicate child node ID.");
+    }
+
+    RowRef node(RowType type, core::BinaryReader& in, const std::optional<RowRef>& parent)
+    {
+        auto& d = document_;
+        switch (type) {
+        case RowType::Render:
+        case RowType::BoundingBox:
+        case RowType::ViewBox:
+        case RowType::LightingOrigin: {
+            auto node = readDefinitionNode(in);
+            if (std::uint32_t(node.kind) != std::uint32_t(type)) throw std::runtime_error("Invalid definition node.");
+            return push(d.definitionNodes, type, std::move(node));
+        }
+        case RowType::Mesh: return push(d.meshes, type, readMesh(in));
+        case RowType::MeshEdit: {
+            auto& mesh = owner(d.meshes, parent, RowType::Mesh);
+            auto block = readEditBlock(in);
+            claim(block.uid);
+            mesh.edit.editBlocks.push_back(std::move(block));
+            return {type, mesh.edit.editBlocks.back().uid};
+        }
+        case RowType::MeshBandEdit: return push(d.meshEdits, type, readMeshEditNode(in));
+        case RowType::ModelGroup: return push(d.groups, type, readGroup(in));
+        case RowType::TextureGroup: return push(d.textureGroups, type, readTextureGroup(in));
+        case RowType::MaterialPath: return push(d.materials.directories, type, readMaterialPath(in));
+        case RowType::MaterialRename: return push(d.materials.renames, type, readMaterialRule(in));
+        case RowType::MaterialCollapse: return push(d.materials.collapses, type, readMaterialRule(in));
+        case RowType::BoneDefinition: return push(d.bones, type, readBoneDefinition(in));
+        case RowType::Realign: return push(d.realigns, type, readRealign(in));
+        case RowType::SetBindPose: return push(d.setBindPoses, type, readSetBindPose(in));
+        case RowType::BoneContents: return push(d.boneContents, type, readBoneContents(in));
+        case RowType::BoneFlag: return push(d.boneFlags, type, readBoneFlag(in));
+        case RowType::Attachment: return push(d.attachments, type, readAttachment(in));
+        case RowType::Eyeball: return push(d.eyeballs, type, readEyeball(in));
+        case RowType::Eyelid: return push(d.eyelids, type, readEyelid(in));
+        case RowType::SetFlex: return push(d.setFlexes, type, readSetFlex(in));
+        case RowType::HitboxSet: return push(d.hitboxSets, type, readHitboxSet(in));
+        case RowType::Hitbox: {
+            auto& set = owner(d.hitboxSets, parent, RowType::HitboxSet);
+            auto hitbox = readHitbox(in);
+            claim(hitbox.uid);
+            set.boxes.push_back(std::move(hitbox));
+            return {type, set.boxes.back().uid};
+        }
+        case RowType::Physics: return push(d.physicsNodes, type, readPhysicsNode(in));
+        case RowType::BoneMarkup: return push(d.boneMarkups, type, readBoneMarkup(in));
+        case RowType::Prefab: return push(d.prefabs, type, readPrefab(in));
+        case RowType::HitboxRename: {
+            auto& prefab = owner(d.prefabs, parent, RowType::Prefab);
+            if (prefab.kind != PrefabKind::Joints) throw std::runtime_error("A rename sits outside a Joints prefab.");
+            auto rename = readHitboxRename(in);
+            claim(rename.uid);
+            prefab.hitboxSetRenames.push_back(std::move(rename));
+            return {type, prefab.hitboxSetRenames.back().uid};
+        }
+        case RowType::Lod: return push(d.lods, type, readLod(in));
+        case RowType::Folder: return push(d.folders, type, readFolder(in));
+        case RowType::Trigger:
+        case RowType::RetiredHierarchy: break;
+        }
+        throw std::runtime_error("Invalid Outliner row.");
+    }
+
+    Document& document_;
+    std::set<RowRef> rows_;
+    std::set<Uid> owned_;
+};
+
+bool HoldsFolders(Band band)
+{
+    switch (band) {
+    case Band::Meshes:
+    case Band::ModelGroups:
+    case Band::TextureGroups:
+    case Band::Skeleton:
+    case Band::BoneMarkup:
+    case Band::ProceduralBones:
+    case Band::Jigglebones:
+    case Band::IkData:
+    case Band::Attachments:
+    case Band::Hitboxes:
+    case Band::PhysicsShapes:
+    case Band::Physics: return true;
+    default: return false;
+    }
+}
+
+Band MarkupBand(const BoneMarkupNode& node)
+{
+    switch (node.kind()) {
+    case BoneMarkupKind::Jiggle: return Band::Jigglebones;
+    case BoneMarkupKind::Procedural: return Band::ProceduralBones;
+    case BoneMarkupKind::Ik: return Band::IkData;
+    }
+    return Band::ProceduralBones;
+}
+
+// Whether a row of this node type belongs in `band`, folders aside (Studio outline.cpp belongsIn).
+bool BelongsIn(const Document& document, const RowRef& row, Band band)
+{
+    switch (row.type) {
+    case RowType::Render:
+    case RowType::BoundingBox:
+    case RowType::ViewBox:
+    case RowType::LightingOrigin: return band == Band::ModelDefinition;
+    case RowType::Mesh: return band == Band::Meshes;
+    case RowType::MeshBandEdit: {
+        const auto* node = document.findMeshEdit(row.uid);
+        return band == Band::Meshes || (band == Band::BoneMarkup && node && node->skeleton);
+    }
+    case RowType::ModelGroup: return band == Band::ModelGroups;
+    case RowType::TextureGroup: return band == Band::TextureGroups;
+    case RowType::MaterialPath:
+    case RowType::MaterialRename:
+    case RowType::MaterialCollapse: return band == Band::MaterialMarkup;
+    case RowType::BoneDefinition:
+    case RowType::Realign:
+    case RowType::SetBindPose: return band == Band::Skeleton;
+    case RowType::BoneContents:
+    case RowType::BoneFlag: return band == Band::BoneMarkup;
+    case RowType::Attachment: return band == Band::Attachments;
+    case RowType::Eyeball:
+    case RowType::Eyelid:
+    case RowType::SetFlex: return band == Band::FaceMarkup;
+    case RowType::HitboxSet: return band == Band::Hitboxes;
+    case RowType::Lod: return band == Band::Lods;
+    case RowType::Physics: {
+        const auto* node = findNode(document.physicsNodes, row.uid);
+        return node && band == (node->isShape() ? Band::PhysicsShapes : Band::Physics);
+    }
+    case RowType::BoneMarkup: {
+        const auto* node = findNode(document.boneMarkups, row.uid);
+        return node && band == MarkupBand(*node);
+    }
+    case RowType::Prefab: {
+        const auto* node = findNode(document.prefabs, row.uid);
+        if (!node) return false;
+        return node->kind == PrefabKind::Assembly ? BandScope(band).has_value() : band == Band::Prefabs;
+    }
+    case RowType::Folder: return HoldsFolders(band);
+    default: return false;
+    }
+}
+
+// Studio refuses to compile a row sitting where its node type does not belong; such a file is not one it saved.
+void RequireFit(const Document& document)
+{
+    VisitOutline(document, [&](const OutlineItem& item, Band band, const OutlineItem* parent) {
+        bool fits = BelongsIn(document, item.row, band);
+        if (parent && parent->row.type != RowType::Folder)
+            fits = parent->row.type == RowType::BoneDefinition && item.row.type == RowType::BoneDefinition;
+        if (!fits) throw std::runtime_error("Mismatch node struct. Open it in PulseStudio and move the row back.");
+    });
+}
+
+// The nodes of one graph, each Subgraph holding its own nodes and the links between them.
+void readAnimNodes(core::BinaryReader& in, Document& document, Uid graph)
+{
+    readRecords(in, "animation node", [&](core::BinaryReader& record) {
+        AnimNode node;
+        core::parseRecord(record.text(), [&](core::BinaryReader& payload) { node = readAnimNode(payload); });
+        if (document.findAnimNode(node.uid)) throw std::runtime_error("Duplicate animation node ID.");
+
+        node.graph = graph;
+        const auto uid = node.uid;
+        const bool subgraph = node.type == AnimNodeType::Subgraph;
+        document.animNodes.push_back(std::move(node));
+
+        if (!subgraph) {
+            if (record.count(8) || record.count(8)) throw std::runtime_error("Only a Subgraph holds nodes.");
+            return;
+        }
+        readAnimNodes(record, document, uid);
+        readRecords(record, "animation link", [&](core::BinaryReader& link) { document.animLinks.push_back(readAnimLink(link)); });
+    });
 }
 
 Document readDocument(core::ChunkReader& reader)
 {
     Document document;
     std::map<Uid, std::string> blobs;
-    std::vector<StoredHitbox> hitboxes;
-    std::vector<StoredFolder> folders;
-    std::set<Uid> hitboxIds;
     const std::uint32_t version = reader.documentVersion();
 
-    if (version < kOldestFormat)
+    if (version < std::uint32_t(kFormatVersion))
         throw std::runtime_error("This model assembly uses an older format. Open and save it in PulseStudio.");
 
+    bool outline = false;
     for (const auto& chunk : reader.chunks()) {
         if (chunk.type == GraphViewsChunk || chunk.type == NotesChunk || chunk.type == CompileTargetChunk ||
             chunk.type == ScriptsChunk)
@@ -1509,32 +1588,18 @@ Document readDocument(core::ChunkReader& reader)
                 return;
             }
 
-            if (chunk.type == SourcesChunk) {
+            if (chunk.type == OutlineChunk) {
+                if (std::exchange(outline, true)) throw std::runtime_error("The model has two Outliner sections.");
+
+                OutlineReader rows(document);
+                readRecords(in, "Outliner band", [&](core::BinaryReader& record) {
+                    const auto band = readEnum<Band>(record, kBandLast);
+                    auto& list = document.outline[std::size_t(band)];
+                    if (!list.empty()) throw std::runtime_error("A band is listed twice.");
+                    list = rows.items(record, std::nullopt);
+                });
+            } else if (chunk.type == SourcesChunk) {
                 readRecords(in, "source", [&](core::BinaryReader& record) { document.sources.push_back(readSource(record)); });
-            } else if (chunk.type == MeshesChunk) {
-                readRecords(in, "mesh", [&](core::BinaryReader& record) { document.meshes.push_back(readMesh(record)); });
-            } else if (chunk.type == MeshEditsChunk) {
-                readRecords(in, "mesh edit", [&](core::BinaryReader& record) {
-                    auto node = readMeshEditNode(record);
-                    if (document.findMeshEdit(node.uid)) throw std::runtime_error("Duplicate mesh edit ID.");
-                    document.meshEdits.push_back(std::move(node));
-                });
-            } else if (chunk.type == GroupsChunk) {
-                readRecords(in, "model group", [&](core::BinaryReader& record) { document.groups.push_back(readGroup(record)); });
-            } else if (chunk.type == TextureGroupsChunk) {
-                readRecords(in, "texture group", [&](core::BinaryReader& record) {
-                    auto group = readTextureGroup(record);
-                    auto& groups = document.textureGroups;
-                    if (std::ranges::find(groups, group.uid, &TextureGroup::uid) != groups.end())
-                        throw std::runtime_error("Duplicate texture group ID.");
-                    groups.push_back(std::move(group));
-                });
-            } else if (chunk.type == MaterialsChunk) {
-                readRecords(in, "material markup", [&](core::BinaryReader& record) { readMaterialRecord(record, document.materials); });
-            } else if (chunk.type == BonesChunk) {
-                readRecords(in, "bone definition", [&](core::BinaryReader& record) { document.bones.push_back(readBoneDefinition(record)); });
-            } else if (chunk.type == RealignsChunk) {
-                readRecords(in, "realign", [&](core::BinaryReader& record) { document.realigns.push_back(readRealign(record)); });
             } else if (chunk.type == InheritsChunk) {
                 readRecords(in, "category inheritance", [&](core::BinaryReader& record) {
                     const auto category = readEnum<InheritCategory>(record, kInheritCategoryCount - 1);
@@ -1551,57 +1616,6 @@ Document readDocument(core::ChunkReader& reader)
                     entry.enabled = record.read<bool>();
                     document.importedSwitches.push_back(entry);
                 });
-            } else if (chunk.type == DefinitionNodesChunk) {
-                readRecords(in, "definition node", [&](core::BinaryReader& record) {
-                    document.definitionNodes.push_back(readDefinitionNode(record));
-                });
-            } else if (chunk.type == BoneFlagsChunk) {
-                readRecords(in, "bone flag", [&](core::BinaryReader& record) {
-                    document.boneFlags.push_back(readBoneFlag(record));
-                });
-            } else if (chunk.type == BoneContentsChunk) {
-                readRecords(in, "bone contents", [&](core::BinaryReader& record) {
-                    document.boneContents.push_back(readBoneContents(record));
-                });
-            } else if (chunk.type == PhysicsNodesChunk) {
-                readRecords(in, "physics", [&](core::BinaryReader& record) { document.physicsNodes.push_back(readPhysicsNode(record)); });
-            } else if (chunk.type == BoneMarkupChunk) {
-                readRecords(in, "bone markup", [&](core::BinaryReader& record) { document.boneMarkups.push_back(readBoneMarkup(record)); });
-            } else if (chunk.type == HitboxSetsChunk) {
-                readRecords(in, "hitbox set", [&](core::BinaryReader& record) {
-                    HitboxSet set;
-                    set.uid = record.read<Uid>();
-                    set.name = record.text();
-                    set.enabled = record.read<bool>();
-                    if (!set.uid || document.findHitboxSet(set.uid)) throw std::runtime_error("Invalid hitbox set ID.");
-                    document.hitboxSets.push_back(std::move(set));
-                });
-            } else if (chunk.type == HitboxesChunk) {
-                readRecords(in, "hitbox", [&](core::BinaryReader& record) {
-                    auto hitbox = readHitbox(record);
-                    if (!hitboxIds.insert(hitbox.box.uid).second) throw std::runtime_error("Duplicate hitbox ID.");
-                    hitboxes.push_back(std::move(hitbox));
-                });
-            } else if (chunk.type == FoldersChunk) {
-                readRecords(in, "folder", [&](core::BinaryReader& record) {
-                    auto folder = readFolder(record);
-                    document.folders.push_back(folder.folder);
-                    folders.push_back(std::move(folder));
-                });
-            } else if (chunk.type == AttachmentsChunk) {
-                readRecords(in, "attachment", [&](core::BinaryReader& record) { document.attachments.push_back(readAttachment(record)); });
-            } else if (chunk.type == EyeballsChunk) {
-                readRecords(in, "eyeball", [&](core::BinaryReader& record) { document.eyeballs.push_back(readEyeball(record)); });
-            } else if (chunk.type == BindPosesChunk) {
-                readRecords(in, "Set Bind Pose", [&](core::BinaryReader& record) { document.setBindPoses.push_back(readSetBindPose(record)); });
-            } else if (chunk.type == SetFlexesChunk) {
-                readRecords(in, "Set Flex", [&](core::BinaryReader& record) { document.setFlexes.push_back(readSetFlex(record)); });
-            } else if (chunk.type == EyelidsChunk) {
-                readRecords(in, "eyelid", [&](core::BinaryReader& record) { document.eyelids.push_back(readEyelid(record)); });
-            } else if (chunk.type == PrefabsChunk) {
-                readRecords(in, "prefab", [&](core::BinaryReader& record) { document.prefabs.push_back(readPrefab(record)); });
-            } else if (chunk.type == LodsChunk) {
-                readRecords(in, "LOD", [&](core::BinaryReader& record) { document.lods.push_back(readLod(record)); });
             } else if (chunk.type == FlexNodesChunk) {
                 readRecords(in, "flex node", [&](core::BinaryReader& record) { document.flexNodes.push_back(readFlexNode(record)); });
             } else if (chunk.type == FlexLinksChunk) {
@@ -1627,11 +1641,7 @@ Document readDocument(core::ChunkReader& reader)
                     document.flexSplits.push_back(std::move(split));
                 });
             } else if (chunk.type == AnimNodesChunk) {
-                readRecords(in, "animation node", [&](core::BinaryReader& record) {
-                    auto node = readAnimNode(record);
-                    if (document.findAnimNode(node.uid)) throw std::runtime_error("Duplicate animation node ID.");
-                    document.animNodes.push_back(std::move(node));
-                });
+                readAnimNodes(in, document, 0);
             } else if (chunk.type == AnimLinksChunk) {
                 readRecords(in, "animation link", [&](core::BinaryReader& record) { document.animLinks.push_back(readAnimLink(record)); });
             } else if (chunk.type == PoseParamsChunk) {
@@ -1645,6 +1655,7 @@ Document readDocument(core::ChunkReader& reader)
             in.finish();
         });
     }
+    if (!outline) throw std::runtime_error("The model has no Outliner section. Open and save it in PulseStudio.");
 
     // Morph Split nodes of the first Flex Graph files became per-morph splits; the first node for a morph wins.
     const auto sameMorph = [](std::string_view a, std::string_view b) {
@@ -1666,9 +1677,7 @@ Document readDocument(core::ChunkReader& reader)
         source.bytes = std::make_shared<const std::string>(std::move(blob->second));
     }
 
-    attachHitboxes(document, hitboxes);
-
-    // The stored switch of every node is its own; the folders then decide the effective one.
+    // The stored switch of every node is its own; the folders around it then decide the effective one.
     const auto keepOwnSwitch = [](auto& nodes) {
         for (auto& node : nodes) node.userEnabled = node.enabled;
     };
@@ -1686,8 +1695,8 @@ Document readDocument(core::ChunkReader& reader)
     keepOwnSwitch(document.physicsNodes);
     keepOwnSwitch(document.boneMarkups);
     keepOwnSwitch(document.prefabs);
-    attachFolders(document, folders);
-    document.refreshEnabled();
+    RequireFit(document);
+    ApplyOutline(document);
     return document;
 }
 
@@ -1740,41 +1749,185 @@ HitboxSet* Document::findHitboxSet(Uid uid)
 
 bool Document::folderActive(Uid uid) const
 {
-    for (auto depth = folders.size() + 1; uid && depth; --depth) {
-        const auto* folder = findFolder(uid);
-        if (!folder) return true;
-        if (!folder->enabled) return false;
+    const auto* found = findFolder(uid);
+    if (!found) return true;
+    if (!found->enabled) return false;
 
-        uid = folder->parent;
-    }
-    return true;
-}
-
-bool Document::folderWithin(Uid uid, Uid ancestor) const
-{
-    for (auto depth = folders.size() + 1; uid && depth; --depth) {
-        if (uid == ancestor) return true;
-
-        const auto* folder = findFolder(uid);
-        if (!folder) return false;
-
-        uid = folder->parent;
-    }
-    return false;
-}
-
-void Document::refreshEnabled()
-{
-    for (auto& node : prefabs) node.enabled = node.userEnabled;
-    visitFolderMembers(*this, [&](auto& node, FolderKind kind) {
-        const auto* folder = node.folder ? findFolder(node.folder) : nullptr;
-        if (folder && folder->kind != kind) node.folder = 0;
-        node.enabled = node.userEnabled && folderActive(node.folder);
+    // The folder the row sits in, if any.
+    std::optional<Uid> parent;
+    VisitOutline(*this, [&](const OutlineItem& item, Band, const OutlineItem* holder) {
+        if (item.row == RowRef{RowType::Folder, uid} && holder && holder->row.type == RowType::Folder) parent = holder->row.uid;
     });
+    return !parent || folderActive(*parent);
+}
 
-    // A nested definition follows the folder of the top-level one around it.
-    for (auto& bone : bones)
-        if (bone.owner) bone.enabled = bone.userEnabled && folderActive(rootDefinition(bone).folder);
+Band ScopeBand(PrefabScope scope)
+{
+    switch (scope) {
+    case PrefabScope::All: return Band::Prefabs;
+    case PrefabScope::Meshes: return Band::Meshes;
+    case PrefabScope::ModelGroups: return Band::ModelGroups;
+    case PrefabScope::MaterialMarkup: return Band::MaterialMarkup;
+    case PrefabScope::Lods: return Band::Lods;
+    case PrefabScope::Skeleton: return Band::Skeleton;
+    case PrefabScope::ProceduralBones: return Band::ProceduralBones;
+    case PrefabScope::Attachments: return Band::Attachments;
+    case PrefabScope::Eyeballs: return Band::FaceMarkup;
+    case PrefabScope::Hitboxes: return Band::Hitboxes;
+    case PrefabScope::Physics: return Band::Physics;
+    case PrefabScope::TextureGroups: return Band::TextureGroups;
+    case PrefabScope::Jigglebones: return Band::Jigglebones;
+    case PrefabScope::IkData: return Band::IkData;
+    case PrefabScope::BoneMarkup: return Band::BoneMarkup;
+    case PrefabScope::PhysicsShapes: return Band::PhysicsShapes;
+    }
+    return Band::Prefabs;
+}
+
+std::optional<PrefabScope> BandScope(Band band)
+{
+    for (auto scope = std::uint32_t(0); scope <= kPrefabScopeLast; ++scope)
+        if (ScopeBand(PrefabScope(scope)) == band) return PrefabScope(scope);
+    return std::nullopt;
+}
+
+std::vector<RowRef> BandRows(const Document& document, Band band)
+{
+    std::vector<RowRef> rows;
+    const auto walk = [&](const auto& self, const std::vector<OutlineItem>& items) -> void {
+        for (const auto& item : items) {
+            rows.push_back(item.row);
+            self(self, item.children);
+        }
+    };
+    walk(walk, document.outline[std::size_t(band)]);
+    return rows;
+}
+
+namespace {
+
+RowType DefinitionRow(DefinitionNode kind)
+{
+    switch (kind) {
+    case DefinitionNode::Render: return RowType::Render;
+    case DefinitionNode::BoundingBox: return RowType::BoundingBox;
+    case DefinitionNode::ViewBox: return RowType::ViewBox;
+    case DefinitionNode::LightingOrigin: return RowType::LightingOrigin;
+    }
+    return RowType::Render;
+}
+
+// Orders a node list as the tree lists its rows; a node without a row keeps its place after them.
+template<class List, class RowOf>
+void Reorder(List& list, const std::map<RowRef, std::size_t>& order, RowOf rowOf)
+{
+    const auto key = [&](const auto& node) {
+        const auto found = order.find(rowOf(node));
+        return found == order.end() ? SIZE_MAX : found->second;
+    };
+    if (std::ranges::is_sorted(list, {}, key)) return;
+
+    std::ranges::stable_sort(list, {}, key);
+}
+
+template<class List>
+void Reorder(List& list, const std::map<RowRef, std::size_t>& order, RowType type)
+{
+    Reorder(list, order, [type](const auto& node) { return RowRef{type, node.uid}; });
+}
+
+} // namespace
+
+void ApplyOutline(Document& document)
+{
+    struct Place
+    {
+        Band band = Band::Meshes;
+        std::optional<RowRef> parent;
+        bool active = true; // every folder around the row is on
+    };
+    std::map<RowRef, std::size_t> order;
+    std::map<RowRef, Place> places;
+    const auto walk = [&](const auto& self, const std::vector<OutlineItem>& items, Band band,
+                          const OutlineItem* parent, bool active) -> void {
+        for (const auto& item : items) {
+            order.emplace(item.row, order.size());
+            places.emplace(item.row, Place{band, parent ? std::optional(parent->row) : std::nullopt, active});
+
+            bool inside = active;
+            if (item.row.type == RowType::Folder) {
+                const auto* folder = document.findFolder(item.row.uid);
+                inside = active && (!folder || folder->enabled);
+            }
+            self(self, item.children, band, &item, inside);
+        }
+    };
+    for (std::size_t band = 0; band < kBandCount; ++band) walk(walk, document.outline[band], Band(band), nullptr, true);
+
+    Reorder(document.definitionNodes, order, [](const DefinitionNodeEntry& node) {
+        return RowRef{DefinitionRow(node.kind), node.uid};
+    });
+    Reorder(document.meshes, order, RowType::Mesh);
+    Reorder(document.meshEdits, order, RowType::MeshBandEdit);
+    Reorder(document.groups, order, RowType::ModelGroup);
+    Reorder(document.textureGroups, order, RowType::TextureGroup);
+    Reorder(document.materials.directories, order, RowType::MaterialPath);
+    Reorder(document.materials.renames, order, RowType::MaterialRename);
+    Reorder(document.materials.collapses, order, RowType::MaterialCollapse);
+    Reorder(document.bones, order, RowType::BoneDefinition);
+    Reorder(document.realigns, order, RowType::Realign);
+    Reorder(document.setBindPoses, order, RowType::SetBindPose);
+    Reorder(document.boneContents, order, RowType::BoneContents);
+    Reorder(document.boneFlags, order, RowType::BoneFlag);
+    Reorder(document.attachments, order, RowType::Attachment);
+    Reorder(document.eyeballs, order, RowType::Eyeball);
+    Reorder(document.eyelids, order, RowType::Eyelid);
+    Reorder(document.setFlexes, order, RowType::SetFlex);
+    Reorder(document.hitboxSets, order, RowType::HitboxSet);
+    Reorder(document.physicsNodes, order, RowType::Physics);
+    Reorder(document.boneMarkups, order, RowType::BoneMarkup);
+    Reorder(document.prefabs, order, RowType::Prefab);
+    Reorder(document.lods, order, RowType::Lod);
+    Reorder(document.folders, order, RowType::Folder);
+
+    const auto placeOf = [&](RowType type, Uid uid) -> const Place* {
+        const auto found = places.find({type, uid});
+        return found == places.end() ? nullptr : &found->second;
+    };
+    const auto follow = [&](auto& nodes, RowType type) {
+        for (auto& node : nodes) {
+            const auto* place = placeOf(type, node.uid);
+            node.enabled = node.userEnabled && (!place || place->active);
+        }
+    };
+    follow(document.meshes, RowType::Mesh);
+    follow(document.meshEdits, RowType::MeshBandEdit);
+    follow(document.groups, RowType::ModelGroup);
+    follow(document.textureGroups, RowType::TextureGroup);
+    follow(document.bones, RowType::BoneDefinition);
+    follow(document.realigns, RowType::Realign);
+    follow(document.setBindPoses, RowType::SetBindPose);
+    follow(document.boneContents, RowType::BoneContents);
+    follow(document.boneFlags, RowType::BoneFlag);
+    follow(document.attachments, RowType::Attachment);
+    follow(document.hitboxSets, RowType::HitboxSet);
+    follow(document.physicsNodes, RowType::Physics);
+    follow(document.boneMarkups, RowType::BoneMarkup);
+    follow(document.prefabs, RowType::Prefab);
+
+    for (auto& bone : document.bones) {
+        const auto* place = placeOf(RowType::BoneDefinition, bone.uid);
+        const bool nested = place && place->parent && place->parent->type == RowType::BoneDefinition;
+        bone.owner = nested ? place->parent->uid : 0;
+    }
+    for (auto& node : document.meshEdits)
+        if (const auto* place = placeOf(RowType::MeshBandEdit, node.uid)) node.boneMarkup = place->band == Band::BoneMarkup;
+    for (auto& node : document.prefabs) {
+        if (node.kind != PrefabKind::Assembly) continue;
+
+        if (const auto* place = placeOf(RowType::Prefab, node.uid))
+            node.scope = BandScope(place->band).value_or(PrefabScope::All);
+    }
 }
 
 const BoneDefinition* Document::findBoneDefinition(Uid uid) const

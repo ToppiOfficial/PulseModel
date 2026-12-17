@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <compare>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -29,9 +30,9 @@ namespace pulse::mdlasm {
 
 namespace limits = pulse::limits;
 
-inline constexpr int kFormatVersion = 25;
-// The oldest format read, the first official one; Studio mirrors it as CompilerOldestFormat (assembly.cpp).
-inline constexpr std::uint32_t kOldestFormat = 25;
+// The only format read; Studio converts older files when it opens them and mirrors this as CompilerOldestFormat
+// (assembly.cpp).
+inline constexpr int kFormatVersion = 27;
 
 using Uid = std::uint64_t;
 
@@ -139,19 +140,18 @@ struct MeshEntry
     Uid source = 0;
     bool enabled = true; // a disabled mesh is kept but not built
     RenderMeshEdit edit;
-    Uid folder = 0;
     bool userEnabled = true;
     float importScale = 1; // scales the source before $scale
 };
 
-// A Mesh Edit or Skeleton Edit in the Meshes band or a mesh folder instead of under one mesh. It edits every mesh
-// listed before it in MeshOrder, after that mesh's own blocks.
+// A Mesh Edit or Skeleton Edit in the Meshes band instead of under one mesh. It edits every mesh listed before it in
+// MeshOrder, after that mesh's own blocks.
 struct MeshEditNode : MeshEditBlock
 {
-    Uid folder = 0;
     bool userEnabled = true;
-    // How many meshes of its folder (or the band) the Outliner lists before it; ties keep list order.
-    std::uint32_t position = 0;
+    // A Skeleton Edit in the Bone Markup category: it runs on every source of the compile after the Meshes edits.
+    // Follows the band the node sits in (ApplyOutline).
+    bool boneMarkup = false;
 };
 
 // One choice of a body group: the render meshes it draws (fused when several), or blank when none. An empty
@@ -169,7 +169,6 @@ struct ModelGroup
     std::string name;
     bool enabled = true; // a disabled group is kept but not built
     std::vector<ModelGroupChoice> choices;
-    Uid folder = 0;
     bool userEnabled = true;
 };
 
@@ -188,7 +187,6 @@ struct TextureGroup
     std::string name;
     bool enabled = true;
     std::vector<MaterialRule> replacements;
-    Uid folder = 0;
     bool userEnabled = true;
 };
 
@@ -231,7 +229,6 @@ struct BoneDefinition
     Uid owner = 0;
     // False for a definition Studio has no pose for; it cannot compile.
     bool poseSet = true;
-    Uid folder = 0;
     bool userEnabled = true;
 
     bool targetsBone() const { return enabled && !bone.empty(); }
@@ -244,7 +241,6 @@ struct RealignNode
     std::string name, bone;
     bool enabled = true;
     compile::BoneRealignEdit edit;
-    Uid folder = 0;
     bool userEnabled = true;
 
     bool targetsBone() const { return enabled && !bone.empty(); }
@@ -271,7 +267,6 @@ struct SetBindPoseNode
     bool meshOnly = false;
     std::vector<BindPoseBone> bones;
     bool enabled = true;
-    Uid folder = 0;
     bool userEnabled = true;
 };
 
@@ -284,7 +279,6 @@ struct BoneFlagNode
     std::string bone;
     BoneFlag kind = BoneFlag::BoneMerge;
     bool enabled = true;
-    Uid folder = 0;
     bool userEnabled = true;
 
     bool targetsBone() const { return enabled && !bone.empty(); }
@@ -298,7 +292,6 @@ struct BoneContentsNode
     std::string bone;
     std::int32_t contents = 1;
     bool enabled = true;
-    Uid folder = 0;
     bool userEnabled = true;
 
     bool targetsBone() const { return enabled && !bone.empty(); }
@@ -312,7 +305,6 @@ struct Attachment
     bool enabled = true;
     bool absolute = false, rigid = false, worldAlign = false, anglesSet = false;
     bool declare = false; // a Declare Attachment: `$declareattachment` of `name`, no point of its own
-    Uid folder = 0;
     bool userEnabled = true;
 };
 
@@ -384,7 +376,6 @@ struct HitboxSet
     std::string name;
     bool enabled = true;
     std::vector<Hitbox> boxes;
-    Uid folder = 0;
     bool userEnabled = true;
 };
 
@@ -449,7 +440,6 @@ struct PhysicsNode
     std::string name;
     bool enabled = true;
     std::variant<PhysicsShape, PhysicsJoint, PhysicsBody, PhysicsPair> value;
-    Uid folder = 0;
     bool userEnabled = true;
 
     bool isShape() const { return std::holds_alternative<PhysicsShape>(value); }
@@ -581,7 +571,6 @@ struct BoneMarkupNode
     std::string bone;
     bool enabled = true;
     std::variant<JiggleSettings, ProceduralSettings, IkSettings> value;
-    Uid folder = 0;
     bool userEnabled = true;
 
     BoneMarkupKind kind() const { return BoneMarkupKind(value.index()); }
@@ -615,9 +604,6 @@ inline PrefabScope MarkupScope(const BoneMarkupNode& node)
 // Where a Prefabs-band Assembly entry's nodes go in every category: after the model's own nodes or before them.
 enum class PrefabImportType : std::uint32_t { Last, First };
 
-// The position of a category prefab listed after every node.
-inline constexpr std::uint32_t kPrefabAtEnd = UINT32_MAX;
-
 // $renamehboxset on a Joints entry: a hitbox set of its file imported under another name.
 struct HitboxSetRename
 {
@@ -638,12 +624,9 @@ struct PrefabNode
     std::vector<HitboxSetRename> hitboxSetRenames;
     // Assembly only: the file, relative to the folder of the file holding this node, with forward slashes.
     std::string path;
+    // Assembly only: the category it imports, which is the band it sits in (ApplyOutline).
     PrefabScope scope = PrefabScope::All;
-    Uid folder = 0;
     bool userEnabled = true;
-    // Category Assembly entries: how many of the parent's nodes are listed before this one, folders and prefabs aside.
-    // Its imports take the same spot among them.
-    std::uint32_t position = kPrefabAtEnd;
     // Prefabs-band Assembly entries only.
     PrefabImportType importType = PrefabImportType::Last;
 
@@ -757,59 +740,51 @@ struct FlexSplit
 };
 
 
-enum class FolderKind : std::uint32_t
-{
-    Mesh, ModelGroup, BoneDefinition, Attachment, HitboxSet, Physics, ProceduralBone, TextureGroup, Jigglebone,
-    IkData, BoneMarkup, PhysicsShape
-};
-inline constexpr std::uint32_t kFolderKindLast = std::uint32_t(FolderKind::PhysicsShape);
-
-inline FolderKind PhysicsFolderKind(const PhysicsNode& node)
-{
-    return node.isShape() ? FolderKind::PhysicsShape : FolderKind::Physics;
-}
-
-inline FolderKind MarkupFolderKind(const BoneMarkupNode& node)
-{
-    switch (node.kind()) {
-    case BoneMarkupKind::Jiggle: return FolderKind::Jigglebone;
-    case BoneMarkupKind::Procedural: return FolderKind::ProceduralBone;
-    case BoneMarkupKind::Ik: return FolderKind::IkData;
-    }
-    return FolderKind::ProceduralBone;
-}
-
-// The folders an Assembly prefab of this scope can sit in; none for bands without folders.
-inline std::optional<FolderKind> PrefabFolderKind(PrefabScope scope)
-{
-    switch (scope) {
-    case PrefabScope::Meshes: return FolderKind::Mesh;
-    case PrefabScope::ModelGroups: return FolderKind::ModelGroup;
-    case PrefabScope::TextureGroups: return FolderKind::TextureGroup;
-    case PrefabScope::Skeleton: return FolderKind::BoneDefinition;
-    case PrefabScope::BoneMarkup: return FolderKind::BoneMarkup;
-    case PrefabScope::ProceduralBones: return FolderKind::ProceduralBone;
-    case PrefabScope::IkData: return FolderKind::IkData;
-    case PrefabScope::Jigglebones: return FolderKind::Jigglebone;
-    case PrefabScope::Attachments: return FolderKind::Attachment;
-    case PrefabScope::Hitboxes: return FolderKind::HitboxSet;
-    case PrefabScope::Physics: return FolderKind::Physics;
-    case PrefabScope::PhysicsShapes: return FolderKind::PhysicsShape;
-    default: return std::nullopt;
-    }
-}
-
+// An Outliner folder. It holds rows of any category and never decides one: a node's category is the band it sits in.
 struct Folder
 {
     Uid uid = 0;
     std::string name;
-    FolderKind kind = FolderKind::Mesh;
     bool enabled = true;
-    Uid parent = 0;
-    // How many of the parent's member nodes the Outliner lists before this folder; orders Assembly prefabs.
-    std::uint32_t position = 0;
 };
 
+// The Outliner's categories, as Studio stores them (document.h Band).
+enum class Band : std::uint32_t
+{
+    ModelDefinition, Meshes, ModelGroups, TextureGroups, MaterialMarkup, Lods, Skeleton, BoneMarkup, ProceduralBones,
+    Jigglebones, IkData, Attachments, FaceMarkup, Hitboxes, PhysicsShapes, Physics, Prefabs
+};
+inline constexpr std::uint32_t kBandLast = std::uint32_t(Band::Prefabs);
+inline constexpr std::size_t kBandCount = kBandLast + 1;
+
+// An Outliner row type, as Studio stores it (document.h RowType).
+enum class RowType : std::uint32_t
+{
+    Render, BoundingBox, ViewBox, LightingOrigin, Mesh, MeshEdit, MeshBandEdit, ModelGroup, TextureGroup, MaterialPath,
+    MaterialRename, MaterialCollapse, BoneDefinition, Realign, RetiredHierarchy, BoneContents, Attachment, Eyeball,
+    Eyelid, HitboxSet, Hitbox, Physics, BoneMarkup, Trigger, HitboxRename, Prefab, Lod, Folder, BoneFlag, SetFlex, SetBindPose
+};
+inline constexpr std::uint32_t kRowTypeLast = std::uint32_t(RowType::SetBindPose);
+
+struct RowRef
+{
+    RowType type = RowType::Mesh;
+    Uid uid = 0;
+
+    auto operator<=>(const RowRef&) const = default;
+};
+
+// One row of the Outliner tree and the rows under it. Child nodes a node owns (Mesh Edits of a mesh, Hitboxes,
+// Hitbox Set renames) are in its own data, never rows of the tree.
+struct OutlineItem
+{
+    RowRef row;
+    std::vector<OutlineItem> children;
+};
+
+// The band of an Assembly prefab of this scope, and back; ModelDefinition holds none.
+Band ScopeBand(PrefabScope scope);
+std::optional<PrefabScope> BandScope(Band band);
 
 using AnimCommand = compile::CompileInput::InAnim::InCmd;
 using AnimIkRule = compile::CompileInput::InIkRule;
@@ -1047,6 +1022,8 @@ struct Document
     std::vector<AnimNode> animNodes;
     std::vector<AnimLink> animLinks;
     std::vector<AnimPoseParameter> poseParameters;
+    // The Outliner tree, one list per band. The node lists above follow its order (ApplyOutline).
+    std::array<std::vector<OutlineItem>, kBandCount> outline;
     std::vector<Folder> folders;
     // Indexed by InheritCategory.
     std::array<CategoryInherit, kInheritCategoryCount> inherits;
@@ -1075,8 +1052,6 @@ struct Document
     // Set by MergePrefabs: the prefab files merged in, kept for the sources they embed, which stay in their file.
     std::vector<std::shared_ptr<const Document>> prefabFiles;
     std::map<Uid, const SourceFile*> inheritedSources; // by the uid the merged nodes reference, nested ones included
-    // Set by MergePrefabs: MeshOrder of the merged document.
-    std::optional<std::vector<Uid>> mergedMeshOrder;
 
     // Also finds the sources inherited from prefab files.
     const SourceFile* findSource(Uid uid) const;
@@ -1085,7 +1060,6 @@ struct Document
     const Folder* findFolder(Uid uid) const;
     const FlexNode* findFlexNode(Uid uid) const;
     const AnimNode* findAnimNode(Uid uid) const;
-    bool folderWithin(Uid folder, Uid ancestor) const;
     HitboxSet* findHitboxSet(Uid uid);
     const BoneDefinition* findBoneDefinition(Uid uid) const;
     // The top-level definition `bone` sits in, or `bone` itself.
@@ -1094,43 +1068,43 @@ struct Document
     const std::string& definedParent(const BoneDefinition& bone) const;
     // Every definition after the ones around it, otherwise in list order. A definition in a loop is left out.
     std::vector<const BoneDefinition*> definitionOrder() const;
+    // False when the folder or one it sits in is switched off.
     bool folderActive(Uid folder) const;
-    // Sets every node's `enabled` from its own switch and its folders'.
-    void refreshEnabled();
 };
 
 // Reads an .mdlasm. Throws std::runtime_error with a plain message when the file cannot be used.
 Document LoadDocument(const std::string& path);
 
-// Calls `visit` for every mesh and Meshes band edit; within each folder in Outliner order, where an edit follows the
-// first `position` meshes of its folder (Studio visitMeshBand).
-template<class Doc, class Visit>
-void VisitMeshBand(Doc& document, Visit&& visit)
+// Calls `visit(item, band, parent)` for every row in Outliner order, a row before the rows under it; `parent` is null at
+// the top of a band (Studio visitOutline).
+template<class Visit>
+void VisitOutline(const Document& document, Visit&& visit)
 {
-    auto& edits = document.meshEdits;
-    std::vector<char> visited(edits.size());
-    const auto visitEdits = [&](Uid folder, std::uint32_t meshesBefore) {
-        for (std::size_t i = 0; i < edits.size(); ++i) {
-            if (visited[i] || edits[i].folder != folder || edits[i].position > meshesBefore) continue;
-            visited[i] = true;
-            visit(edits[i]);
+    const auto walk = [&](const auto& self, const std::vector<OutlineItem>& items, Band band,
+                          const OutlineItem* parent) -> void {
+        for (const auto& item : items) {
+            visit(item, band, parent);
+            self(self, item.children, band, &item);
         }
     };
-
-    std::map<Uid, std::uint32_t> meshCounts;
-    for (auto& mesh : document.meshes) {
-        auto& count = meshCounts[mesh.folder];
-        visitEdits(mesh.folder, count);
-        visit(mesh);
-        ++count;
-    }
-    for (std::size_t i = 0; i < edits.size(); ++i)
-        if (!visited[i]) visit(edits[i]);
+    for (std::size_t band = 0; band < kBandCount; ++band) walk(walk, document.outline[band], Band(band), nullptr);
 }
 
-// The meshes and Meshes band edits in the order they apply, as the Outliner lists them with folders expanded and each
-// Assembly prefab's at its spot (Studio meshBandOrder).
+// Every row of a band in Outliner order, the rows under each row expanded (Studio bandRows).
+std::vector<RowRef> BandRows(const Document& document, Band band);
+
+// Sets the node lists from the tree: each list in Outliner order, the owner of nested definitions, the category of
+// Meshes band edits and Assembly prefabs, and every node's `enabled` from its own switch and its folders' (Studio
+// applyOutline).
+void ApplyOutline(Document& document);
+
+// The meshes and Meshes band edits in the order they apply: the Meshes band as the Outliner lists it, folders expanded,
+// with each Assembly prefab's at its spot once merged (Studio meshBandOrder).
 std::vector<Uid> MeshOrder(const Document& document);
+
+// The Skeleton Edits of the Bone Markup category in Outliner order, disabled ones included (Studio
+// boneMarkupSkeletonEdits).
+std::vector<const MeshEditNode*> BoneMarkupSkeletonEdits(const Document& document);
 
 } // namespace pulse::mdlasm
 

@@ -458,6 +458,21 @@ bool Meshes(Load& l) {
     return true;
 }
 
+// The Bone Markup Skeleton Edits; Compile runs them on every source after the Meshes edits.
+bool SourceSkeletonEdits(Load& l) {
+    for (const md::MeshEditNode* node : md::BoneMarkupSkeletonEdits(l.d)) {
+        if (!node->enabled) continue;
+
+        const auto name = node->editorName.empty() ? std::string() : " " + Quoted(node->editorName);
+        const int line = l.Node("Bone Markup: Skeleton Edit" + name);
+        auto& edit = l.c.in.sourceSkeletonEdits.emplace_back();
+        edit.operations = node->skeletonOperations;
+        for (auto& op : edit.operations) op.line = line;
+        edit.label = l.c.nodeLabels[static_cast<size_t>(line)];
+    }
+    return true;
+}
+
 bool Groups(Load& l) {
     Ctx& c = l.c;
     for (const md::ModelGroup& group : l.d.groups) {
@@ -1407,6 +1422,7 @@ constexpr Pass kPasses[] = {
     BoneFlags,
     BoneContents,
     Meshes,
+    SourceSkeletonEdits,
     Groups,
     Lods,
     MaterialRenames,

@@ -1840,6 +1840,43 @@ bool EnforceHierarchy(Ctx& ctx, std::string* err) {
 }
 
 // ---------------------------------------------------------------------------
+// ApplySourceSkeletonEdits: the same skeleton edits on every loaded source, so a bone they remove is gone from the
+// meshes, animations and collision alike and nothing a source still holds brings it back. A step no source
+// reached warns once, like a .mdlasm Meshes band edit.
+// ---------------------------------------------------------------------------
+bool ApplySourceSkeletonEdits(Ctx& ctx, std::string* err) {
+    for (const auto& edit : ctx.in->sourceSkeletonEdits) {
+        std::vector<char> reached(edit.operations.size(), 0);
+        for (auto& sp : ctx.in->sources) {
+            src::Source& source = *sp;
+            if (source.numbones == 0)
+                continue;
+
+            std::vector<char> sourceReached;
+            std::string editError;
+            int errorLine = 0;
+            if (!src::ApplyEditSkeleton(source, edit.operations, &editError, &errorLine, &sourceReached)) {
+                if (err) *err = edit.label + ": " + editError;
+                return false;
+            }
+            for (size_t i = 0; i < reached.size(); ++i)
+                reached[i] |= sourceReached[i];
+        }
+
+        for (size_t i = 0; i < reached.size(); ++i) {
+            const auto& op = edit.operations[i];
+            if (reached[i] || op.ignoreSelectWarn)
+                continue;
+
+            const std::string text = src::EditSkeletonMissWarning(op);
+            if (!text.empty())
+                pulse::diag::WarnAt({}, edit.label + ": " + text);
+        }
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
 // BuildGlobalBonetable + BuildGlobalBoneToPose
 // ---------------------------------------------------------------------------
 bool BuildGlobalBonetable(Ctx& ctx, std::string* err) {
@@ -11813,6 +11850,13 @@ bool Compile(CompileInput& input, CompiledModel& out, std::string* err) {
         }
     }
     { PULSE_TIME_PASS("LoadLodSources"); LoadLodSources(ctx); }
+
+    // Before the bind pose bake and the bone pipeline, so $alwayscollapse and the cull see the edited skeleton.
+    {
+        PULSE_TIME_PASS("ApplySourceSkeletonEdits");
+        if (!ApplySourceSkeletonEdits(ctx, err))
+            return false;
+    }
 
     // bone pipeline (RemapBones) ---- $setbindpose / $setflex bake into the rest mesh first, so an
     // archetype that collapses the skeleton collapses the already-posed geometry
