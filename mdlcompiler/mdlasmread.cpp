@@ -530,6 +530,26 @@ PrefabNode readPrefab(core::BinaryReader& in)
     return node;
 }
 
+// A Trigger row of a Driver procedural bone: the fields the bone's record would spread over its own.
+ProceduralTrigger readTrigger(core::BinaryReader& in)
+{
+    ProceduralTrigger trigger;
+    trigger.tolerance = in.read<float>();
+    trigger.driverAngles = readVector(in);
+    trigger.helperAngles = readVector(in);
+    trigger.helperPosition = readVector(in);
+    trigger.enabled = in.read<bool>();
+    trigger.kind = readEnum<TriggerKind>(in, std::uint32_t(TriggerKind::Twist));
+    trigger.twistAxis = readEnum<TwistAxis>(in, std::uint32_t(TwistAxis::Z));
+    trigger.twistAngle = in.read<float>();
+    if (!std::isfinite(trigger.twistAngle)) throw std::runtime_error("Invalid twist angle.");
+    trigger.invertHelperTwist = in.read<bool>();
+    for (auto remaining = in.count(6 * sizeof(float)); remaining; --remaining)
+        trigger.additionalPoses.push_back({readVector(in), readVector(in)});
+    trigger.twistHelpers = in.read<bool>();
+    return trigger;
+}
+
 HitboxSetRename readHitboxRename(core::BinaryReader& in)
 {
     HitboxSetRename rename;
@@ -1260,6 +1280,12 @@ MaterialRuleNode readMaterialRule(core::BinaryReader& in)
     return node;
 }
 
+// A row saved where its node type does not belong.
+struct Mismatch : std::runtime_error
+{
+    Mismatch() : std::runtime_error("Mismatch node struct: a row sits where its node type does not belong.") {}
+};
+
 // Reads a count-prefixed list of records. A record that fails stops the compile: Studio writes only
 // valid data, so a bad record means the file is not one it saved.
 template<class Parse>
@@ -1270,6 +1296,8 @@ void readRecords(core::BinaryReader& in, const char* area, Parse&& parse)
         const auto bytes = in.text();
         try {
             core::parseRecord(bytes, parse);
+        } catch (const Mismatch&) {
+            throw;
         } catch (const std::exception& error) {
             throw std::runtime_error(std::string("The ") + area + " entry " + std::to_string(index + 1) +
                                      " cannot be read (" + error.what() + "). Open and save it in PulseStudio.");
@@ -1317,7 +1345,8 @@ public:
 
             auto children = items(record, row);
             if (owned(type)) {
-                if (!children.empty()) throw std::runtime_error("A child node holds rows.");
+                // A row under a child node sits where its type does not belong.
+                if (!children.empty()) throw Mismatch();
                 return;
             }
             result.push_back({*row, std::move(children)});
@@ -1328,7 +1357,7 @@ public:
 private:
     static bool owned(RowType type)
     {
-        return type == RowType::MeshEdit || type == RowType::Hitbox || type == RowType::HitboxRename;
+        return type == RowType::MeshEdit || type == RowType::Hitbox || type == RowType::Trigger || type == RowType::HitboxRename;
     }
 
     template<class List, class Node>
@@ -1341,12 +1370,12 @@ private:
         return row;
     }
 
-    // Owned child nodes join the node above them.
+    // Owned child nodes join the node above them; one outside an owner of its type is a mismatch.
     template<class Owner>
     Owner& owner(std::vector<Owner>& list, const std::optional<RowRef>& parent, RowType type)
     {
         auto* found = parent && parent->type == type ? findNode(list, parent->uid) : nullptr;
-        if (!found) throw std::runtime_error("A child node sits outside its owner.");
+        if (!found) throw Mismatch();
         return *found;
     }
 
@@ -1403,7 +1432,7 @@ private:
         case RowType::Prefab: return push(d.prefabs, type, readPrefab(in));
         case RowType::HitboxRename: {
             auto& prefab = owner(d.prefabs, parent, RowType::Prefab);
-            if (prefab.kind != PrefabKind::Joints) throw std::runtime_error("A rename sits outside a Joints prefab.");
+            if (prefab.kind != PrefabKind::Joints) throw Mismatch();
             auto rename = readHitboxRename(in);
             claim(rename.uid);
             prefab.hitboxSetRenames.push_back(std::move(rename));
@@ -1411,7 +1440,14 @@ private:
         }
         case RowType::Lod: return push(d.lods, type, readLod(in));
         case RowType::Folder: return push(d.folders, type, readFolder(in));
-        case RowType::Trigger:
+        case RowType::Trigger: {
+            auto& bone = owner(d.boneMarkups, parent, RowType::BoneMarkup);
+            auto* procedural = std::get_if<ProceduralSettings>(&bone.value);
+            if (!procedural || procedural->mode != ProceduralMode::Driver) throw Mismatch();
+
+            procedural->triggers.push_back(readTrigger(in));
+            return {type, 0};
+        }
         case RowType::RetiredHierarchy: break;
         }
         throw std::runtime_error("Invalid Outliner row.");
@@ -1498,14 +1534,14 @@ bool BelongsIn(const Document& document, const RowRef& row, Band band)
     }
 }
 
-// Studio refuses to compile a row sitting where its node type does not belong; such a file is not one it saved.
+// A row sitting where its node type does not belong cannot compile.
 void RequireFit(const Document& document)
 {
     VisitOutline(document, [&](const OutlineItem& item, Band band, const OutlineItem* parent) {
         bool fits = BelongsIn(document, item.row, band);
         if (parent && parent->row.type != RowType::Folder)
             fits = parent->row.type == RowType::BoneDefinition && item.row.type == RowType::BoneDefinition;
-        if (!fits) throw std::runtime_error("Mismatch node struct. Open it in PulseStudio and move the row back.");
+        if (!fits) throw Mismatch();
     });
 }
 
