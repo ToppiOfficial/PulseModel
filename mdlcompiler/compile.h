@@ -192,6 +192,14 @@ struct JiggleBone {
     float boingAmplitude = 0.0f;
 };
 
+// A .mdlasm Jigglebone Chain Optimize node: the jigglebones it holds, each chain of them reduced to
+// `outputBones` bones (jigglechains.h). `label` names the node in messages.
+struct JiggleChainScope {
+    std::string label;
+    int outputBones = 1;
+    std::vector<std::string> bones;
+};
+
 // one `triggerlist` entry. Everything here is already RADIANS/quaternions - the loader converts the
 // authored degrees.
 struct ProceduralBoneTrigger {
@@ -1268,6 +1276,8 @@ struct CompileInput {
 
     // skeleton/jigglebonelist ($jigglebone)
     std::vector<JiggleBone> jigglebones;
+    // .mdlasm Jigglebone Chain Optimize nodes, applied after the bind pose bake
+    std::vector<JiggleChainScope> jiggleChainScopes;
     // animconstraintlist ($driverbone / VRD quatinterp helpers)
     std::vector<ProceduralBone> proceduralbones;
     // aim-at helpers ($driveraimat / VRD <aimconstraint>)

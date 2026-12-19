@@ -1,12 +1,12 @@
 # mdlcompiler - the single portable executable.
 
 add_executable(mdlcompiler main.cpp api.h dmxloader.cpp dmxvalidate.cpp dmxrig.cpp smdloader.cpp
-               fbxloader.cpp meshedit.cpp simplify.cpp skeletonedit.cpp compile.cpp facemarkup.cpp rename.cpp
+               fbxloader.cpp meshedit.cpp simplify.cpp skeletonedit.cpp jigglechains.cpp compile.cpp facemarkup.cpp rename.cpp
                flexreg.cpp qcloader.cpp writemdl.cpp writevtx.cpp writephy.cpp
                mdlasmfile.cpp mdlasmread.cpp mdlasmload.cpp mdlasmflex.cpp mdlasmanim.cpp mdlasmprefab.cpp)
 
 # Each tool owns its own version; there is no project-wide one.
-set(TOOL_VERSION 1.76.3)
+set(TOOL_VERSION 1.78.0)
 string(REPLACE "." "," TOOL_VERSION_COMMA "${TOOL_VERSION}")
 target_compile_definitions(mdlcompiler PRIVATE PULSEMODEL_VERSION="${TOOL_VERSION}")
 

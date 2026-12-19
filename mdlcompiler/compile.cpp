@@ -25,6 +25,7 @@
 #include <utility>
 
 #include "dmxloader.h"
+#include "jigglechains.h"
 #include "meshoptimizer.h" // decimatemodel / decimateallmodel
 #include "minicollision.h"
 #include "vhacd_hull.h" // convex decomposition, for PhysicsShapeFromRender
@@ -1710,16 +1711,17 @@ void InsertPredefinedBones(Ctx& ctx, bool bUnlocked) {
 
 // Re-expresses procedural triggers/poses in a new parent's frame. L = inv(newParent) * oldParent
 // (both boneToPose), so world placement is unchanged. `isAuthoredParent(namedParent, childName,
-// strict)` says whether that child's authored data is relative to the parent being replaced.
+// strict)` says whether that child's authored data is relative to the parent being replaced. Without
+// `inBoneTable` it runs before the bone table exists, on every entry.
 template <typename IsAuthoredParent>
 void ReframeProceduralData(CompiledModel& m, const matrix3x4& L, const std::string& newparent,
-                           IsAuthoredParent isAuthoredParent) {
+                           IsAuthoredParent isAuthoredParent, bool inBoneTable = true) {
     Quaternion lq;
     Vector3 lpos;
     pm::MatrixAngles(L, lq, lpos);
 
     for (ProceduralBone& pb : m.proceduralbones) {
-        if (FindProcBone(m, pb.helpername, pb.strictName) == -1)
+        if (inBoneTable && FindProcBone(m, pb.helpername, pb.strictName) == -1)
             continue;
         if (isAuthoredParent(pb.driverparentname, pb.drivername, pb.strictName)) {
             for (ProceduralBoneTrigger& tr : pb.triggers) {
@@ -1749,7 +1751,7 @@ void ReframeProceduralData(CompiledModel& m, const matrix3x4& L, const std::stri
     }
 
     for (AimAtBone& ab : m.aimatbones) {
-        if (FindProcBone(m, ab.bonename, ab.strictName) == -1)
+        if (inBoneTable && FindProcBone(m, ab.bonename, ab.strictName) == -1)
             continue;
         if (!isAuthoredParent(ab.parentname, ab.bonename, ab.strictName))
             continue;
@@ -1873,6 +1875,155 @@ bool ApplySourceSkeletonEdits(Ctx& ctx, std::string* err) {
                 pulse::diag::WarnAt({}, edit.label + ": " + text);
         }
     }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// OptimizeJiggleChains: .mdlasm Jigglebone Chain Optimize (jigglechains.h). It runs after the bind pose bake, so the
+// chains are found on the final rest skeleton, and before the bone table, so a removed bone is gone from every
+// source. What hangs from a moved bone keeps its place; a reference that cannot follow it stops the compile.
+// ---------------------------------------------------------------------------
+std::string JiggleChainReferenceProblem(const Ctx& ctx, const src::JiggleChainPlan& plan) {
+    const CompileInput& in = *ctx.in;
+    const CompiledModel& m = *ctx.out;
+    const auto removed = [&](const std::string& bone) { return !bone.empty() && plan.Removes(bone); };
+    const auto problem = [](const std::string& what, const std::string& bone) {
+        return what + " names bone \"" + bone + "\", which Jigglebone Chain Optimize removes";
+    };
+
+    for (const HitboxSet& set : in.hitboxsets)
+        for (const HitBox& box : set.hitboxes)
+            if (removed(box.bonename)) return problem("a hitbox", box.bonename);
+    for (const IkChain& chain : in.ikchains)
+        if (removed(chain.bonename)) return problem("IK chain \"" + chain.name + "\"", chain.bonename);
+    for (const Eyeball& eyeball : in.eyeballs)
+        if (removed(eyeball.bonename)) return problem("eyeball \"" + eyeball.name + "\"", eyeball.bonename);
+    for (const Mouth& mouth : in.mouths)
+        if (removed(mouth.bonename)) return problem("a mouth", mouth.bonename);
+    for (const ImportBone& bone : in.importbones) {
+        if (removed(bone.name)) return problem("a bone definition", bone.name);
+        if (removed(bone.parent)) return problem("bone definition \"" + bone.name + "\"", bone.parent);
+    }
+    for (const BoneMarkup& markup : in.bonemarkups)
+        if (removed(markup.name)) return problem("a bone flag or realign", markup.name);
+    for (const std::string& bone : in.alwaysCollapse)
+        if (removed(bone)) return problem("an always collapse flag", bone);
+    for (const auto& [bone, contents] : in.jointContents)
+        if (removed(bone)) return problem("bone contents", bone);
+    for (const auto& [bone, surfaceProp] : in.jointSurfaceProps)
+        if (removed(bone)) return problem("a bone surface property", bone);
+    for (const PhysicsJoint& joint : in.physJoints)
+        if (removed(joint.bonename)) return problem("a physics joint", joint.bonename);
+    for (const PhysicsMarkup& body : in.physMarkups)
+        if (removed(body.bonename)) return problem("a physics body", body.bonename);
+    for (const PhysicsCollidePair& pair : in.physCollidePairs) {
+        if (removed(pair.a)) return problem("a physics collision pair", pair.a);
+        if (removed(pair.b)) return problem("a physics collision pair", pair.b);
+    }
+    for (const BoneFlexDriver& driver : m.boneflexdrivers)
+        if (removed(driver.bonename)) return problem("a bone flex driver", driver.bonename);
+    for (const ProceduralBone& pb : m.proceduralbones) {
+        if (removed(pb.helpername)) return problem("a procedural bone", pb.helpername);
+        if (removed(pb.drivername)) return problem("procedural bone \"" + pb.helpername + "\"'s driver", pb.drivername);
+    }
+    for (const AimAtBone& ab : m.aimatbones) {
+        if (removed(ab.bonename)) return problem("an aim-at bone", ab.bonename);
+        if (removed(ab.aimname)) return problem("aim-at bone \"" + ab.bonename + "\"'s target", ab.aimname);
+    }
+    return {};
+}
+
+// Attachments, physics primitives and procedural data on a moved bone move onto the bone that carries it now, in
+// the same place: the offset takes them from the old frame to the new one.
+void MoveJiggleChainReferences(Ctx& ctx, const src::JiggleChainPlan& plan) {
+    CompiledModel& m = *ctx.out;
+
+    for (Attachment& att : m.attachments) {
+        const auto* moved = att.bonename.empty() ? nullptr : plan.Find(att.bonename);
+        if (!moved) continue;
+
+        // Absolute attachments sit in model space; vertex-averaged ones keep their model-space offset.
+        if (!(att.type & kAttachIsAbsolute)) {
+            const matrix3x4 local = pm::ConcatTransforms(moved->offset, att.local);
+            if (att.HasVertexSelectors()) {
+                for (int row = 0; row < 3; ++row)
+                    for (int column = 0; column < 3; ++column)
+                        att.local.m[row][column] = local.m[row][column];
+            } else {
+                att.local = local;
+            }
+        }
+        att.bonename = moved->bone;
+    }
+
+    for (PhysicsShape& shape : ctx.in->physShapes) {
+        if (const auto* moved = shape.parentBone.empty() ? nullptr : plan.Find(shape.parentBone)) {
+            for (Vector3& point : shape.primitivePoints)
+                point = pm::VectorTransform(point, moved->offset);
+            shape.parentBone = moved->bone;
+        }
+
+        std::vector<std::string> extra;
+        for (const std::string& bone : shape.extraSkinnedBones) {
+            const auto* moved = plan.Find(bone);
+            const std::string& now = moved ? moved->bone : bone;
+            const auto same = [&](const std::string& other) { return _stricmp(other.c_str(), now.c_str()) == 0; };
+            if (!same(shape.parentBone) && std::none_of(extra.begin(), extra.end(), same))
+                extra.push_back(now);
+        }
+        shape.extraSkinnedBones = std::move(extra);
+    }
+
+    // Procedural bones hanging from a moved bone are authored against its old frame.
+    for (const auto& [key, children] : plan.children) {
+        const auto& moved = plan.moved.at(key);
+        const auto isAuthoredParent = [&](const std::string& named, const std::string& child, bool) {
+            if (!named.empty())
+                return _stricmp(named.c_str(), key.c_str()) == 0;
+            return std::any_of(children.begin(), children.end(), [&](const std::string& bone) {
+                return _stricmp(bone.c_str(), child.c_str()) == 0;
+            });
+        };
+        ReframeProceduralData(m, moved.offset, moved.bone, isAuthoredParent, false);
+    }
+}
+
+bool OptimizeJiggleChains(Ctx& ctx, std::string* err) {
+    if (ctx.in->jiggleChainScopes.empty())
+        return true;
+    CompiledModel& m = *ctx.out;
+
+    std::vector<const src::Source*> sources;
+    for (const auto& sp : ctx.in->sources)
+        sources.push_back(sp.get());
+    src::JiggleChainPlan plan;
+    if (!src::PlanJiggleChains(sources, ctx.in->jiggleChainScopes, m.jigglebones, plan, err))
+        return false;
+    for (const auto& note : plan.warnings)
+        pulse::diag::WarnAt({}, note.text);
+    if (plan.chains.empty())
+        return true;
+
+    if (const std::string problem = JiggleChainReferenceProblem(ctx, plan); !problem.empty()) {
+        if (err) *err = problem;
+        return false;
+    }
+
+    for (auto& sp : ctx.in->sources) {
+        const auto operations = src::JiggleChainOperations(*sp, plan);
+        if (operations.empty())
+            continue;
+
+        std::string editError;
+        int errorLine = 0;
+        if (!src::ApplyEditSkeleton(*sp, operations, &editError, &errorLine)) {
+            if (err) *err = "Jigglebone Chain Optimize: " + editError;
+            return false;
+        }
+    }
+
+    src::RetuneJiggleChains(plan, m.jigglebones);
+    MoveJiggleChainReferences(ctx, plan);
     return true;
 }
 
@@ -11863,6 +12014,11 @@ bool Compile(CompileInput& input, CompiledModel& out, std::string* err) {
     {
         PULSE_TIME_PASS("ApplyBindPoseBake");
         if (!ApplyBindPoseBake(ctx, err))
+            return false;
+    }
+    {
+        PULSE_TIME_PASS("OptimizeJiggleChains");
+        if (!OptimizeJiggleChains(ctx, err))
             return false;
     }
 

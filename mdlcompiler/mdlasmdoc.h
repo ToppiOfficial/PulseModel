@@ -32,7 +32,7 @@ namespace limits = pulse::limits;
 
 // The only format read; Studio converts older files when it opens them and mirrors this as CompilerOldestFormat
 // (assembly.cpp).
-inline constexpr int kFormatVersion = 27;
+inline constexpr int kFormatVersion = 29;
 
 using Uid = std::uint64_t;
 
@@ -89,7 +89,6 @@ struct RenderDefinition
     bool constantDirectionalLight = false;
     float directionalLightScale = 0.0f;
     bool noForcedFade = false;
-    bool forcePhonemeCrossfade = false;
 };
 
 enum class DefinitionNode : std::uint8_t { Render, BoundingBox, ViewBox, LightingOrigin };
@@ -128,6 +127,7 @@ struct ModelDefinition
     math::Vector3 eyePosition;      // scaled by $scale
     bool eyeAutoHeight = false;
     float eyeMaxDeflection = 30;    // $maxeyedeflection in degrees; 30 is the engine's own default
+    bool forcePhonemeCrossfade = false; // $forcephonemecrossfade
     int weightFitPoses = limits::kWeightFitPoses;
     compile::BoneCullType boneCullMethod = compile::BoneCullType::Aggressive;
     std::string rootBone;           // $root; empty = bone 0
@@ -268,6 +268,17 @@ struct SetBindPoseNode
     std::vector<BindPoseBone> bones;
     bool enabled = true;
     bool userEnabled = true;
+};
+
+// A Jigglebone Chain Optimize node: the jigglebones under it in the Outliner (`members`, from the tree) have each
+// chain of them compiled with `outputBones` bones.
+struct JiggleChainOptimize
+{
+    Uid uid = 0;
+    int outputBones = 3;
+    bool enabled = true;
+    bool userEnabled = true;
+    std::vector<Uid> members;
 };
 
 enum class BoneFlag : std::uint32_t { BoneMerge, AlwaysCollapse };
@@ -762,9 +773,10 @@ enum class RowType : std::uint32_t
 {
     Render, BoundingBox, ViewBox, LightingOrigin, Mesh, MeshEdit, MeshBandEdit, ModelGroup, TextureGroup, MaterialPath,
     MaterialRename, MaterialCollapse, BoneDefinition, Realign, RetiredHierarchy, BoneContents, Attachment, Eyeball,
-    Eyelid, HitboxSet, Hitbox, Physics, BoneMarkup, Trigger, HitboxRename, Prefab, Lod, Folder, BoneFlag, SetFlex, SetBindPose
+    Eyelid, HitboxSet, Hitbox, Physics, BoneMarkup, Trigger, HitboxRename, Prefab, Lod, Folder, BoneFlag, SetFlex, SetBindPose,
+    JiggleChainOptimize
 };
-inline constexpr std::uint32_t kRowTypeLast = std::uint32_t(RowType::SetBindPose);
+inline constexpr std::uint32_t kRowTypeLast = std::uint32_t(RowType::JiggleChainOptimize);
 
 struct RowRef
 {
@@ -1011,6 +1023,7 @@ struct Document
     PhysicsSettings physics;
     std::vector<PhysicsNode> physicsNodes;
     std::vector<BoneMarkupNode> boneMarkups;
+    std::vector<JiggleChainOptimize> jiggleChainOptimizers;
     std::vector<PrefabNode> prefabs;
     std::vector<LodNode> lods;
     LodSettings lodSettings;

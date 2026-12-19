@@ -147,6 +147,7 @@ bool Definition(Load& l) {
     c.in.eyepositionAutoHeight = def.eyeAutoHeight;
     if (def.eyeMaxDeflection != 30.0f)
         c.in.maxEyeDeflection = std::cos(def.eyeMaxDeflection * pm::kDeg2Rad);
+    c.in.forcePhonemeCrossfade = def.forcePhonemeCrossfade;
     return true;
 }
 
@@ -163,7 +164,6 @@ bool RenderDefinition(Load& l) {
     c.in.doNotCastShadows = render.doNotCastShadows;
     c.in.castTextureShadows = render.castTextureShadows;
     c.in.noForcedFade = render.noForcedFade;
-    c.in.forcePhonemeCrossfade = render.forcePhonemeCrossfade;
     if (render.constantDirectionalLight) {
         c.in.constDirLight = true;
         c.in.constDirLightDot = static_cast<uint8_t>(render.directionalLightScale * 255.0f);
@@ -941,6 +941,28 @@ bool BoneMarkups(Load& l) {
     return true;
 }
 
+// Each enabled node takes the enabled jigglebones under it; the compile reduces their chains (jigglechains.h).
+bool JiggleChainOptimizers(Load& l) {
+    for (const md::JiggleChainOptimize& node : l.d.jiggleChainOptimizers) {
+        if (!node.enabled) continue;
+
+        const std::string label = "Jigglebone Chain Optimize";
+        const int line = l.Node(label);
+        if (node.outputBones < 1) return l.c.Fail(line, "Output Bones must be 1 or more");
+
+        cm::JiggleChainScope scope;
+        scope.label = label;
+        scope.outputBones = node.outputBones;
+        for (const md::Uid member : node.members) {
+            const auto markup = std::ranges::find(l.d.boneMarkups, member, &md::BoneMarkupNode::uid);
+            if (markup != l.d.boneMarkups.end() && markup->targetsBone() && markup->kind() == md::BoneMarkupKind::Jiggle)
+                scope.bones.push_back(markup->bone);
+        }
+        l.c.in.jiggleChainScopes.push_back(std::move(scope));
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // Level of detail
 // ---------------------------------------------------------------------------
@@ -1433,6 +1455,7 @@ constexpr Pass kPasses[] = {
     Attachments,
     Hitboxes,
     BoneMarkups,
+    JiggleChainOptimizers,
     Animations,
     Physics,
     Prefabs,

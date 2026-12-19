@@ -88,7 +88,6 @@ RenderDefinition readRenderSettings(core::BinaryReader& in)
     render.constantDirectionalLight = in.read<bool>();
     render.directionalLightScale = in.read<float>();
     render.noForcedFade = in.read<bool>();
-    render.forcePhonemeCrossfade = in.read<bool>();
 
     if (!std::isfinite(render.directionalLightScale) || render.directionalLightScale < 0.0f
         || render.directionalLightScale > 1.0f)
@@ -143,6 +142,7 @@ ModelDefinition readDefinition(core::BinaryReader& in)
 
     d.contents = in.read<std::int32_t>();
     d.rootBone = in.text();
+    d.forcePhonemeCrossfade = in.read<bool>();
     return d;
 }
 
@@ -467,6 +467,17 @@ SetFlexNode readSetFlex(core::BinaryReader& in)
     node.morph = in.text();
     node.strength = in.read<float>();
     if (!std::isfinite(node.strength)) throw std::runtime_error("Invalid Set Flex strength.");
+    return node;
+}
+
+JiggleChainOptimize readJiggleChainOptimize(core::BinaryReader& in)
+{
+    JiggleChainOptimize node;
+    node.uid = in.read<Uid>();
+    if (!node.uid) throw std::runtime_error("Invalid Jigglebone Chain Optimize ID.");
+
+    node.enabled = node.userEnabled = in.read<bool>();
+    node.outputBones = in.read<std::int32_t>();
     return node;
 }
 
@@ -1429,6 +1440,7 @@ private:
         }
         case RowType::Physics: return push(d.physicsNodes, type, readPhysicsNode(in));
         case RowType::BoneMarkup: return push(d.boneMarkups, type, readBoneMarkup(in));
+        case RowType::JiggleChainOptimize: return push(d.jiggleChainOptimizers, type, readJiggleChainOptimize(in));
         case RowType::Prefab: return push(d.prefabs, type, readPrefab(in));
         case RowType::HitboxRename: {
             auto& prefab = owner(d.prefabs, parent, RowType::Prefab);
@@ -1516,6 +1528,7 @@ bool BelongsIn(const Document& document, const RowRef& row, Band band)
     case RowType::SetFlex: return band == Band::FaceMarkup;
     case RowType::HitboxSet: return band == Band::Hitboxes;
     case RowType::Lod: return band == Band::Lods;
+    case RowType::JiggleChainOptimize: return band == Band::Jigglebones;
     case RowType::Physics: {
         const auto* node = findNode(document.physicsNodes, row.uid);
         return node && band == (node->isShape() ? Band::PhysicsShapes : Band::Physics);
@@ -1539,10 +1552,22 @@ void RequireFit(const Document& document)
 {
     VisitOutline(document, [&](const OutlineItem& item, Band band, const OutlineItem* parent) {
         bool fits = BelongsIn(document, item.row, band);
-        if (parent && parent->row.type != RowType::Folder)
+        if (parent && parent->row.type == RowType::JiggleChainOptimize)
+            fits = fits && (item.row.type == RowType::BoneMarkup || item.row.type == RowType::Folder);
+        else if (parent && parent->row.type != RowType::Folder)
             fits = parent->row.type == RowType::BoneDefinition && item.row.type == RowType::BoneDefinition;
         if (!fits) throw Mismatch();
     });
+
+    // A Jigglebone Chain Optimize holds no other one, through folders either.
+    const auto nested = [&](const auto& self, const std::vector<OutlineItem>& items, bool inside) -> void {
+        for (const auto& item : items) {
+            const bool optimizer = item.row.type == RowType::JiggleChainOptimize;
+            if (optimizer && inside) throw Mismatch();
+            self(self, item.children, inside || optimizer);
+        }
+    };
+    for (const auto& items : document.outline) nested(nested, items, false);
 }
 
 // The nodes of one graph, each Subgraph holding its own nodes and the links between them.
@@ -1730,6 +1755,7 @@ Document readDocument(core::ChunkReader& reader)
     keepOwnSwitch(document.hitboxSets);
     keepOwnSwitch(document.physicsNodes);
     keepOwnSwitch(document.boneMarkups);
+    keepOwnSwitch(document.jiggleChainOptimizers);
     keepOwnSwitch(document.prefabs);
     RequireFit(document);
     ApplyOutline(document);
@@ -1881,24 +1907,27 @@ void ApplyOutline(Document& document)
         Band band = Band::Meshes;
         std::optional<RowRef> parent;
         bool active = true; // every folder around the row is on
+        Uid optimizer = 0;  // the Jigglebone Chain Optimize the row sits in
     };
     std::map<RowRef, std::size_t> order;
     std::map<RowRef, Place> places;
     const auto walk = [&](const auto& self, const std::vector<OutlineItem>& items, Band band,
-                          const OutlineItem* parent, bool active) -> void {
+                          const OutlineItem* parent, bool active, Uid optimizer) -> void {
         for (const auto& item : items) {
             order.emplace(item.row, order.size());
-            places.emplace(item.row, Place{band, parent ? std::optional(parent->row) : std::nullopt, active});
+            places.emplace(item.row, Place{band, parent ? std::optional(parent->row) : std::nullopt, active, optimizer});
 
             bool inside = active;
             if (item.row.type == RowType::Folder) {
                 const auto* folder = document.findFolder(item.row.uid);
                 inside = active && (!folder || folder->enabled);
             }
-            self(self, item.children, band, &item, inside);
+            const Uid holder = item.row.type == RowType::JiggleChainOptimize ? item.row.uid : optimizer;
+            self(self, item.children, band, &item, inside, holder);
         }
     };
-    for (std::size_t band = 0; band < kBandCount; ++band) walk(walk, document.outline[band], Band(band), nullptr, true);
+    for (std::size_t band = 0; band < kBandCount; ++band)
+        walk(walk, document.outline[band], Band(band), nullptr, true, Uid{});
 
     Reorder(document.definitionNodes, order, [](const DefinitionNodeEntry& node) {
         return RowRef{DefinitionRow(node.kind), node.uid};
@@ -1922,6 +1951,7 @@ void ApplyOutline(Document& document)
     Reorder(document.hitboxSets, order, RowType::HitboxSet);
     Reorder(document.physicsNodes, order, RowType::Physics);
     Reorder(document.boneMarkups, order, RowType::BoneMarkup);
+    Reorder(document.jiggleChainOptimizers, order, RowType::JiggleChainOptimize);
     Reorder(document.prefabs, order, RowType::Prefab);
     Reorder(document.lods, order, RowType::Lod);
     Reorder(document.folders, order, RowType::Folder);
@@ -1949,7 +1979,17 @@ void ApplyOutline(Document& document)
     follow(document.hitboxSets, RowType::HitboxSet);
     follow(document.physicsNodes, RowType::Physics);
     follow(document.boneMarkups, RowType::BoneMarkup);
+    follow(document.jiggleChainOptimizers, RowType::JiggleChainOptimize);
     follow(document.prefabs, RowType::Prefab);
+
+    for (auto& optimizer : document.jiggleChainOptimizers) optimizer.members.clear();
+    for (const auto& markup : document.boneMarkups) {
+        const auto* place = placeOf(RowType::BoneMarkup, markup.uid);
+        if (!place || !place->optimizer) continue;
+
+        const auto optimizer = std::ranges::find(document.jiggleChainOptimizers, place->optimizer, &JiggleChainOptimize::uid);
+        if (optimizer != document.jiggleChainOptimizers.end()) optimizer->members.push_back(markup.uid);
+    }
 
     for (auto& bone : document.bones) {
         const auto* place = placeOf(RowType::BoneDefinition, bone.uid);
