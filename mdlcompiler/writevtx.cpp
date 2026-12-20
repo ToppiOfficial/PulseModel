@@ -237,7 +237,7 @@ void MergeLikeBoneIndicesWithinVert(fmt::mstudioboneweight_t* bw) {
 // Drops negligible influences (lightest first) until the vertex fits maxBones, then
 // rescales the survivors if they no longer sum to one.
 void TryToReduceBoneInfluence(fmt::vtx::Vertex_t& v, fmt::mstudioboneweight_t& bw, int maxBones) {
-    auto used = [&](int slot) { return v.boneID[slot] != 255; };
+    auto used = [&](int slot) { return slot < v.numBones; };
     auto weightOf = [&](int slot) -> float& { return bw.weight[v.boneWeightIndex[slot]]; };
 
     while (v.numBones > maxBones) {
@@ -1393,12 +1393,12 @@ std::vector<uint8_t> BuildVtx(cm::CompiledModel& m, std::vector<uint8_t>& mdlBuf
                                 for (int vID = 0; vID < stNumVerts; vID++) {
                                     auto* vert = reinterpret_cast<fmt::vtx::Vertex_t*>(
                                         sgRaw + sgVertOffset) + (vID + stVertOffset);
-                                    // 255 marks an unused slot; it points at hardware bone 0
+                                    // unused slots point at hardware bone 0
                                     for (int slot = 0; slot < header->maxBonesPerVert; slot++) {
                                         const int globalBone = vert->boneID[slot];
 
                                         vert->boneID[slot] =
-                                            globalBone == 255
+                                            slot >= vert->numBones
                                                 ? 0
                                                 : static_cast<uint8_t>(globalToHardware[globalBone]);
                                     }

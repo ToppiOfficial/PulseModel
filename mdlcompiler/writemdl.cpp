@@ -17,10 +17,12 @@
 #include <cctype>
 #include <chrono>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <unordered_map>
 
@@ -528,10 +530,23 @@ void WriteBoneInfo(Buf& buf, fmt::studiohdr_t* phdr, cm::CompiledModel& m) {
     buf.Align4();
 }
 
+bool CheckedInt16Offset(ptrdiff_t diff, const char* kind, const std::string& animName,
+                        std::string* err, int16_t& out) {
+    if (diff < 0 || diff > std::numeric_limits<int16_t>::max()) {
+        if (err)
+            *err = "animation \"" + animName + "\": " + kind + " offset (" +
+                   std::to_string(diff) + ") exceeds 32767 bytes - use $sectionframes";
+        return false;
+    }
+    out = static_cast<int16_t>(diff);
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // WriteRLEAnimationData
 // ---------------------------------------------------------------------------
-void WriteRLEAnimationData(cm::CompiledModel& m, cm::Anim& srcanim, Buf& buf, int w) {
+bool WriteRLEAnimationData(cm::CompiledModel& m, cm::Anim& srcanim, Buf& buf, int w,
+                           std::string* err) {
     int numbones = static_cast<int>(m.bones.size());
 
     fmt::mstudio_rle_anim_t* destanim = buf.Reserve<fmt::mstudio_rle_anim_t>();
@@ -546,6 +561,15 @@ void WriteRLEAnimationData(cm::CompiledModel& m, cm::Anim& srcanim, Buf& buf, in
         if (psrcdata.num[0] + psrcdata.num[1] + psrcdata.num[2] + psrcdata.num[3] +
                 psrcdata.num[4] + psrcdata.num[5] == 0) {
             continue; // no animation, skip
+        }
+
+        if (j >= 255) {
+            if (err)
+                *err = "animation \"" + srcanim.name +
+                       "\": RLE animation cannot encode bone index " + std::to_string(j) +
+                       " (255 is the end-of-list sentinel) - reduce bones to <= 255 or use "
+                       "$animblocksize";
+            return false;
         }
 
         destanim->bone = static_cast<uint8_t>(j);
@@ -591,8 +615,11 @@ void WriteRLEAnimationData(cm::CompiledModel& m, cm::Anim& srcanim, Buf& buf, in
                 if (psrcdata.num[k] == 0) {
                     rotvptr->offset[k - 3] = 0;
                 } else {
-                    rotvptr->offset[k - 3] = static_cast<int16_t>(
-                        reinterpret_cast<uint8_t*>(cursor) - reinterpret_cast<uint8_t*>(rotvptr));
+                    if (!CheckedInt16Offset(
+                            reinterpret_cast<uint8_t*>(cursor) -
+                                reinterpret_cast<uint8_t*>(rotvptr),
+                            "rotation valueptr", srcanim.name, err, rotvptr->offset[k - 3]))
+                        return false;
                     for (int n = 0; n < psrcdata.num[k]; n++)
                         *cursor++ = psrcdata.data[k][n];
                 }
@@ -604,9 +631,11 @@ void WriteRLEAnimationData(cm::CompiledModel& m, cm::Anim& srcanim, Buf& buf, in
                     if (psrcdata.num[k] == 0) {
                         posvptr->offset[k] = 0;
                     } else {
-                        posvptr->offset[k] = static_cast<int16_t>(
-                            reinterpret_cast<uint8_t*>(cursor) -
-                            reinterpret_cast<uint8_t*>(posvptr));
+                        if (!CheckedInt16Offset(
+                                reinterpret_cast<uint8_t*>(cursor) -
+                                    reinterpret_cast<uint8_t*>(posvptr),
+                                "position valueptr", srcanim.name, err, posvptr->offset[k]))
+                            return false;
                         for (int n = 0; n < psrcdata.num[k]; n++)
                             *cursor++ = psrcdata.data[k][n];
                     }
@@ -617,8 +646,9 @@ void WriteRLEAnimationData(cm::CompiledModel& m, cm::Anim& srcanim, Buf& buf, in
         }
 
         prevanim = destanim;
-        destanim->nextoffset =
-            static_cast<int16_t>(buf.p() - reinterpret_cast<uint8_t*>(destanim));
+        if (!CheckedInt16Offset(buf.p() - reinterpret_cast<uint8_t*>(destanim),
+                                "RLE bone nextoffset", srcanim.name, err, destanim->nextoffset))
+            return false;
         destanim = buf.Reserve<fmt::mstudio_rle_anim_t>();
     }
 
@@ -626,6 +656,7 @@ void WriteRLEAnimationData(cm::CompiledModel& m, cm::Anim& srcanim, Buf& buf, in
         prevanim->nextoffset = 0;
 
     buf.Align4();
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -746,9 +777,9 @@ static float FrameFraction(int frame, int numframes, float oneFrameValue) {
     return numframes > 1 ? frame / (numframes - 1.0f) : oneFrameValue;
 }
 
-void WriteIkErrors(cm::Anim& srcanim, Buf& buf) {
+bool WriteIkErrors(cm::Anim& srcanim, Buf& buf, std::string* err) {
     if (srcanim.ikrules.empty())
-        return;
+        return true;
 
     fmt::mstudioikrule_t* pikruledata = reinterpret_cast<fmt::mstudioikrule_t*>(buf.p());
     buf.pos += srcanim.ikrules.size() * sizeof(fmt::mstudioikrule_t);
@@ -792,8 +823,9 @@ void WriteIkErrors(cm::Anim& srcanim, Buf& buf) {
 
         for (k = 0; k < 6; k++) {
             pCompressed->scale[k] = rule.errorData.scale[k];
-            pCompressed->offset[k] =
-                static_cast<int16_t>(buf.p() - reinterpret_cast<uint8_t*>(pCompressed));
+            if (!CheckedInt16Offset(buf.p() - reinterpret_cast<uint8_t*>(pCompressed),
+                                    "IK error", srcanim.name, err, pCompressed->offset[k]))
+                return false;
             size_t size = rule.errorData.numanim[k] * sizeof(uint16_t);
             if (size)
                 memcpy(buf.p(), rule.errorData.data[k].data(), size);
@@ -811,15 +843,16 @@ void WriteIkErrors(cm::Anim& srcanim, Buf& buf) {
 
         buf.Align4();
     }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
 // WriteLocalHierarchy: rule array + ALIGN4, then per rule the compressed pose
 // header + streams. Offsets are rule-relative, so either buffer works.
 // ---------------------------------------------------------------------------
-void WriteLocalHierarchy(cm::Anim& srcanim, Buf& buf) {
+bool WriteLocalHierarchy(cm::Anim& srcanim, Buf& buf, std::string* err) {
     if (srcanim.localhierarchy.empty())
-        return;
+        return true;
 
     fmt::mstudiolocalhierarchy_t* pData =
         reinterpret_cast<fmt::mstudiolocalhierarchy_t*>(buf.p());
@@ -853,8 +886,9 @@ void WriteLocalHierarchy(cm::Anim& srcanim, Buf& buf) {
 
         for (k = 0; k < 6; k++) {
             pCompressed->scale[k] = rule.localData.scale[k];
-            pCompressed->offset[k] =
-                static_cast<int16_t>(buf.p() - reinterpret_cast<uint8_t*>(pCompressed));
+            if (!CheckedInt16Offset(buf.p() - reinterpret_cast<uint8_t*>(pCompressed),
+                                    "local hierarchy", srcanim.name, err, pCompressed->offset[k]))
+                return false;
             size_t size = rule.localData.numanim[k] * sizeof(uint16_t);
             if (size)
                 memcpy(buf.p(), rule.localData.data[k].data(), size);
@@ -863,6 +897,7 @@ void WriteLocalHierarchy(cm::Anim& srcanim, Buf& buf) {
 
         buf.Align4();
     }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -870,9 +905,9 @@ void WriteLocalHierarchy(cm::Anim& srcanim, Buf& buf) {
 // either the .mdl (local) or the .ani (demand loaded), and record where it
 // landed in the section table. `ext` is null when there is no .ani at all.
 // ---------------------------------------------------------------------------
-void WriteAnimationData(cm::CompiledModel& m, cm::Anim& srcanim,
+bool WriteAnimationData(cm::CompiledModel& m, cm::Anim& srcanim,
                         fmt::mstudioanimdesc_t* destanimdesc, size_t destanimOff, Buf& local,
-                        Buf* ext, fmt::mstudioanimsections_t* pSections) {
+                        Buf* ext, fmt::mstudioanimsections_t* pSections, std::string* err) {
     const int animblocksize = m.animblocksize;
 
     for (int w = 0; w < srcanim.numsections; w++) {
@@ -895,10 +930,12 @@ void WriteAnimationData(cm::CompiledModel& m, cm::Anim& srcanim,
             destanimdesc->flags |= fmt::STUDIO_FRAMEANIM;
         }
 
-        if (srcanim.flags & fmt::STUDIO_FRAMEANIM)
+        if (srcanim.flags & fmt::STUDIO_FRAMEANIM) {
             WriteFrameAnimationData(m, srcanim, *pBuf, w);
-        else
-            WriteRLEAnimationData(m, srcanim, *pBuf, w);
+        } else {
+            if (!WriteRLEAnimationData(m, srcanim, *pBuf, w, err))
+                return false;
+        }
 
         const size_t sectionBytes = pBuf->pos - startSection;
         if (animblocksize > 0 && sectionBytes > static_cast<size_t>(animblocksize))
@@ -922,12 +959,14 @@ void WriteAnimationData(cm::CompiledModel& m, cm::Anim& srcanim,
             }
         }
     }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
 // WriteAnimations
 // ---------------------------------------------------------------------------
-void WriteAnimations(Buf& buf, fmt::studiohdr_t* phdr, cm::CompiledModel& m, Buf* blockBuf) {
+bool WriteAnimations(Buf& buf, fmt::studiohdr_t* phdr, cm::CompiledModel& m, Buf* blockBuf,
+                     std::string* err) {
     fmt::mstudioanimdesc_t* panimdesc = reinterpret_cast<fmt::mstudioanimdesc_t*>(buf.p());
     phdr->numlocalanim = static_cast<int32_t>(m.anims.size());
     phdr->localanimindex = static_cast<int32_t>(buf.pos);
@@ -985,23 +1024,31 @@ void WriteAnimations(Buf& buf, fmt::studiohdr_t* phdr, cm::CompiledModel& m, Buf
         if (!blockBuf || srcanim.disableAnimblocks || srcanim.isFirstSectionLocal) {
             destanim->animblock = 0;
             pAnimData = buf.pos;
-            WriteAnimationData(m, srcanim, destanim, destanimOff, buf, blockBuf, pSections);
+            if (!WriteAnimationData(m, srcanim, destanim, destanimOff, buf, blockBuf, pSections,
+                                    err))
+                return false;
             pIkData = buf.pos;
-            WriteIkErrors(srcanim, buf);
+            if (!WriteIkErrors(srcanim, buf, err))
+                return false;
             pHierData = buf.pos;
-            WriteLocalHierarchy(srcanim, buf);
+            if (!WriteLocalHierarchy(srcanim, buf, err))
+                return false;
         } else {
             pAnimData = blockBuf->pos;
-            WriteAnimationData(m, srcanim, destanim, destanimOff, buf, blockBuf, pSections);
+            if (!WriteAnimationData(m, srcanim, destanim, destanimOff, buf, blockBuf, pSections,
+                                    err))
+                return false;
             // sections already advanced the block table past what they wrote,
             // so don't let the tail check move it again
             if (destanim->sectionindex)
                 blockData = blockBuf->pos;
             destanim->animblock = static_cast<int32_t>(g_animblocks.count - 1);
             pIkData = blockBuf->pos;
-            WriteIkErrors(srcanim, *blockBuf);
+            if (!WriteIkErrors(srcanim, *blockBuf, err))
+                return false;
             pHierData = blockBuf->pos;
-            WriteLocalHierarchy(srcanim, *blockBuf);
+            if (!WriteLocalHierarchy(srcanim, *blockBuf, err))
+                return false;
         }
 
         if (blockBuf && blockData != blockBuf->pos &&
@@ -1068,7 +1115,7 @@ void WriteAnimations(Buf& buf, fmt::studiohdr_t* phdr, cm::CompiledModel& m, Buf
     // they stand in for a block that has not arrived yet, so with everything
     // local there is nothing to stand in for.
     if (!blockBuf)
-        return;
+        return true;
 
     // which bones get cached. With no $bonesaveframe the writer picks: roots
     // (whose position IS the model's placement) plus any bone that travels far
@@ -1204,6 +1251,7 @@ void WriteAnimations(Buf& buf, fmt::studiohdr_t* phdr, cm::CompiledModel& m, Buf
     }
 
     buf.Align4();
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -2813,12 +2861,20 @@ bool WriteModelFiles(cm::CompiledModel& m, const std::string& outDir, bool legac
     g_animblocks.Reset();
     std::unique_ptr<Buf> blockBuf;
     fmt::studiohdr_t* pblockhdr = nullptr;
+    if (m.bones.size() > 256) {
+        if (err)
+            *err = "binary .mdl/.vvd/.vtx bone index limit is 256 (got " +
+                   std::to_string(m.bones.size()) + ")";
+        return false;
+    }
+
     if (m.animblocksize != 0) {
         g_animblocks.name = "models/" + m.outname + ".ani";
         blockBuf = std::make_unique<Buf>(kFileBuffer);
         pblockhdr = blockBuf->Reserve<fmt::studiohdr_t>();
         pblockhdr->id = fmt::kIdStudioAnimGroupHeader;
         pblockhdr->version = lim::kStudioVersion;
+        strncpy(pblockhdr->name, g_animblocks.name.c_str(), sizeof(pblockhdr->name) - 1);
     }
 
     CopyV3(phdr->eyeposition, m.eyeposition);
@@ -2893,7 +2949,8 @@ bool WriteModelFiles(cm::CompiledModel& m, const std::string& outDir, bool legac
             totalseconds += static_cast<float>(anim.numframes) / anim.fps;
     }
 
-    WriteAnimations(buf, phdr, m, blockBuf.get());
+    if (!WriteAnimations(buf, phdr, m, blockBuf.get(), err))
+        return false;
     section("animations %7zu bytes (%d anims) (%d frames) [%d:%02d]", buf.pos - sec,
             static_cast<int>(m.anims.size()), totalframes, static_cast<int>(totalseconds) / 60,
             static_cast<int>(totalseconds) % 60);
