@@ -32,22 +32,51 @@ namespace limits = pulse::limits;
 
 // The only format read; Studio converts older files when it opens them and mirrors this as CompilerOldestFormat
 // (assembly.cpp).
-inline constexpr int kFormatVersion = 29;
+inline constexpr int kFormatVersion = 30;
 
 using Uid = std::uint64_t;
 
-// One edit block of a $rendermesh: a $meshedit or, with `skeleton`, a $skeletonedit.
+struct MeshOperationNode : source::EditMeshOperation
+{
+    std::uint64_t uid = 0;
+    bool enabled = true;
+};
+
+struct SkeletonOperationNode : source::EditSkeletonOperation
+{
+    std::uint64_t uid = 0;
+    bool enabled = true;
+};
+
+// One edit block of a $rendermesh: a Mesh Stack Operation or, with `skeleton`, a Skeleton Stack Operation.
 struct MeshEditBlock
 {
     std::uint64_t uid = 0;
     bool enabled = true;
     bool ignoreSelectWarn = false;
     bool skeleton = false;
-    std::vector<source::EditMeshOperation> operations;
-    std::vector<source::EditSkeletonOperation> skeletonOperations;
+    std::vector<MeshOperationNode> operations;
+    std::vector<SkeletonOperationNode> skeletonOperations;
     std::string editorName;
 
     std::size_t size() const { return skeleton ? skeletonOperations.size() : operations.size(); }
+};
+
+struct MeshMorphNode
+{
+    std::uint64_t uid = 0;
+    bool enabled = true;
+    bool skipMorphs = false;
+    bool ignoreMorphNormals = false;
+};
+
+struct MeshSimplifyNode
+{
+    std::uint64_t uid = 0;
+    bool enabled = true;
+    bool skeletalAware = false;
+    std::vector<std::pair<float, int>> decimates; // (factor, face tag or -1 = all)
+    std::vector<source::MeshFilter::TagEntry> tags;
 };
 
 // The options of one $rendermesh body, in script order.
@@ -56,10 +85,26 @@ struct RenderMeshEdit
     std::string name;
     source::MeshFilter filter;
     std::vector<MeshEditBlock> editBlocks;
+    std::vector<MeshMorphNode> morphParams;
+    std::vector<MeshSimplifyNode> simplifies;
     bool noMorph = false;
     bool ignoreMorphNormals = false; // morphs move vertices, the mesh keeps its own normals
     bool skeletalAwareDecimation = false;
     std::vector<std::pair<float, int>> decimates; // (factor, face tag or -1 = all)
+
+    bool effectiveNoMorph() const
+    {
+        for (const auto& node : morphParams)
+            if (node.enabled) return node.skipMorphs;
+        return false;
+    }
+
+    bool effectiveIgnoreMorphNormals() const
+    {
+        for (const auto& node : morphParams)
+            if (node.enabled) return node.ignoreMorphNormals;
+        return false;
+    }
 };
 
 enum class SourceKind : std::uint32_t { Mesh, Animation, Physics, FlexRig, Joints };
@@ -158,6 +203,8 @@ struct MeshEditNode : MeshEditBlock
 // name lets the compiler name the choice after its meshes.
 struct ModelGroupChoice
 {
+    Uid uid = 0;
+    bool enabled = true;
     std::vector<Uid> meshes;
     std::string name;
 };
@@ -774,9 +821,9 @@ enum class RowType : std::uint32_t
     Render, BoundingBox, ViewBox, LightingOrigin, Mesh, MeshEdit, MeshBandEdit, ModelGroup, TextureGroup, MaterialPath,
     MaterialRename, MaterialCollapse, BoneDefinition, Realign, RetiredHierarchy, BoneContents, Attachment, Eyeball,
     Eyelid, HitboxSet, Hitbox, Physics, BoneMarkup, Trigger, HitboxRename, Prefab, Lod, Folder, BoneFlag, SetFlex, SetBindPose,
-    JiggleChainOptimize
+    JiggleChainOptimize, MeshOperation, SkeletonOperation, ModelGroupChoice, MeshMorph, MeshSimplify
 };
-inline constexpr std::uint32_t kRowTypeLast = std::uint32_t(RowType::JiggleChainOptimize);
+inline constexpr std::uint32_t kRowTypeLast = std::uint32_t(RowType::MeshSimplify);
 
 struct RowRef
 {

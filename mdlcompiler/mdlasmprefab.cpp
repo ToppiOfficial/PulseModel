@@ -325,15 +325,26 @@ std::set<Uid> ImportOutliner(Document& merged, const Document& source, const Pre
     const auto editKey = [](const MeshEditNode& node) {
         return node.boneMarkup ? "bonemarkup:" + node.editorName : node.editorName;
     };
+    const auto remapBlock = [&](MeshEditBlock& block) {
+        for (auto& op : block.operations) op.uid = importer.Mapped(op.uid);
+        for (auto& op : block.skeletonOperations) op.uid = importer.Mapped(op.uid);
+    };
     if (has(PrefabScope::Meshes)) {
         importer.Nodes(merged.meshes, source.meshes, [](const MeshEntry& mesh) { return mesh.edit.name; },
-                       [&](MeshEntry& mesh) { mesh.source = importer.Mapped(mesh.source); });
-        importer.Nodes(merged.meshEdits, editsIn(false), editKey);
+                       [&](MeshEntry& mesh) {
+                           mesh.source = importer.Mapped(mesh.source);
+                           for (auto& block : mesh.edit.editBlocks) remapBlock(block);
+                           for (auto& morph : mesh.edit.morphParams) morph.uid = importer.Mapped(morph.uid);
+                           for (auto& simplify : mesh.edit.simplifies) simplify.uid = importer.Mapped(simplify.uid);
+                       });
+        importer.Nodes(merged.meshEdits, editsIn(false), editKey, remapBlock);
     }
     if (has(PrefabScope::ModelGroups))
         importer.Nodes(merged.groups, source.groups, name, [&](ModelGroup& group) {
-            for (auto& choice : group.choices)
+            for (auto& choice : group.choices) {
+                choice.uid = importer.Mapped(choice.uid);
                 for (auto& mesh : choice.meshes) mesh = importer.MeshFor(mesh);
+            }
         });
     if (has(PrefabScope::TextureGroups)) importer.Nodes(merged.textureGroups, source.textureGroups, name);
     if (has(PrefabScope::MaterialMarkup)) {
@@ -356,7 +367,7 @@ std::set<Uid> ImportOutliner(Document& merged, const Document& source, const Pre
     if (has(PrefabScope::BoneMarkup)) {
         importer.Nodes(merged.boneContents, source.boneContents, unnamed);
         importer.Nodes(merged.boneFlags, source.boneFlags, unnamed);
-        importer.Nodes(merged.meshEdits, editsIn(true), editKey);
+        importer.Nodes(merged.meshEdits, editsIn(true), editKey, remapBlock);
     }
     if (has(PrefabScope::ProceduralBones) || has(PrefabScope::Jigglebones) || has(PrefabScope::IkData)) {
         std::vector<BoneMarkupNode> entries;

@@ -358,12 +358,22 @@ struct BandEdit {
 
 void AppendBlock(MeshEdit& edit, const md::MeshEditBlock& block, int line, std::vector<char>* reach) {
     if (block.skeleton) {
-        edit.skeletonBlocks.push_back(block.skeletonOperations);
-        for (auto& op : edit.skeletonBlocks.back()) op.line = line;
+        auto& dst = edit.skeletonBlocks.emplace_back();
+        for (const auto& op : block.skeletonOperations) {
+            if (!op.enabled) continue;
+            source::EditSkeletonOperation copy = op;
+            copy.line = line;
+            dst.push_back(std::move(copy));
+        }
         edit.editOrder.emplace_back(true, edit.skeletonBlocks.size() - 1);
     } else {
-        edit.editBlocks.push_back(block.operations);
-        for (auto& op : edit.editBlocks.back()) op.line = line;
+        auto& dst = edit.editBlocks.emplace_back();
+        for (const auto& op : block.operations) {
+            if (!op.enabled) continue;
+            source::EditMeshOperation copy = op;
+            copy.line = line;
+            dst.push_back(std::move(copy));
+        }
         edit.editOrder.emplace_back(false, edit.editBlocks.size() - 1);
         edit.sharedEditBlocks.push_back(reach != nullptr);
     }
@@ -374,8 +384,14 @@ void AppendBlock(MeshEdit& edit, const md::MeshEditBlock& block, int line, std::
 void WarnUnreached(Load& l, const std::vector<BandEdit>& edits) {
     for (const auto& edit : edits) {
         const auto& block = *edit.node;
+        std::size_t active = 0;
         for (std::size_t i = 0; i < block.size(); ++i) {
-            if (edit.reached[i]) continue;
+            const bool enabled = block.skeleton ? block.skeletonOperations[i].enabled : block.operations[i].enabled;
+            if (!enabled) continue;
+
+            const bool reached = active < edit.reached.size() && edit.reached[active];
+            ++active;
+            if (reached) continue;
 
             const bool quiet = block.ignoreSelectWarn ||
                 (block.skeleton ? block.skeletonOperations[i].ignoreSelectWarn : block.operations[i].ignoreSelectWarn);
@@ -409,10 +425,18 @@ bool Meshes(Load& l) {
         const md::MeshEditNode* node = l.d.findMeshEdit(uid);
         if (!node || !node->enabled) continue;
 
-        const std::string kind = node->skeleton ? "Skeleton Edit" : "Mesh Edit";
+        const std::string kind = node->skeleton ? "Skeleton Stack Operation" : "Mesh Stack Operation";
         const int line = l.Node("Meshes: " + kind + (node->editorName.empty() ? "" : " " + Quoted(node->editorName)));
         bandIndex.emplace(uid, bandEdits.size());
-        bandEdits.push_back({node, line, std::vector<char>(node->size())});
+        std::size_t activeCount = 0;
+        if (node->skeleton) {
+            for (const auto& op : node->skeletonOperations)
+                if (op.enabled) ++activeCount;
+        } else {
+            for (const auto& op : node->operations)
+                if (op.enabled) ++activeCount;
+        }
+        bandEdits.push_back({node, line, std::vector<char>(activeCount)});
     }
 
     for (const md::MeshEntry& entry : l.d.meshes) {
@@ -429,10 +453,27 @@ bool Meshes(Load& l) {
         MeshEdit edit;
         edit.name = source.name;
         edit.filter = source.filter;
-        edit.noMorph = source.noMorph;
-        edit.ignoreMorphNormals = source.ignoreMorphNormals;
-        edit.skeletalAwareDecimation = source.skeletalAwareDecimation;
-        edit.decimates = source.decimates;
+        edit.noMorph = source.effectiveNoMorph();
+        edit.ignoreMorphNormals = source.effectiveIgnoreMorphNormals();
+        int nextTag = 1;
+        for (const md::MeshSimplifyNode& simplify : source.simplifies) {
+            if (!simplify.enabled) continue;
+            if (simplify.skeletalAware) edit.skeletalAwareDecimation = true;
+            std::map<int, int> remap;
+            for (const auto& [factor, tag] : simplify.decimates) {
+                int effectiveTag = tag;
+                if (tag >= 0) {
+                    const auto [it, inserted] = remap.emplace(tag, nextTag);
+                    if (inserted) ++nextTag;
+                    effectiveTag = it->second;
+                }
+                edit.decimates.emplace_back(factor, effectiveTag);
+            }
+            for (const auto& tagEntry : simplify.tags) {
+                const auto found = remap.find(tagEntry.tag);
+                if (found != remap.end()) edit.filter.tags.push_back({tagEntry.name, found->second, false});
+            }
+        }
         for (const md::MeshEditBlock& block : source.editBlocks)
             if (block.enabled) AppendBlock(edit, block, line, nullptr);
 
@@ -464,10 +505,14 @@ bool SourceSkeletonEdits(Load& l) {
         if (!node->enabled) continue;
 
         const auto name = node->editorName.empty() ? std::string() : " " + Quoted(node->editorName);
-        const int line = l.Node("Bone Markup: Skeleton Edit" + name);
+        const int line = l.Node("Bone Markup: Skeleton Stack Operation" + name);
         auto& edit = l.c.in.sourceSkeletonEdits.emplace_back();
-        edit.operations = node->skeletonOperations;
-        for (auto& op : edit.operations) op.line = line;
+        for (const auto& op : node->skeletonOperations) {
+            if (!op.enabled) continue;
+            source::EditSkeletonOperation copy = op;
+            copy.line = line;
+            edit.operations.push_back(std::move(copy));
+        }
         edit.label = l.c.nodeLabels[static_cast<size_t>(line)];
     }
     return true;
@@ -484,6 +529,7 @@ bool Groups(Load& l) {
         part.name = group.name;
 
         for (const md::ModelGroupChoice& choice : group.choices) {
+            if (!choice.enabled) continue;
             std::vector<source::Source*> refs;
             std::vector<std::string> refNames;
             for (const md::Uid uid : choice.meshes) {

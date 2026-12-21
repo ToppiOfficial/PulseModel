@@ -252,7 +252,27 @@ source::MeshFilter readFilter(core::BinaryReader& in)
     return filter;
 }
 
-// A Mesh Edit or Skeleton Edit, under its mesh or in a band.
+MeshOperationNode readMeshOperationNode(core::BinaryReader& in)
+{
+    MeshOperationNode op;
+    op.uid = in.read<Uid>();
+    if (!op.uid) throw std::runtime_error("Invalid mesh operation id.");
+    op.enabled = in.read<bool>();
+    static_cast<source::EditMeshOperation&>(op) = readOperation(in);
+    return op;
+}
+
+SkeletonOperationNode readSkeletonOperationNode(core::BinaryReader& in)
+{
+    SkeletonOperationNode op;
+    op.uid = in.read<Uid>();
+    if (!op.uid) throw std::runtime_error("Invalid skeleton operation id.");
+    op.enabled = in.read<bool>();
+    static_cast<source::EditSkeletonOperation&>(op) = readSkeletonOperation(in);
+    return op;
+}
+
+// A Mesh Stack Operation or Skeleton Stack Operation, under its mesh or in a band.
 MeshEditBlock readEditBlock(core::BinaryReader& in)
 {
     MeshEditBlock block;
@@ -261,17 +281,42 @@ MeshEditBlock readEditBlock(core::BinaryReader& in)
     block.enabled = in.read<bool>();
     block.ignoreSelectWarn = in.read<bool>();
     block.skeleton = in.read<bool>();
-    if (block.skeleton) {
-        for (auto ops = in.count(32); ops; --ops) block.skeletonOperations.push_back(readSkeletonOperation(in));
-        for (auto& op : block.skeletonOperations) op.ignoreSelectWarn = block.ignoreSelectWarn;
-    } else {
-        for (auto ops = in.count(32); ops; --ops) block.operations.push_back(readOperation(in));
-    }
     block.editorName = in.text();
     return block;
 }
 
-// The mesh's own edits are rows under it.
+MeshMorphNode readMeshMorph(core::BinaryReader& in)
+{
+    MeshMorphNode node;
+    node.uid = in.read<Uid>();
+    if (!node.uid) throw std::runtime_error("Invalid morph parameter id.");
+    node.enabled = in.read<bool>();
+    node.skipMorphs = in.read<bool>();
+    node.ignoreMorphNormals = in.read<bool>();
+    return node;
+}
+
+MeshSimplifyNode readMeshSimplify(core::BinaryReader& in)
+{
+    MeshSimplifyNode node;
+    node.uid = in.read<Uid>();
+    if (!node.uid) throw std::runtime_error("Invalid mesh simplify id.");
+    node.enabled = in.read<bool>();
+    node.skeletalAware = in.read<bool>();
+    for (auto i = in.count(8); i; --i) {
+        const auto factor = in.read<float>();
+        node.decimates.emplace_back(factor, in.read<std::int32_t>());
+    }
+    for (auto i = in.count(12); i; --i) {
+        source::MeshFilter::TagEntry entry;
+        entry.name = in.text();
+        entry.tag = in.read<std::int32_t>();
+        node.tags.push_back(std::move(entry));
+    }
+    return node;
+}
+
+// The mesh's own edits, morph params and simplify nodes are rows under it.
 MeshEntry readMesh(core::BinaryReader& in)
 {
     MeshEntry mesh;
@@ -282,17 +327,8 @@ MeshEntry readMesh(core::BinaryReader& in)
     auto& edit = mesh.edit;
     edit.name = in.text();
     edit.filter = readFilter(in);
-    edit.noMorph = in.read<bool>();
-    edit.skeletalAwareDecimation = in.read<bool>();
-
-    for (auto i = in.count(8); i; --i) {
-        const auto factor = in.read<float>();
-        edit.decimates.emplace_back(factor, in.read<std::int32_t>());
-    }
-
     mesh.enabled = in.read<bool>();
     mesh.importScale = in.read<float>();
-    edit.ignoreMorphNormals = in.read<bool>();
     return mesh;
 }
 
@@ -303,6 +339,17 @@ MeshEditNode readMeshEditNode(core::BinaryReader& in)
     return node;
 }
 
+ModelGroupChoice readGroupChoice(core::BinaryReader& in)
+{
+    ModelGroupChoice choice;
+    choice.uid = in.read<Uid>();
+    if (!choice.uid) throw std::runtime_error("Invalid group choice id.");
+    choice.enabled = in.read<bool>();
+    choice.name = in.text();
+    for (auto meshes = in.count(8); meshes; --meshes) choice.meshes.push_back(in.read<Uid>());
+    return choice;
+}
+
 ModelGroup readGroup(core::BinaryReader& in)
 {
     ModelGroup group;
@@ -310,12 +357,6 @@ ModelGroup readGroup(core::BinaryReader& in)
     if (!group.uid) throw std::runtime_error("Invalid group id.");
     group.name = in.text();
     group.enabled = in.read<bool>();
-    for (auto choices = in.count(16); choices; --choices) {
-        auto& choice = group.choices.emplace_back();
-        choice.name = in.text();
-        for (auto meshes = in.count(8); meshes; --meshes) choice.meshes.push_back(in.read<Uid>());
-    }
-
     return group;
 }
 
@@ -1368,7 +1409,10 @@ public:
 private:
     static bool owned(RowType type)
     {
-        return type == RowType::MeshEdit || type == RowType::Hitbox || type == RowType::Trigger || type == RowType::HitboxRename;
+        return type == RowType::MeshEdit || type == RowType::MeshOperation || type == RowType::SkeletonOperation
+            || type == RowType::MeshMorph || type == RowType::MeshSimplify
+            || type == RowType::ModelGroupChoice || type == RowType::Hitbox || type == RowType::Trigger
+            || type == RowType::HitboxRename;
     }
 
     template<class List, class Node>
@@ -1408,6 +1452,20 @@ private:
             return push(d.definitionNodes, type, std::move(node));
         }
         case RowType::Mesh: return push(d.meshes, type, readMesh(in));
+        case RowType::MeshMorph: {
+            auto& mesh = owner(d.meshes, parent, RowType::Mesh);
+            auto node = readMeshMorph(in);
+            claim(node.uid);
+            mesh.edit.morphParams.push_back(std::move(node));
+            return {type, mesh.edit.morphParams.back().uid};
+        }
+        case RowType::MeshSimplify: {
+            auto& mesh = owner(d.meshes, parent, RowType::Mesh);
+            auto node = readMeshSimplify(in);
+            claim(node.uid);
+            mesh.edit.simplifies.push_back(std::move(node));
+            return {type, mesh.edit.simplifies.back().uid};
+        }
         case RowType::MeshEdit: {
             auto& mesh = owner(d.meshes, parent, RowType::Mesh);
             auto block = readEditBlock(in);
@@ -1416,7 +1474,45 @@ private:
             return {type, mesh.edit.editBlocks.back().uid};
         }
         case RowType::MeshBandEdit: return push(d.meshEdits, type, readMeshEditNode(in));
+        case RowType::MeshOperation: {
+            if (!parent || (parent->type != RowType::MeshEdit && parent->type != RowType::MeshBandEdit)) throw Mismatch();
+            MeshEditBlock* block = nullptr;
+            if (parent->type == RowType::MeshBandEdit) {
+                block = findNode(d.meshEdits, parent->uid);
+            } else {
+                for (auto& mesh : d.meshes)
+                    if (auto* found = findNode(mesh.edit.editBlocks, parent->uid)) { block = found; break; }
+            }
+            if (!block || block->skeleton) throw Mismatch();
+            auto op = readMeshOperationNode(in);
+            claim(op.uid);
+            block->operations.push_back(std::move(op));
+            return {type, block->operations.back().uid};
+        }
+        case RowType::SkeletonOperation: {
+            if (!parent || (parent->type != RowType::MeshEdit && parent->type != RowType::MeshBandEdit)) throw Mismatch();
+            MeshEditBlock* block = nullptr;
+            if (parent->type == RowType::MeshBandEdit) {
+                block = findNode(d.meshEdits, parent->uid);
+            } else {
+                for (auto& mesh : d.meshes)
+                    if (auto* found = findNode(mesh.edit.editBlocks, parent->uid)) { block = found; break; }
+            }
+            if (!block || !block->skeleton) throw Mismatch();
+            auto op = readSkeletonOperationNode(in);
+            claim(op.uid);
+            op.ignoreSelectWarn = block->ignoreSelectWarn;
+            block->skeletonOperations.push_back(std::move(op));
+            return {type, block->skeletonOperations.back().uid};
+        }
         case RowType::ModelGroup: return push(d.groups, type, readGroup(in));
+        case RowType::ModelGroupChoice: {
+            auto& group = owner(d.groups, parent, RowType::ModelGroup);
+            auto choice = readGroupChoice(in);
+            claim(choice.uid);
+            group.choices.push_back(std::move(choice));
+            return {type, group.choices.back().uid};
+        }
         case RowType::TextureGroup: return push(d.textureGroups, type, readTextureGroup(in));
         case RowType::MaterialPath: return push(d.materials.directories, type, readMaterialPath(in));
         case RowType::MaterialRename: return push(d.materials.renames, type, readMaterialRule(in));
