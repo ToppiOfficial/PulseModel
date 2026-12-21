@@ -282,6 +282,7 @@ MeshEditBlock readEditBlock(core::BinaryReader& in)
     block.ignoreSelectWarn = in.read<bool>();
     block.skeleton = in.read<bool>();
     block.editorName = in.text();
+    block.startNoneSelection = in.read<bool>();
     return block;
 }
 
@@ -360,6 +361,23 @@ ModelGroup readGroup(core::BinaryReader& in)
     return group;
 }
 
+// A pair must be complete and name its material once.
+std::vector<MaterialRule> readReplacements(core::BinaryReader& in, const char* error)
+{
+    std::vector<MaterialRule> rules;
+    for (auto count = in.count(16); count; --count) {
+        MaterialRule rule;
+        rule.from = in.text();
+        rule.to = in.text();
+        const bool listed = std::ranges::any_of(rules, [&](const MaterialRule& other) {
+            return other.from == rule.from;
+        });
+        if (!rule.complete() || listed) throw std::runtime_error(error);
+        rules.push_back(std::move(rule));
+    }
+    return rules;
+}
+
 TextureGroup readTextureGroup(core::BinaryReader& in)
 {
     TextureGroup group;
@@ -367,17 +385,7 @@ TextureGroup readTextureGroup(core::BinaryReader& in)
     if (!group.uid) throw std::runtime_error("Invalid texture group id.");
     group.name = in.text();
     group.enabled = in.read<bool>();
-
-    for (auto replacements = in.count(16); replacements; --replacements) {
-        MaterialRule rule;
-        rule.from = in.text();
-        rule.to = in.text();
-        const bool listed = std::ranges::any_of(group.replacements, [&](const MaterialRule& other) {
-            return other.from == rule.from;
-        });
-        if (!rule.complete() || listed) throw std::runtime_error("Invalid texture group replacement.");
-        group.replacements.push_back(std::move(rule));
-    }
+    group.replacements = readReplacements(in, "Invalid texture group replacement.");
     return group;
 }
 
@@ -1321,14 +1329,13 @@ MaterialPath readMaterialPath(core::BinaryReader& in)
     return node;
 }
 
-MaterialRuleNode readMaterialRule(core::BinaryReader& in)
+MaterialReplace readMaterialReplace(core::BinaryReader& in)
 {
-    MaterialRuleNode node;
+    MaterialReplace node;
     node.uid = in.read<Uid>();
     if (!node.uid) throw std::runtime_error("Invalid material markup id.");
     node.enabled = in.read<bool>();
-    node.from = in.text();
-    node.to = in.text();
+    node.replacements = readReplacements(in, "Invalid material replacement.");
     return node;
 }
 
@@ -1515,8 +1522,7 @@ private:
         }
         case RowType::TextureGroup: return push(d.textureGroups, type, readTextureGroup(in));
         case RowType::MaterialPath: return push(d.materials.directories, type, readMaterialPath(in));
-        case RowType::MaterialRename: return push(d.materials.renames, type, readMaterialRule(in));
-        case RowType::MaterialCollapse: return push(d.materials.collapses, type, readMaterialRule(in));
+        case RowType::MaterialReplace: return push(d.materials.replaces, type, readMaterialReplace(in));
         case RowType::BoneDefinition: return push(d.bones, type, readBoneDefinition(in));
         case RowType::Realign: return push(d.realigns, type, readRealign(in));
         case RowType::SetBindPose: return push(d.setBindPoses, type, readSetBindPose(in));
@@ -1556,6 +1562,8 @@ private:
             procedural->triggers.push_back(readTrigger(in));
             return {type, 0};
         }
+        case RowType::RetiredMaterialRename:
+        case RowType::RetiredMaterialCollapse:
         case RowType::RetiredHierarchy: break;
         }
         throw std::runtime_error("Invalid Outliner row.");
@@ -1611,8 +1619,7 @@ bool BelongsIn(const Document& document, const RowRef& row, Band band)
     case RowType::ModelGroup: return band == Band::ModelGroups;
     case RowType::TextureGroup: return band == Band::TextureGroups;
     case RowType::MaterialPath:
-    case RowType::MaterialRename:
-    case RowType::MaterialCollapse: return band == Band::MaterialMarkup;
+    case RowType::MaterialReplace: return band == Band::MaterialMarkup;
     case RowType::BoneDefinition:
     case RowType::Realign:
     case RowType::SetBindPose: return band == Band::Skeleton;
@@ -2033,8 +2040,7 @@ void ApplyOutline(Document& document)
     Reorder(document.groups, order, RowType::ModelGroup);
     Reorder(document.textureGroups, order, RowType::TextureGroup);
     Reorder(document.materials.directories, order, RowType::MaterialPath);
-    Reorder(document.materials.renames, order, RowType::MaterialRename);
-    Reorder(document.materials.collapses, order, RowType::MaterialCollapse);
+    Reorder(document.materials.replaces, order, RowType::MaterialReplace);
     Reorder(document.bones, order, RowType::BoneDefinition);
     Reorder(document.realigns, order, RowType::Realign);
     Reorder(document.setBindPoses, order, RowType::SetBindPose);

@@ -1353,8 +1353,9 @@ bool ApplyRenderMesh(Ctx& c, int startLine, const std::string& name, const std::
                 return c.Fail(errorLine, "$rendermesh \"" + name + "\": " + editError);
         } else {
             PULSE_PERF("rendermesh", "$meshedit");
+            const bool startNone = index < edit.startNoneEditBlocks.size() && edit.startNoneEditBlocks[index];
             if (!source::ApplyEditMesh(*src, c.in.mats, edit.editBlocks[index], &editError, &errorLine,
-                                       tally ? &reached : nullptr))
+                                       tally ? &reached : nullptr, startNone))
                 return c.Fail(errorLine, "$rendermesh \"" + name + "\": $meshedit: " + editError);
         }
         if (tally)

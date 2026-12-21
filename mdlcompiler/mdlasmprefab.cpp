@@ -349,8 +349,7 @@ std::set<Uid> ImportOutliner(Document& merged, const Document& source, const Pre
     if (has(PrefabScope::TextureGroups)) importer.Nodes(merged.textureGroups, source.textureGroups, name);
     if (has(PrefabScope::MaterialMarkup)) {
         importer.Nodes(merged.materials.directories, source.materials.directories, unnamed);
-        importer.Nodes(merged.materials.renames, source.materials.renames, unnamed);
-        importer.Nodes(merged.materials.collapses, source.materials.collapses, unnamed);
+        importer.Nodes(merged.materials.replaces, source.materials.replaces, unnamed);
     }
     if (has(PrefabScope::Lods)) importer.Nodes(merged.lods, source.lods, name);
     if (has(PrefabScope::Skeleton)) {

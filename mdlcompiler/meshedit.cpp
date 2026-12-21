@@ -1059,8 +1059,8 @@ std::string EditMeshMissWarning(const EditMeshOperation& op) {
 
 bool ApplyEditMesh(Source& src, MaterialTable& mats,
                    const std::vector<EditMeshOperation>& operations,
-                   std::string* err, int* errorLine, std::vector<char>* reached) {
-    std::vector<char> selection(src.vertex.size(), 1);
+                   std::string* err, int* errorLine, std::vector<char>* reached, bool startNone) {
+    std::vector<char> selection(src.vertex.size(), startNone ? 0 : 1);
     if (reached) reached->resize(operations.size());
     bool tangentsDirty = false;
     for (std::size_t step = 0; step < operations.size(); ++step) {

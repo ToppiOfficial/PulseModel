@@ -175,32 +175,53 @@ bool RenderDefinition(Load& l) {
 // Materials
 // ---------------------------------------------------------------------------
 
-// Before any source loads: a collapse is resolved as faces load.
-bool MaterialCollapses(Load& l) {
-    for (const md::MaterialRuleNode& rule : l.d.materials.collapses) {
-        if (!rule.active()) continue;
-
-        const int line = l.Node("Material Markup: collapse " + Quoted(rule.from));
-        if (!ApplyCollapseMaterial(l.c, line, rule.from, rule.to))
-            return false;
-    }
-    return true;
-}
-
 bool MaterialDirectories(Load& l) {
     for (const md::MaterialPath& directory : l.d.materials.directories)
         if (directory.enabled) l.c.in.cdmaterials.push_back(directory.path);
     return true;
 }
 
-// After every source has loaded: a rename rewrites a loaded texture.
-bool MaterialRenames(Load& l) {
-    for (const md::MaterialRuleNode& rule : l.d.materials.renames) {
-        if (!rule.active()) continue;
+// `path` without the extension of its file name.
+std::string WithoutExtension(const std::string& path) {
+    const size_t dot = path.find_last_of('.');
+    const size_t slash = path.find_last_of("/\\");
+    if (dot != std::string::npos && (slash == std::string::npos || dot > slash)) return path.substr(0, dot);
+    return path;
+}
 
-        const int line = l.Node("Material Markup: rename " + Quoted(rule.from));
-        if (!ApplyRenameMaterial(l.c, line, rule.from, rule.to))
-            return false;
+// As compile.cpp MaterialNameMatches: the stored name's base name against `name` without its extension.
+bool MaterialBaseMatches(const std::string& stored, const std::string& name) {
+    const size_t slash = stored.find_last_of("/\\");
+    const std::string base = slash == std::string::npos ? stored : stored.substr(slash + 1);
+    return _stricmp(base.c_str(), WithoutExtension(name).c_str()) == 0;
+}
+
+// Replace Material, after every source has loaded: a rule renames every texture whose base name is its material. A
+// node's rules all match the names it found, so a later rule never matches another's replacement. Studio's
+// replaceMaterials runs the same rules.
+bool MaterialReplaces(Load& l) {
+    auto& textures = l.c.in.mats.textures;
+    for (const md::MaterialReplace& node : l.d.materials.replaces) {
+        if (!node.enabled) continue;
+
+        const int line = l.Node("Material Markup: Replace Material");
+        std::vector<std::string> before;
+        before.reserve(textures.size());
+        for (const auto& texture : textures) before.push_back(texture.name);
+
+        for (const md::MaterialRule& rule : node.replacements) {
+            if (!rule.complete()) continue;
+
+            bool found = false;
+            for (size_t i = 0; i < before.size(); ++i) {
+                if (!MaterialBaseMatches(before[i], rule.from)) continue;
+
+                textures[i].name = WithoutExtension(rule.to);
+                found = true;
+            }
+            if (!found)
+                return l.c.Fail(line, "Replace Material: " + Quoted(rule.from) + " is not a material of this model");
+        }
     }
     return true;
 }
@@ -376,6 +397,7 @@ void AppendBlock(MeshEdit& edit, const md::MeshEditBlock& block, int line, std::
         }
         edit.editOrder.emplace_back(false, edit.editBlocks.size() - 1);
         edit.sharedEditBlocks.push_back(reach != nullptr);
+        edit.startNoneEditBlocks.push_back(block.startNoneSelection);
     }
     edit.sharedReach.push_back(reach);
 }
@@ -1483,7 +1505,6 @@ bool Animations(Load& l) {
 // The passes, in the order the commands need.
 constexpr Pass kPasses[] = {
     Definition,
-    MaterialCollapses,
     MaterialDirectories,
     BoneDefinitions,
     RealignBones,
@@ -1493,7 +1514,7 @@ constexpr Pass kPasses[] = {
     SourceSkeletonEdits,
     Groups,
     Lods,
-    MaterialRenames,
+    MaterialReplaces,
     TextureGroups,
     Face,
     SetFlexes,

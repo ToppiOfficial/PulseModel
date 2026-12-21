@@ -32,7 +32,7 @@ namespace limits = pulse::limits;
 
 // The only format read; Studio converts older files when it opens them and mirrors this as CompilerOldestFormat
 // (assembly.cpp).
-inline constexpr int kFormatVersion = 30;
+inline constexpr int kFormatVersion = 31;
 
 using Uid = std::uint64_t;
 
@@ -55,6 +55,7 @@ struct MeshEditBlock
     bool enabled = true;
     bool ignoreSelectWarn = false;
     bool skeleton = false;
+    bool startNoneSelection = false;
     std::vector<MeshOperationNode> operations;
     std::vector<SkeletonOperationNode> skeletonOperations;
     std::string editorName;
@@ -245,19 +246,20 @@ struct MaterialPath
     std::string path;
 };
 
-struct MaterialRuleNode
+// Replace Material: after every source has loaded, the enabled nodes run in document order, each on the materials
+// the nodes before it left. A rule names a material without its folders and its replacement as a path under
+// materials/; the texture keeps its path flag.
+struct MaterialReplace
 {
     Uid uid = 0;
     bool enabled = true;
-    std::string from, to;
-
-    bool active() const { return enabled && !from.empty() && !to.empty(); }
+    std::vector<MaterialRule> replacements;
 };
 
 struct MaterialMarkup
 {
     std::vector<MaterialPath> directories;
-    std::vector<MaterialRuleNode> renames, collapses;
+    std::vector<MaterialReplace> replaces;
 };
 
 // One `$definebone`. A nested definition (`owner`) takes the bone around it as its parent.
@@ -819,11 +821,12 @@ inline constexpr std::size_t kBandCount = kBandLast + 1;
 enum class RowType : std::uint32_t
 {
     Render, BoundingBox, ViewBox, LightingOrigin, Mesh, MeshEdit, MeshBandEdit, ModelGroup, TextureGroup, MaterialPath,
-    MaterialRename, MaterialCollapse, BoneDefinition, Realign, RetiredHierarchy, BoneContents, Attachment, Eyeball,
-    Eyelid, HitboxSet, Hitbox, Physics, BoneMarkup, Trigger, HitboxRename, Prefab, Lod, Folder, BoneFlag, SetFlex, SetBindPose,
-    JiggleChainOptimize, MeshOperation, SkeletonOperation, ModelGroupChoice, MeshMorph, MeshSimplify
+    RetiredMaterialRename, RetiredMaterialCollapse, BoneDefinition, Realign, RetiredHierarchy, BoneContents,
+    Attachment, Eyeball, Eyelid, HitboxSet, Hitbox, Physics, BoneMarkup, Trigger, HitboxRename, Prefab, Lod, Folder,
+    BoneFlag, SetFlex, SetBindPose, JiggleChainOptimize, MeshOperation, SkeletonOperation, ModelGroupChoice, MeshMorph,
+    MeshSimplify, MaterialReplace
 };
-inline constexpr std::uint32_t kRowTypeLast = std::uint32_t(RowType::MeshSimplify);
+inline constexpr std::uint32_t kRowTypeLast = std::uint32_t(RowType::MaterialReplace);
 
 struct RowRef
 {

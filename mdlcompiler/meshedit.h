@@ -109,7 +109,8 @@ struct EditMeshOperation {
 // matched or found its target here. The caller warns once for the steps no mesh reached (EditMeshMissWarning).
 bool ApplyEditMesh(Source& src, MaterialTable& mats,
                    const std::vector<EditMeshOperation>& operations,
-                   std::string* err, int* errorLine, std::vector<char>* reached = nullptr);
+                   std::string* err, int* errorLine, std::vector<char>* reached = nullptr,
+                   bool startNone = false);
 
 // The warning for a Meshes band edit step that no edited mesh reached; empty for a step that cannot miss.
 std::string EditMeshMissWarning(const EditMeshOperation& op);

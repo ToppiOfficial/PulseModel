@@ -56,6 +56,7 @@ struct MeshEdit {
     // (ApplyEditMesh `reached`), null for the mesh's own; and per editBlocks entry whether it is such a copy.
     std::vector<std::vector<char>*> sharedReach;
     std::vector<char> sharedEditBlocks;
+    std::vector<char> startNoneEditBlocks;
     bool noMorph = false;
     bool ignoreMorphNormals = false; // .mdlasm only; zeroes every morph normal delta after the edits
     bool skeletalAwareDecimation = false; // $use_skeletalaware_decimation
