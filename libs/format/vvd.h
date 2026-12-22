@@ -15,6 +15,7 @@
 #include <cstdint>
 
 #include "math/math.h"
+#include "pulselimits.h"
 
 namespace pulse::format {
 
@@ -22,12 +23,9 @@ namespace pulse::format {
 inline constexpr int32_t kIdVertexFile = ('V' << 24) + ('S' << 16) + ('D' << 8) + 'I';
 inline constexpr int32_t kVertexFileVersion = 4;
 
-inline constexpr int kMaxNumLods = 8;
-inline constexpr int kMaxNumBonesPerVert = 3;
-
 struct mstudioboneweight_t {
-    float weight[kMaxNumBonesPerVert];
-    uint8_t bone[kMaxNumBonesPerVert];
+    float weight[limits::kMaxBonesPerVert];
+    uint8_t bone[limits::kMaxBonesPerVert];
     uint8_t numbones;
 };
 static_assert(sizeof(mstudioboneweight_t) == 16, "mstudioboneweight_t layout");
@@ -45,7 +43,7 @@ struct vertexFileHeader_t {
     int32_t version;  // 4
     int32_t checksum; // must match studiohdr_t
     int32_t numLODs;
-    int32_t numLODVertexes[kMaxNumLods];
+    int32_t numLODVertexes[limits::kMaxNumLods];
     int32_t numFixups;
     int32_t fixupTableStart;
     int32_t vertexDataStart;

@@ -33,12 +33,14 @@
 #include "format/vvd.h"
 #include "math/compressed.h"
 #include "minicollision/ivp_compact.h"
+#include "pulselimits.h"
 #include "strcompat.h"
 
 namespace mdldecompiler {
 namespace {
 
 namespace vtx = pulse::format::vtx;
+namespace lim = pulse::limits;
 using pulse::dmx::Guid;
 using pulse::dmx::IsNull;
 
@@ -83,7 +85,7 @@ bool BuildLodVerts(const std::vector<char>& buf, int lod,
         (buf.size() - static_cast<size_t>(h->vertexDataStart)) / sizeof(fm::mstudiovertex_t);
 
     if (h->numFixups <= 0) {
-        const int lodv = h->numLODVertexes[lod < fm::kMaxNumLods ? lod : 0];
+        const int lodv = h->numLODVertexes[lod < lim::kMaxNumLods ? lod : 0];
         size_t n = avail;
         if (lodv > 0 && static_cast<size_t>(lodv) < n)
             n = static_cast<size_t>(lodv);
@@ -1999,7 +2001,7 @@ std::vector<LodInfo> WriteRenderMeshes(const Mdl& m, const std::string& mdlPath,
 
     static const ModelTris empty;
     std::vector<fm::mstudiovertex_t> vvd;
-    for (int lod = 0; lod < numLods && lod < fm::kMaxNumLods; ++lod) {
+    for (int lod = 0; lod < numLods && lod < lim::kMaxNumLods; ++lod) {
         const LodLayout layout = BuildLodLayout(m, lod);
         if (!ExtractTris(vtxBuf, m, stride, lod, layout, tris))
             break;

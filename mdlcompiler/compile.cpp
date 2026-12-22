@@ -72,7 +72,6 @@ static constexpr int STUDIO_BONE_FLEX_TX = 0;
 static constexpr int STUDIO_BONE_FLEX_TZ = 2;
 
 static constexpr double kPiD = 3.14159265358979323846;
-static constexpr float kMaxCoord = 16384.0f;  // MAX_COORD_INTEGER
 
 namespace {
 
@@ -9769,15 +9768,15 @@ void CalcSequenceBoundingBoxes(Ctx& ctx) {
     for (Anim& panim : m.anims) {
         Vector3& bmin = panim.bmin;
         Vector3& bmax = panim.bmax;
-        if (bmin.x < -kMaxCoord || bmin.y < -kMaxCoord || bmin.z < -kMaxCoord ||
-            bmax.x > kMaxCoord || bmax.y > kMaxCoord || bmax.z > kMaxCoord) {
+        if (bmin.x < -lim::kMaxCoord || bmin.y < -lim::kMaxCoord || bmin.z < -lim::kMaxCoord ||
+            bmax.x > lim::kMaxCoord || bmax.y > lim::kMaxCoord || bmax.z > lim::kMaxCoord) {
             std::fprintf(stderr,
                          "WARNING: animation \"%s\" bounding box min (%g, %g, %g), "
                          "max (%g, %g, %g) exceeds coordinate range [%g, %g]; clamping\n",
                          panim.name.c_str(), bmin.x, bmin.y, bmin.z,
-                         bmax.x, bmax.y, bmax.z, -kMaxCoord, kMaxCoord);
-            bmin = VecMax(bmin, Vector3{-kMaxCoord, -kMaxCoord, -kMaxCoord});
-            bmax = VecMin(bmax, Vector3{kMaxCoord, kMaxCoord, kMaxCoord});
+                         bmax.x, bmax.y, bmax.z, -lim::kMaxCoord, lim::kMaxCoord);
+            bmin = VecMax(bmin, Vector3{-lim::kMaxCoord, -lim::kMaxCoord, -lim::kMaxCoord});
+            bmax = VecMin(bmax, Vector3{lim::kMaxCoord, lim::kMaxCoord, lim::kMaxCoord});
         }
     }
 

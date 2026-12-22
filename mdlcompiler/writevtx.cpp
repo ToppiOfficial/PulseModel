@@ -32,8 +32,6 @@ namespace lim = pulse::limits;
 
 namespace {
 
-constexpr int kMaxBonesPerVert = 3;
-
 // VtxMesh flags
 constexpr int kMeshIsTeeth = 0x01;
 constexpr int kMeshIsEyes = 0x02;
@@ -127,7 +125,7 @@ struct HardwareMatrixState {
 struct Face {
     int vertID[4] = {-1, -1, -1, -1};
     int neighborID[4] = {-1, -1, -1, -1};
-    int boneID[kMaxBonesPerVert * 4];
+    int boneID[lim::kMaxBonesPerVert * 4];
     int numBones = 0;
     bool touched = false;
 };
@@ -143,7 +141,7 @@ struct Strip {
     std::vector<fmt::vtx::Vertex_t> verts;
     uint8_t flags = 0;
     int numBoneStateChanges = 0;
-    BoneStateChange boneStateChanges[fmt::vtx::kMaxBonesPerStrip];
+    BoneStateChange boneStateChanges[lim::kMaxBonesPerStrip];
     // post-process results
     int stripGroupIndexOffset = 0;
     int stripGroupVertexOffset = 0;
@@ -243,7 +241,7 @@ void TryToReduceBoneInfluence(fmt::vtx::Vertex_t& v, fmt::mstudioboneweight_t& b
     while (v.numBones > maxBones) {
         int lightest = -1;
         float lightestWeight = 2.0f;
-        for (int slot = 0; slot < kMaxBonesPerVert; ++slot) {
+        for (int slot = 0; slot < lim::kMaxBonesPerVert; ++slot) {
             if (used(slot) && weightOf(slot) < lightestWeight) {
                 lightest = slot;
                 lightestWeight = weightOf(slot);
@@ -253,17 +251,17 @@ void TryToReduceBoneInfluence(fmt::vtx::Vertex_t& v, fmt::mstudioboneweight_t& b
             break;
 
         // close the gap and free the last slot
-        for (int slot = lightest; slot + 1 < kMaxBonesPerVert; ++slot) {
+        for (int slot = lightest; slot + 1 < lim::kMaxBonesPerVert; ++slot) {
             v.boneID[slot] = v.boneID[slot + 1];
             v.boneWeightIndex[slot] = v.boneWeightIndex[slot + 1];
         }
-        v.boneID[kMaxBonesPerVert - 1] = 255;
-        v.boneWeightIndex[kMaxBonesPerVert - 1] = 0;
+        v.boneID[lim::kMaxBonesPerVert - 1] = 255;
+        v.boneWeightIndex[lim::kMaxBonesPerVert - 1] = 0;
         --v.numBones;
     }
 
     float total = 0.0f;
-    for (int slot = 0; slot < kMaxBonesPerVert; ++slot)
+    for (int slot = 0; slot < lim::kMaxBonesPerVert; ++slot)
         if (used(slot))
             total += weightOf(slot);
 
@@ -271,7 +269,7 @@ void TryToReduceBoneInfluence(fmt::vtx::Vertex_t& v, fmt::mstudioboneweight_t& b
         return;
 
     const float rescale = 1.0f / total;
-    for (int slot = 0; slot < kMaxBonesPerVert; ++slot)
+    for (int slot = 0; slot < lim::kMaxBonesPerVert; ++slot)
         if (used(slot))
             weightOf(slot) *= rescale;
 }
@@ -332,7 +330,7 @@ bool GenerateStripGroupVerticesFromFace(Builder& b, const source::SrcFace& face,
             out[fi].boneID[boneID] = bw->bone[boneID];
             out[fi].boneWeightIndex[boneID] = static_cast<uint8_t>(boneID);
         }
-        for (; boneID < kMaxBonesPerVert; boneID++) {
+        for (; boneID < lim::kMaxBonesPerVert; boneID++) {
             out[fi].boneID[boneID] = 255;
             out[fi].boneWeightIndex[boneID] = static_cast<uint8_t>(boneID);
         }
@@ -414,7 +412,7 @@ void BuildNeighborInfo(std::vector<Face>& faceList, int numVerts) {
 // the palette still lacks, kept current as bones are allocated. The lowest face
 // id in the lowest allowed bucket is the face a full in-order scan would pick.
 struct SeedIndex {
-    static constexpr int kBuckets = kMaxBonesPerVert * 3 + 1;
+    static constexpr int kBuckets = lim::kMaxBonesPerVert * 3 + 1;
     std::vector<int> newBones;              // per face, palette bones it still needs
     std::vector<uint64_t> bits[kBuckets];   // untouched faces per newBones value
     size_t firstWord[kBuckets] = {};        // no set bit below this word
@@ -726,7 +724,7 @@ void ProcessStripGroup(Builder& b, StripGroup* pStripGroup, bool bIsHWSkinned, b
                 if (stripGroupVert[c].numBones > numVertexBones)
                     numVertexBones = stripGroupVert[c].numBones;
             int uniqueBones = 0;
-            int seenList[kMaxBonesPerVert * 3];
+            int seenList[lim::kMaxBonesPerVert * 3];
             for (int c = 0; c < 3; c++) {
                 for (int bi = 0; bi < stripGroupVert[c].numBones; bi++) {
                     int bone = stripGroupVert[c].boneID[bi];

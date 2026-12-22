@@ -8,6 +8,7 @@
 #include <memory>
 
 #include "mdlasmdoc.h"
+#include "pulselimits.h"
 #include "zstd/zstd.h"
 
 namespace pulse::mdlasm::core {
@@ -16,8 +17,6 @@ namespace {
 constexpr std::uint64_t kHeaderBytes = 32, kEntryBytes = 40;
 constexpr std::uint32_t kSupportedCodec = 1, kContainerVersion = 1, kNewestDocument = pulse::mdlasm::kFormatVersion;
 constexpr std::array<char, 8> kSignature{'M', 'D', 'L', 'A', 'S', 'M', '\0', '\0'};
-// The most one chunk may declare; an embedded source is a single chunk.
-constexpr std::uint64_t kMaxChunkBytes = std::uint64_t(2) << 30;
 
 template<class T> T peek(const std::string& file, std::uint64_t at) {
     using U = std::make_unsigned_t<T>;
@@ -93,7 +92,7 @@ ChunkReader::ChunkReader(const std::string& path) {
 
 std::string ChunkReader::decompress(const Chunk& chunk) const {
     if (chunk.codec != kSupportedCodec) throw std::runtime_error("A model section uses an unsupported encoding.");
-    if (chunk.raw > kMaxChunkBytes) throw std::runtime_error("A model section is too large.");
+    if (chunk.raw > limits::kMaxAssemblyChunkBytes) throw std::runtime_error("A model section is too large.");
 
     std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> context(ZSTD_createDCtx(), ZSTD_freeDCtx);
     if (!context) throw std::runtime_error("Cannot allocate the decompressor.");

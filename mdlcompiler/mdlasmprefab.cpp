@@ -2,6 +2,7 @@
 
 #include "mdlasmprefab.h"
 #include "mdlasmanim.h"
+#include "pulselimits.h"
 
 #include <algorithm>
 #include <array>
@@ -17,8 +18,6 @@
 
 namespace pulse::mdlasm {
 namespace {
-
-constexpr std::size_t kMaxDepth = 8;
 
 bool SameName(std::string_view a, std::string_view b)
 {
@@ -670,8 +669,8 @@ std::shared_ptr<const Document> LoadPrefab(const std::string& label, const std::
         problem("it imports itself through its prefabs.");
         return {};
     }
-    if (chain.size() > kMaxDepth) {
-        problem("prefabs nest more than " + std::to_string(kMaxDepth) + " files deep.");
+    if (chain.size() > limits::kMaxPrefabDepth) {
+        problem("prefabs nest more than " + std::to_string(limits::kMaxPrefabDepth) + " files deep.");
         return {};
     }
     std::error_code missing;

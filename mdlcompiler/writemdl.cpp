@@ -2327,8 +2327,8 @@ struct UsedVertex {
 };
 
 struct LodMeshInfo {
-    int offsets[fmt::kMaxNumLods] = {};
-    int numVertexes[fmt::kMaxNumLods] = {};
+    int offsets[lim::kMaxNumLods] = {};
+    int numVertexes[lim::kMaxNumLods] = {};
 };
 
 struct VertexPool {
@@ -2555,8 +2555,8 @@ bool FixupBuffers(cm::CompiledModel& m, std::vector<uint8_t>& mdlBuf,
                 auto* meshes = reinterpret_cast<fmt::mstudiomesh_t*>(
                     reinterpret_cast<uint8_t*>(sm) + sm->meshindex);
                 for (int mm = 0; mm < sm->nummeshes; mm++) {
-                    int offsets[fmt::kMaxNumLods] = {};
-                    int counts[fmt::kMaxNumLods] = {};
+                    int offsets[lim::kMaxNumLods] = {};
+                    int counts[lim::kMaxNumLods] = {};
                     if (meshes[mm].numvertices != 0)
                         FindVertexOffsets(vertexOffset, offsets, counts, numLODs, vertexList);
                     for (int n = 0; n < numLODs; n++) {
@@ -2650,7 +2650,7 @@ bool FixupBuffers(cm::CompiledModel& m, std::vector<uint8_t>& mdlBuf,
                     if (maxCount < p) maxCount = p;
             newHdr->numLODVertexes[n] = maxCount + 1;
         }
-        for (int n = numLODs; n < fmt::kMaxNumLods; n++)
+        for (int n = numLODs; n < lim::kMaxNumLods; n++)
             newHdr->numLODVertexes[n] = newHdr->numLODVertexes[numLODs - 1];
 
         if (numFixups) {
@@ -2790,7 +2790,7 @@ bool FixupBuffers(cm::CompiledModel& m, std::vector<uint8_t>& mdlBuf,
                             total += info.numVertexes[p];
                         meshes[mm].vertexdata.numLODVertexes[n] = total;
                     }
-                    for (int p = n; p < fmt::kMaxNumLods; p++)
+                    for (int p = n; p < lim::kMaxNumLods; p++)
                         meshes[mm].vertexdata.numLODVertexes[p] =
                             meshes[mm].vertexdata.numLODVertexes[numLODs - 1];
 

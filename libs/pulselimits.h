@@ -18,6 +18,7 @@
 #ifndef PULSEMDL_LIMITS_H
 #define PULSEMDL_LIMITS_H
 
+#include <cstddef>
 #include <cstdint>
 
 namespace pulse::limits {
@@ -89,6 +90,10 @@ inline constexpr int kMaxProceduralBones = kMaxBones; // one per bone
 // authored ceiling, not a soft budget.
 inline constexpr int kMaxProceduralTriggers = 32;
 
+// --- Coordinates ----------------------------------------------------------
+// [engine] MAX_COORD_INTEGER; animation bounding boxes are clamped to it.
+inline constexpr float kMaxCoord = 16384.0f;
+
 // --- Textures / materials -------------------------------------------------
 // [format] vtx::MaterialReplacementHeader_t::materialID and the .mdl skin ref
 // table are int16. NOTE: sizes the per-material arrays on Source and Model
@@ -145,6 +150,11 @@ inline constexpr int kMaxMacroExpansions = 65536; // [tool] Runaway-recursion gu
 // would be memcpy'd past the write buffer's commit headroom. Text; 1 MB is
 // already orders of magnitude past any real $keyvalues.
 inline constexpr int kMaxKeyValuesBytes  = 1 << 20;
+
+// --- Model assembly (.mdlasm) ----------------------------------------------
+inline constexpr std::size_t   kMaxPrefabDepth        = 8; // [tool] nested prefab files
+// [tool] The most one chunk may declare; an embedded source is a single chunk.
+inline constexpr std::uint64_t kMaxAssemblyChunkBytes = std::uint64_t(2) << 30;
 
 // --- Names ----------------------------------------------------------------
 // [tool] String-table names are unbounded, but mstudiomodel_t::name and
