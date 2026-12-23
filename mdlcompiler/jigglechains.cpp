@@ -4,9 +4,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
+#include <cfloat>
 #include <cmath>
-#include <complex>
+#include <functional>
+#include <numeric>
+#include <thread>
+#include <utility>
 
 #include "math/math.h"
 
@@ -23,8 +28,16 @@ std::string Lower(std::string text) {
 }
 
 Vector3 Sub(const Vector3& a, const Vector3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
-float Length(const Vector3& v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); }
-Vector3 Origin(const matrix3x4& m) { return {m.m[0][3], m.m[1][3], m.m[2][3]}; }
+Vector3 Add(const Vector3& a, const Vector3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+Vector3 Scale(const Vector3& v, float by) { return {v.x * by, v.y * by, v.z * by}; }
+float Dot(const Vector3& a, const Vector3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+float Length(const Vector3& v) { return std::sqrt(Dot(v, v)); }
+Vector3 Unit(const Vector3& v) { return Scale(v, 1.0f / (Length(v) + FLT_EPSILON)); }
+Vector3 Cross(const Vector3& a, const Vector3& b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+Vector3 Column(const matrix3x4& m, int column) { return {m.m[0][column], m.m[1][column], m.m[2][column]}; }
+Vector3 Origin(const matrix3x4& m) { return Column(m, 3); }
 
 // The point `along` units down the line through `origins`, two or more, whose running distances are `arc`.
 Vector3 PointAlong(const std::vector<Vector3>& origins, const std::vector<float>& arc, float along) {
@@ -87,262 +100,637 @@ std::vector<std::size_t> PickKept(const std::vector<float>& arc, const std::vect
     return kept;
 }
 
-// One axis of a group of springs as a single spring: the weighted stiffness, the damping that keeps the group's
-// weighted damping ratio d / (2 sqrt(k)), and the summed sway the group gives the chain's end.
-struct GroupSpring {
-    float stiffness = 0.0f, damping = 0.0f, sway = 0.0f;
-
-    void SetStiffness(float value) {
-        damping *= std::sqrt(value / stiffness);
-        stiffness = value;
-    }
+// One jigglebone of a chain with its rest frame in model space.
+struct ChainLink {
+    matrix3x4 bind;
+    cm::JiggleBone jiggle;
 };
 
-// A bone without a spring (stiffness 0) makes the axis springless.
-GroupSpring CombineSprings(const std::vector<const cm::JiggleBone*>& group, const std::vector<float>& weights,
-                           float cm::JiggleBone::*stiffness, float cm::JiggleBone::*damping) {
-    GroupSpring out;
-    float total = 0.0f, ratio = 0.0f;
-    for (std::size_t i = 0; i < group.size(); ++i) {
-        const float k = group[i]->*stiffness;
-        if (k <= 0.0f)
-            return {0.0f, group.front()->*damping, 0.0f};
+struct ChainRig {
+    matrix3x4 parent; // rest frame of the bone the chain hangs from, in model space
+    std::vector<ChainLink> links;
+};
 
-        total += weights[i];
-        out.stiffness += weights[i] * k;
-        ratio += weights[i] * (group[i]->*damping) / (2.0f * std::sqrt(k));
-        out.sway += weights[i] / k;
-    }
-    out.stiffness /= total;
-    out.damping = 2.0f * (ratio / total) * std::sqrt(out.stiffness);
-    return out;
+bool IsSpringy(const cm::JiggleBone& bone) {
+    return (bone.flags & cm::kJiggleIsFlexible) && bone.length > 0.0f && bone.yawStiffness > 0.0f
+        && bone.pitchStiffness > 0.0f;
 }
 
-// `length` is no distance: a bone turns by its tip's lag over `length`, and swings at a speed set by stiffness alone.
-// So the group's springs stay and `length` makes up for the bones gone, which is where FitChain starts from.
-// `reach` is each bone's distance to the chain's end, `newReach` the kept bone's.
-cm::JiggleBone RetuneGroup(const std::vector<const cm::JiggleBone*>& group, const std::vector<float>& reach,
-                           float newReach) {
-    cm::JiggleBone out = *group.front();
-    if (!(out.flags & cm::kJiggleIsFlexible))
-        return out;
+// A chain bone and how much of its bend a kept bone takes over.
+struct BendShare {
+    const cm::JiggleBone* bone;
+    float share;
+};
 
-    // Rigid bones in the group carry no spring of their own. A bone counts by what its lag moves the chain's end.
-    std::vector<const cm::JiggleBone*> flexible;
-    std::vector<float> weights;
-    for (std::size_t i = 0; i < group.size(); ++i) {
-        if (!(group[i]->flags & cm::kJiggleIsFlexible))
-            continue;
-        if (group[i]->length <= 0.0f || reach[i] <= 0.0f)
-            return out;
-        flexible.push_back(group[i]);
-        weights.push_back(reach[i] / group[i]->length);
+float Total(const std::vector<BendShare>& group, const std::function<float(const cm::JiggleBone&)>& value) {
+    float total = 0.0f;
+    for (const BendShare& entry : group)
+        total += entry.share * value(*entry.bone);
+    return total;
+}
+
+bool AllHave(const std::vector<BendShare>& group, int flag) {
+    return std::all_of(group.begin(), group.end(),
+                       [flag](const BendShare& entry) { return (entry.bone->flags & flag) != 0; });
+}
+
+// A push bends a jigglebone by push / (stiffness * length), so those bends add up along a chain while stiffness
+// alone does not. Damping, tip mass and length are averages, counted by how far each bone bends.
+void CombineTipSprings(const std::vector<BendShare>& group, cm::JiggleBone& out) {
+    if (!std::all_of(group.begin(), group.end(), [](const BendShare& entry) { return IsSpringy(*entry.bone); }))
+        return;
+
+    const auto yawBend = [](const cm::JiggleBone& bone) { return 1.0f / (bone.yawStiffness * bone.length); };
+    const auto pitchBend = [](const cm::JiggleBone& bone) { return 1.0f / (bone.pitchStiffness * bone.length); };
+    const float yaw = Total(group, yawBend);
+    const float pitch = Total(group, pitchBend);
+    const float length = Total(group, [&](const cm::JiggleBone& bone) { return bone.length * yawBend(bone); }) / yaw;
+
+    // A bone that takes over little bend turns less through its length, not through a spring stiffer than any here.
+    float stiffest = 0.0f;
+    for (const BendShare& entry : group)
+        stiffest = std::max(stiffest, entry.bone->yawStiffness);
+
+    out.flags = (out.flags | cm::kJiggleIsFlexible) & ~cm::kJiggleIsRigid;
+    out.yawStiffness = std::min(1.0f / (yaw * length), stiffest);
+    out.length = 1.0f / (yaw * out.yawStiffness);
+    out.pitchStiffness = 1.0f / (pitch * out.length);
+    out.yawDamping = Total(group, [&](const cm::JiggleBone& bone) { return bone.yawDamping * yawBend(bone); }) / yaw;
+    out.pitchDamping =
+        Total(group, [&](const cm::JiggleBone& bone) { return bone.pitchDamping * pitchBend(bone); }) / pitch;
+    out.tipMass = Total(group, [&](const cm::JiggleBone& bone) { return bone.tipMass * yawBend(bone); }) / yaw;
+}
+
+// The stretch of every bone that can change length adds up; with none, the kept bone keeps its length.
+void CombineStretch(const std::vector<BendShare>& group, cm::JiggleBone& out) {
+    if (AllHave(group, cm::kJiggleHasLengthConstraint)) {
+        out.flags |= cm::kJiggleHasLengthConstraint;
+        return;
     }
 
-    GroupSpring yaw = CombineSprings(flexible, weights, &cm::JiggleBone::yawStiffness, &cm::JiggleBone::yawDamping);
-    GroupSpring pitch = CombineSprings(flexible, weights, &cm::JiggleBone::pitchStiffness, &cm::JiggleBone::pitchDamping);
-    const GroupSpring along =
-        CombineSprings(flexible, weights, &cm::JiggleBone::alongStiffness, &cm::JiggleBone::alongDamping);
+    std::vector<BendShare> stretchy;
+    for (const BendShare& entry : group)
+        if (!(entry.bone->flags & cm::kJiggleHasLengthConstraint))
+            stretchy.push_back(entry);
+    out.flags &= ~cm::kJiggleHasLengthConstraint;
+    if (std::any_of(stretchy.begin(), stretchy.end(),
+                    [](const BendShare& entry) { return entry.bone->alongStiffness <= 0.0f; }))
+        return;
 
-    // Both axes share one length; where they ask for different ones, each stiffness takes up its difference.
-    float lengths = 0.0f;
-    int axes = 0;
-    for (const GroupSpring* axis : {&yaw, &pitch})
-        if (axis->sway > 0.0f) {
-            lengths += newReach / (axis->stiffness * axis->sway);
-            ++axes;
-        }
-    if (axes > 0) {
-        out.length = lengths / float(axes);
-        for (GroupSpring* axis : {&yaw, &pitch})
-            if (axis->sway > 0.0f)
-                axis->SetStiffness(newReach / (out.length * axis->sway));
-    }
+    const auto stretch = [](const cm::JiggleBone& bone) { return 1.0f / bone.alongStiffness; };
+    const float total = Total(stretchy, stretch);
+    out.alongStiffness = 1.0f / total;
+    out.alongDamping =
+        Total(stretchy, [&](const cm::JiggleBone& bone) { return bone.alongDamping * stretch(bone); }) / total;
+}
 
-    out.yawStiffness = yaw.stiffness;
-    out.yawDamping = yaw.damping;
-    out.pitchStiffness = pitch.stiffness;
-    out.pitchDamping = pitch.damping;
-    out.alongStiffness = along.stiffness;
-    out.alongDamping = along.damping;
-
-    // A limit holds only when every bone it sums had it.
-    const auto all = [&](int flag) {
-        return std::all_of(flexible.begin(), flexible.end(), [flag](const cm::JiggleBone* bone) {
-            return (bone->flags & flag) != 0;
-        });
-    };
+// Limits add up like the bends they stop. One holds only when every bone it sums has it.
+void CombineLimits(const std::vector<BendShare>& group, cm::JiggleBone& out) {
+    const float shares = Total(group, [](const cm::JiggleBone&) { return 1.0f; });
     const auto sum = [&](float cm::JiggleBone::*member) {
-        float total = 0.0f;
-        for (const cm::JiggleBone* bone : flexible)
-            total += bone->*member;
-        return total;
+        return std::clamp(Total(group, [&](const cm::JiggleBone& bone) { return bone.*member; }), -pm::kPiF, pm::kPiF);
     };
     const auto average = [&](float cm::JiggleBone::*member) {
-        float total = 0.0f, weight = 0.0f;
-        for (std::size_t i = 0; i < flexible.size(); ++i) {
-            total += weights[i] * (flexible[i]->*member);
-            weight += weights[i];
-        }
-        return weight > 0.0f ? total / weight : out.*member;
+        return Total(group, [&](const cm::JiggleBone& bone) { return bone.*member; }) / shares;
     };
 
     out.flags &= ~(cm::kJiggleHasAngleConstraint | cm::kJiggleHasYawConstraint | cm::kJiggleHasPitchConstraint);
-    if (all(cm::kJiggleHasAngleConstraint)) {
+    if (AllHave(group, cm::kJiggleHasAngleConstraint)) {
         out.flags |= cm::kJiggleHasAngleConstraint;
-        out.angleLimit = std::min(sum(&cm::JiggleBone::angleLimit), pm::kPiF);
+        out.angleLimit = sum(&cm::JiggleBone::angleLimit);
     }
-    if (all(cm::kJiggleHasYawConstraint)) {
+    if (AllHave(group, cm::kJiggleHasYawConstraint)) {
         out.flags |= cm::kJiggleHasYawConstraint;
-        out.minYaw = std::max(sum(&cm::JiggleBone::minYaw), -pm::kPiF);
-        out.maxYaw = std::min(sum(&cm::JiggleBone::maxYaw), pm::kPiF);
+        out.minYaw = sum(&cm::JiggleBone::minYaw);
+        out.maxYaw = sum(&cm::JiggleBone::maxYaw);
     }
-    if (all(cm::kJiggleHasPitchConstraint)) {
+    if (AllHave(group, cm::kJiggleHasPitchConstraint)) {
         out.flags |= cm::kJiggleHasPitchConstraint;
-        out.minPitch = std::max(sum(&cm::JiggleBone::minPitch), -pm::kPiF);
-        out.maxPitch = std::min(sum(&cm::JiggleBone::maxPitch), pm::kPiF);
+        out.minPitch = sum(&cm::JiggleBone::minPitch);
+        out.maxPitch = sum(&cm::JiggleBone::maxPitch);
     }
     out.yawFriction = average(&cm::JiggleBone::yawFriction);
     out.yawBounce = average(&cm::JiggleBone::yawBounce);
     out.pitchFriction = average(&cm::JiggleBone::pitchFriction);
     out.pitchBounce = average(&cm::JiggleBone::pitchBounce);
+}
+
+// The values a kept bone starts the fit with. `own` is the authored jigglebone of the same name; what the group
+// does not decide, such as its base spring and boing, stays as authored there.
+cm::JiggleBone CombineGroup(const std::vector<BendShare>& group, const cm::JiggleBone& own) {
+    cm::JiggleBone out = own;
+    std::vector<BendShare> bending;
+    for (const BendShare& entry : group)
+        if (entry.bone->flags & (cm::kJiggleIsFlexible | cm::kJiggleIsRigid))
+            bending.push_back(entry);
+    if (bending.empty())
+        return out;
+
+    CombineTipSprings(bending, out);
+    CombineStretch(bending, out);
+    CombineLimits(bending, out);
     return out;
 }
 
-// One swing axis of a jigglebone: where it sits down the chain and its spring.
-struct ChainLink {
-    float at = 0.0f, stiffness = 0.0f, damping = 0.0f, length = 0.0f;
+// How much of each chain bone's motion each kept bone carries: the three quadratic B-spline weights at the middle of
+// the stretch the chain bone covers, with a kept bone centered on its own stretch. On an even curve this puts every
+// point back where the full chain has it, wherever on the bone it sits, and what one bone held rigidly stays rigid.
+std::vector<std::vector<float>> ShareMotion(const std::vector<float>& arc, float end, std::size_t kept) {
+    std::vector<std::vector<float>> shares;
+    for (std::size_t i = 0; i < arc.size(); ++i) {
+        const float after = i + 1 < arc.size() ? arc[i + 1] : end;
+        const float middle = (arc[i] + after) * 0.5f / (end / float(kept));
+        const std::size_t own = std::min(kept - 1, std::size_t(middle));
+        const float t = std::min(middle - float(own), 1.0f);
+
+        // The first and last kept bone also take the share of the neighbor they lack.
+        const float previous = own > 0 ? (1.0f - t) * (1.0f - t) * 0.5f : 0.0f;
+        const float next = own + 1 < kept ? t * t * 0.5f : 0.0f;
+        std::vector<float> row(kept, 0.0f);
+        if (own > 0) row[own - 1] = previous;
+        if (own + 1 < kept) row[own + 1] = next;
+        row[own] = 1.0f - previous - next;
+        shares.push_back(std::move(row));
+    }
+    return shares;
+}
+
+constexpr float kFrame = 1.0f / 60.0f;
+
+// The model's motions the fit compares both chains on, as world frames at 60 a second, each starting at rest.
+// Every direction has its mirror, so mirrored chains get the same values.
+using Motion = std::vector<matrix3x4>;
+
+float Ease(float time, float from, float to) {
+    const float t = std::clamp((time - from) / (to - from), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+// The way gone at `time` by a speed that eases from 0 to 1 between `from` and `to`.
+float EasedDistance(float time, float from, float to) {
+    const float t = std::clamp((time - from) / (to - from), 0.0f, 1.0f);
+    return (to - from) * (t * t * t - 0.5f * t * t * t * t) + std::max(time - to, 0.0f);
+}
+
+template <typename Place>
+Motion RecordMotion(float seconds, Place place) {
+    Motion frames;
+    const int count = int(seconds / kFrame);
+    for (int frame = 0; frame < count; ++frame)
+        frames.push_back(place(float(frame) * kFrame));
+    return frames;
+}
+
+// Runs and stops in four directions, turns, leans of the bone the chain hangs from, at `pivot`, and a jump with a
+// crouch. Speeds are those of a Source player.
+std::vector<Motion> FitMotions(const Vector3& pivot) {
+    constexpr float kRunSpeed = 200.0f, kStepHeight = 1.5f, kStepTempo = 17.0f;
+    constexpr float kTurn = 2.2f, kLean = 0.45f;
+    constexpr float kJumpSpeed = 280.0f, kGravity = 800.0f, kCrouch = 16.0f;
+
+    std::vector<Motion> motions;
+    for (const auto& [x, y] : {std::pair{1.0f, 0.0f}, {-1.0f, 0.0f}, {0.0f, 1.0f}, {0.0f, -1.0f}})
+        motions.push_back(RecordMotion(2.4f, [x = x, y = y](float time) {
+            const float way = kRunSpeed * (EasedDistance(time, 0.1f, 0.35f) - EasedDistance(time, 1.4f, 1.6f));
+            const float running = Ease(time, 0.1f, 0.35f) - Ease(time, 1.4f, 1.6f);
+            matrix3x4 out;
+            pm::AngleMatrix({}, {x * way, y * way, running * kStepHeight * std::sin(kStepTempo * time)}, out);
+            return out;
+        }));
+
+    for (const float side : {1.0f, -1.0f})
+        motions.push_back(RecordMotion(2.4f, [side](float time) {
+            matrix3x4 out;
+            pm::AngleMatrix({0.0f, 0.0f, side * kTurn * (Ease(time, 0.1f, 0.5f) - Ease(time, 1.3f, 1.5f))}, out);
+            return out;
+        }));
+
+    for (const auto& [roll, pitch] : {std::pair{1.0f, 0.0f}, {-1.0f, 0.0f}, {0.0f, 1.0f}, {0.0f, -1.0f}})
+        motions.push_back(RecordMotion(2.0f, [roll = roll, pitch = pitch, pivot](float time) {
+            const float lean = kLean * (Ease(time, 0.1f, 0.4f) - Ease(time, 1.0f, 1.2f));
+            matrix3x4 out;
+            pm::AngleMatrix({roll * lean, pitch * lean, 0.0f}, out);
+            const Vector3 shift = Sub(pivot, pm::VectorRotate(pivot, out));
+            pm::AngleMatrix({roll * lean, pitch * lean, 0.0f}, shift, out);
+            return out;
+        }));
+
+    motions.push_back(RecordMotion(2.4f, [](float time) {
+        const float air = std::clamp(time - 0.1f, 0.0f, 2.0f * kJumpSpeed / kGravity);
+        const float height = kJumpSpeed * air - 0.5f * kGravity * air * air;
+        const float crouch = kCrouch * (Ease(time, 1.2f, 1.4f) - Ease(time, 1.8f, 2.0f));
+        matrix3x4 out;
+        pm::AngleMatrix({}, {0.0f, 0.0f, height - crouch}, out);
+        return out;
+    }));
+    return motions;
+}
+
+struct TipState {
+    Vector3 position, velocity;
 };
 
-// How far the chain's end sways off a stiff chain's, in natural log, at a range of tempos around its own: first with
-// the root moving sideways, then with it turning. Each bone's tip is a damped spring riding the bone above it.
-std::vector<float> SwayByTempo(const std::vector<ChainLink>& links, float end, float tempo) {
-    constexpr int kTempos = 32;
-    constexpr float kSlowest = 0.2f, kFastest = 3.0f;
-
-    std::vector<float> sway;
-    for (const bool turn : {false, true})
-        for (int step = 0; step < kTempos; ++step) {
-            const float w = tempo * kSlowest * std::pow(kFastest / kSlowest, float(step) / float(kTempos - 1));
-            std::complex<float> base = turn ? 0.0f : 1.0f, angle = turn ? 1.0f : 0.0f;
-            float at = 0.0f;
-            for (const ChainLink& link : links) {
-                base += angle * (link.at - at);
-                at = link.at;
-
-                const std::complex<float> spring(link.stiffness - w * w, link.damping * w);
-                const std::complex<float> tip = (base + link.length * angle) * link.stiffness / spring;
-                angle = (tip - base) / link.length;
-            }
-            sway.push_back(std::log(std::abs(base + angle * (end - at) - (turn ? end : 1.0f))));
-        }
-    return sway;
-}
-
-// Solves for the springs of `kept` that sway its end as far as `full` at every tempo, starting from the values it
-// has. Every bone shares one scale per value, so a stiffer part stays stiffer. `fixedLength` leaves lengths alone.
-void FitSwing(const std::vector<ChainLink>& full, std::vector<ChainLink>& kept, float end, bool fixedLength) {
-    float stiffness = 0.0f;
-    for (const ChainLink& link : full)
-        stiffness += link.stiffness / float(full.size());
-    const float tempo = std::sqrt(stiffness);
-    const std::vector<float> wanted = SwayByTempo(full, end, tempo);
-
-    // Stiffness, damping and length, in natural log.
-    using Scale = std::array<float, 3>;
-    const auto scaled = [&](const Scale& scale) {
-        std::vector<ChainLink> links = kept;
-        for (ChainLink& link : links) {
-            link.stiffness *= std::exp(scale[0]);
-            link.damping *= std::exp(scale[1]);
-            link.length *= std::exp(scale[2]);
-        }
-        return links;
-    };
-    const auto error = [&](const Scale& scale) {
-        const std::vector<float> sway = SwayByTempo(scaled(scale), end, tempo);
-        float total = 0.0f;
-        for (std::size_t i = 0; i < sway.size(); ++i)
-            total += (sway[i] - wanted[i]) * (sway[i] - wanted[i]);
-        return total;
-    };
-
-    // A softer answer and a stiffer one can fit almost equally well, and the least change of one bone would flip
-    // between them. Fewer bones have to lag more each, so the search starts soft and never ends stiffer than `kept`.
-    Scale best{-0.6f, -0.4f, fixedLength ? 0.0f : 0.2f};
-    float bestError = error(best);
-    if (!std::isfinite(bestError))
+// Puts the tip back on the edge of the range when its angle toward `side` leaves it, which also stops the tip.
+void LimitSide(TipState& tip, const Vector3& origin, const Vector3& side, const Vector3& other, const Vector3& forward,
+               float low, float high) {
+    const Vector3 along = Sub(tip.position, origin);
+    const float angle = std::atan2(Dot(side, along), Dot(forward, along));
+    if (angle >= low && angle <= high)
         return;
 
-    // Tries each value up and down, with ever finer steps once none helps. No value goes past four times either way.
-    const std::size_t values = fixedLength ? 2 : 3;
-    for (float stride = 0.4f; stride > 0.01f;) {
-        bool improved = false;
-        for (std::size_t value = 0; value < values; ++value)
-            for (const float move : {stride, -stride}) {
-                Scale trial = best;
-                trial[value] += move;
-                if (std::fabs(trial[value]) > std::log(4.0f) || trial[0] > 0.0f)
-                    continue;
-                const float trialError = error(trial);
-                if (!(trialError < bestError))
-                    continue;
+    const float limit = angle < low ? low : high;
+    const Vector3 edge = Add(Scale(side, std::sin(limit)), Scale(forward, std::cos(limit)));
+    tip.position = Add(origin, Add(Scale(other, Dot(other, along)), Scale(edge, Dot(edge, along))));
+    tip.velocity = {};
+}
 
-                best = trial;
-                bestError = trialError;
-                improved = true;
+// One frame of the engine's jigglebone: its tip chases the goal frame's tip and the bone points at it. The base
+// spring and boing are left out, since the fit does not change them.
+matrix3x4 SwingBone(const cm::JiggleBone& bone, const matrix3x4& goal, TipState& tip) {
+    if (!(bone.flags & (cm::kJiggleIsFlexible | cm::kJiggleIsRigid)))
+        return goal;
+
+    const Vector3 left = Column(goal, 0), up = Column(goal, 1), forward = Column(goal, 2), origin = Origin(goal);
+    const Vector3 goalTip = Add(origin, Scale(forward, bone.length));
+
+    Vector3 push{0.0f, 0.0f, -bone.tipMass};
+    if (bone.flags & cm::kJiggleIsFlexible) {
+        const Vector3 error = Sub(goalTip, tip.position);
+        const auto spring = [&](const Vector3& axis, float stiffness, float damping) {
+            push = Add(push, Scale(axis, stiffness * Dot(axis, error) - damping * Dot(axis, tip.velocity)));
+        };
+        spring(left, bone.yawStiffness, bone.yawDamping);
+        spring(up, bone.pitchStiffness, bone.pitchDamping);
+        if (!(bone.flags & cm::kJiggleHasLengthConstraint))
+            spring(forward, bone.alongStiffness, bone.alongDamping);
+    }
+    tip.velocity = Add(tip.velocity, Scale(push, kFrame));
+    tip.position = Add(tip.position, Scale(tip.velocity, kFrame));
+
+    if (bone.flags & cm::kJiggleHasYawConstraint)
+        LimitSide(tip, origin, left, up, forward, bone.minYaw, bone.maxYaw);
+    if (bone.flags & cm::kJiggleHasPitchConstraint)
+        LimitSide(tip, origin, up, left, forward, bone.minPitch, bone.maxPitch);
+
+    Vector3 pointing = Unit(Sub(tip.position, origin));
+    if (bone.flags & cm::kJiggleHasAngleConstraint) {
+        const float cosine = Dot(pointing, forward);
+        float angle = std::acos(std::clamp(cosine, -1.0f, 1.0f));
+        if (cosine < 0.0f)
+            angle = 2.0f * pm::kPiF - angle;
+        if (angle > bone.angleLimit) {
+            const Vector3 back = Unit(Sub(goalTip, tip.position));
+            tip.position = Sub(goalTip, Scale(back, bone.length * std::sin(bone.angleLimit)));
+            pointing = Unit(Sub(tip.position, origin));
+        }
+    }
+    if (bone.flags & cm::kJiggleHasLengthConstraint) {
+        tip.position = Add(origin, Scale(pointing, bone.length));
+        tip.velocity = Sub(tip.velocity, Scale(pointing, Dot(tip.velocity, pointing)));
+    }
+
+    const Vector3 side = Unit(Cross(up, pointing));
+    const Vector3 top = Cross(pointing, side);
+    matrix3x4 out;
+    const Vector3 columns[4] = {side, top, pointing, origin};
+    for (int column = 0; column < 4; ++column) {
+        out.m[0][column] = columns[column].x;
+        out.m[1][column] = columns[column].y;
+        out.m[2][column] = columns[column].z;
+    }
+    return out;
+}
+
+// Swings a chain through every motion and hands each compared frame's bones to `see`, in world space.
+template <typename See>
+void SwingChain(const ChainRig& rig, const std::vector<Motion>& motions, See see) {
+    constexpr int kSettleFrames = 90, kCompareEvery = 3;
+    const std::size_t n = rig.links.size();
+
+    std::vector<matrix3x4> local, pose(n);
+    std::vector<TipState> atRest;
+    for (std::size_t i = 0; i < n; ++i) {
+        const ChainLink& link = rig.links[i];
+        const matrix3x4& parent = i == 0 ? rig.parent : rig.links[i - 1].bind;
+        local.push_back(pm::ConcatTransforms(pm::MatrixInvert(parent), link.bind));
+        atRest.push_back({Add(Origin(link.bind), Scale(Column(link.bind, 2), link.jiggle.length)), {}});
+    }
+
+    const auto step = [&](const matrix3x4& hanger, std::vector<TipState>& tips) {
+        for (std::size_t i = 0; i < n; ++i)
+            pose[i] = SwingBone(rig.links[i].jiggle,
+                                pm::ConcatTransforms(i == 0 ? hanger : pose[i - 1], local[i]), tips[i]);
+    };
+
+    // Gravity bends the chain before anything moves, the same way for every motion.
+    for (int frame = 0; frame < kSettleFrames; ++frame)
+        step(rig.parent, atRest);
+
+    for (const Motion& motion : motions) {
+        std::vector<TipState> tips = atRest;
+        for (std::size_t frame = 0; frame < motion.size(); ++frame) {
+            step(pm::ConcatTransforms(motion[frame], rig.parent), tips);
+            if (frame % kCompareEvery == 0)
+                see(motion[frame], pose);
+        }
+    }
+}
+
+// Fits the kept bones' stiffness, damping, length and tip mass so the mesh moves as on the full chain. One scale per
+// value covers every kept bone, so a part authored stiffer stays stiffer.
+class SwingFit {
+public:
+    SwingFit(const ChainRig& full, const ChainRig& kept, const std::vector<std::vector<float>>& shares,
+             const Vector3& endPoint)
+        : start_(kept), motions_(FitMotions(Origin(full.parent))) {
+        // Both ends of every chain bone are compared.
+        std::vector<Vector3> rest;
+        std::vector<Vector3> held; // the same points in their chain bone's frame
+        for (std::size_t i = 0; i < full.links.size(); ++i) {
+            const matrix3x4& bind = full.links[i].bind;
+            const Vector3 after = i + 1 < full.links.size() ? Origin(full.links[i + 1].bind) : endPoint;
+            for (const Vector3& point : {Origin(bind), after}) {
+                Point entry;
+                for (std::size_t j = 0; j < kept.links.size(); ++j)
+                    if (shares[i][j] > 0.0f)
+                        entry.parts.push_back({j, shares[i][j], pm::VectorITransform(point, kept.links[j].bind)});
+                points_.push_back(std::move(entry));
+                rest.push_back(point);
+                held.push_back(pm::VectorITransform(point, bind));
+            }
+        }
+
+        double sway = 0.0;
+        SwingChain(full, motions_, [&](const matrix3x4& model, const std::vector<matrix3x4>& pose) {
+            for (std::size_t p = 0; p < held.size(); ++p) {
+                const Vector3 place = pm::VectorTransform(held[p], pose[p / 2]);
+                const Vector3 off = Sub(place, pm::VectorTransform(rest[p], model));
+                sway += Dot(off, off);
+                wanted_.push_back(place);
+            }
+        });
+        weight_ = std::isfinite(sway) && sway > 0.0 ? 1.0 / std::sqrt(sway) : 0.0;
+    }
+
+    // Gauss-Newton with Levenberg-Marquardt damping, from the values the kept bones have.
+    void Run(ChainRig& kept) const {
+        constexpr int kRounds = 8, kTries = 5;
+        constexpr double kProbe = 0.02, kStride = 0.5, kFurthest = 1.4;
+        if (weight_ <= 0.0)
+            return;
+
+        Scales best{};
+        std::vector<double> misses = Misses(best);
+        double cost = SumOfSquares(misses);
+        double damping = 1e-2;
+        for (int round = 0; round < kRounds && std::isfinite(cost); ++round) {
+            std::array<std::vector<double>, kValues> slopes;
+            for (std::size_t v = 0; v < kValues; ++v) {
+                Scales probe = best;
+                probe[v] += kProbe;
+                slopes[v] = Misses(probe);
+                for (std::size_t i = 0; i < misses.size(); ++i)
+                    slopes[v][i] = (slopes[v][i] - misses[i]) / kProbe;
+            }
+
+            const double before = cost;
+            bool improved = false;
+            for (int attempt = 0; attempt < kTries && !improved; ++attempt) {
+                const Scales step = Solve(slopes, misses, damping);
+                Scales trial = best;
+                for (std::size_t v = 0; v < kValues; ++v)
+                    trial[v] = std::clamp(best[v] + std::clamp(step[v], -kStride, kStride), -kFurthest, kFurthest);
+
+                std::vector<double> trialMisses = Misses(trial);
+                const double trialCost = SumOfSquares(trialMisses);
+                improved = trialCost < cost;
+                if (improved) {
+                    best = trial;
+                    misses = std::move(trialMisses);
+                    cost = trialCost;
+                }
+                damping = improved ? std::max(damping / 5.0, 1e-5) : damping * 6.0;
+            }
+            if (!improved || before - cost < 1e-3 * before)
                 break;
-            }
-        if (!improved)
-            stride *= 0.5f;
+        }
+        kept = Scaled(best);
     }
-    kept = scaled(best);
+
+private:
+    static constexpr std::size_t kValues = 4;
+    using Scales = std::array<double, kValues>; // stiffness, damping, length and tip mass, in natural log
+
+    // A compared point as the kept bones carry it.
+    struct Part {
+        std::size_t bone;
+        float share;
+        Vector3 held;
+    };
+    struct Point {
+        std::vector<Part> parts;
+    };
+
+    static double SumOfSquares(const std::vector<double>& values) {
+        double total = 0.0;
+        for (const double value : values)
+            total += value * value;
+        return total;
+    }
+
+    ChainRig Scaled(const Scales& scales) const {
+        std::array<float, kValues> by;
+        for (std::size_t v = 0; v < kValues; ++v)
+            by[v] = float(std::exp(scales[v]));
+
+        ChainRig rig = start_;
+        for (ChainLink& link : rig.links) {
+            link.jiggle.yawStiffness *= by[0];
+            link.jiggle.pitchStiffness *= by[0];
+            link.jiggle.yawDamping *= by[1];
+            link.jiggle.pitchDamping *= by[1];
+            link.jiggle.length *= by[2];
+            link.jiggle.tipMass *= by[3];
+        }
+        return rig;
+    }
+
+    // How far every compared point is from the full chain's, as a part of the full chain's sway. The last entries
+    // hold the scales near 1, so a value the motions say little about stays as it is.
+    std::vector<double> Misses(const Scales& scales) const {
+        constexpr double kHold = 0.06;
+        std::vector<double> misses;
+        misses.reserve(wanted_.size() * 3 + kValues);
+
+        std::size_t next = 0;
+        SwingChain(Scaled(scales), motions_, [&](const matrix3x4&, const std::vector<matrix3x4>& pose) {
+            for (const Point& point : points_) {
+                Vector3 place;
+                for (const Part& part : point.parts)
+                    place = Add(place, Scale(pm::VectorTransform(part.held, pose[part.bone]), part.share));
+
+                const Vector3 off = Sub(place, wanted_[next++]);
+                misses.push_back(weight_ * off.x);
+                misses.push_back(weight_ * off.y);
+                misses.push_back(weight_ * off.z);
+            }
+        });
+        for (const double scale : scales)
+            misses.push_back(kHold * scale);
+        return misses;
+    }
+
+    // The damped normal equations by elimination. The held scales keep them solvable.
+    static Scales Solve(const std::array<std::vector<double>, kValues>& slopes, const std::vector<double>& misses,
+                        double damping) {
+        const auto product = [](const std::vector<double>& a, const std::vector<double>& b) {
+            return std::inner_product(a.begin(), a.end(), b.begin(), 0.0);
+        };
+        double rows[kValues][kValues + 1];
+        for (std::size_t r = 0; r < kValues; ++r) {
+            for (std::size_t c = 0; c < kValues; ++c)
+                rows[r][c] = product(slopes[r], slopes[c]);
+            rows[r][r] *= 1.0 + damping;
+            rows[r][kValues] = -product(slopes[r], misses);
+        }
+
+        for (std::size_t pivot = 0; pivot < kValues; ++pivot)
+            for (std::size_t r = pivot + 1; r < kValues; ++r) {
+                const double factor = rows[r][pivot] / rows[pivot][pivot];
+                for (std::size_t c = pivot; c <= kValues; ++c)
+                    rows[r][c] -= factor * rows[pivot][c];
+            }
+
+        Scales out{};
+        for (std::size_t r = kValues; r-- > 0;) {
+            double value = rows[r][kValues];
+            for (std::size_t c = r + 1; c < kValues; ++c)
+                value -= rows[r][c] * out[c];
+            out[r] = value / rows[r][r];
+        }
+        return out;
+    }
+
+    ChainRig start_;
+    std::vector<Motion> motions_;
+    std::vector<Point> points_;
+    std::vector<Vector3> wanted_; // every compared point on the full chain, frame after frame
+    double weight_ = 0.0;
+};
+
+// Where the kept bones of a chain go and what each takes over.
+struct ChainLayout {
+    std::vector<Vector3> origins; // of the chain bones
+    std::vector<float> arc;       // distance down the chain to each of them
+    float end = 0.0f;             // the distance the whole chain covers
+    std::vector<std::size_t> kept;
+    std::vector<float> places;    // distance down the chain to each kept bone
+    std::vector<matrix3x4> binds; // of the kept bones, moved there
+    std::vector<std::vector<float>> shares;
+};
+
+ChainLayout LayOutChain(const std::vector<ChainLink>& links, std::size_t kept) {
+    ChainLayout out;
+    const std::size_t n = links.size();
+
+    // Distances come from bone positions alone. Bones that all sit in one point count as evenly spaced.
+    for (std::size_t i = 0; i < n; ++i) {
+        out.origins.push_back(Origin(links[i].bind));
+        out.arc.push_back(i == 0 ? 0.0f : out.arc.back() + Length(Sub(out.origins[i], out.origins[i - 1])));
+    }
+    if (out.arc.back() <= 0.0f)
+        std::iota(out.arc.begin(), out.arc.end(), 0.0f);
+
+    // The last bone covers one average gap. Even steps over the whole then keep the last kept bone short of the
+    // last bone, as every other kept bone covers the gap after it.
+    out.end = out.arc.back() * float(n) / float(n - 1);
+    for (std::size_t j = 0; j < kept; ++j)
+        out.places.push_back(out.end * float(j) / float(kept));
+    out.kept = PickKept(out.arc, out.places);
+    out.shares = ShareMotion(out.arc, out.end, kept);
+
+    // Each kept bone moves to its place with its rotation as authored.
+    for (std::size_t j = 0; j < kept; ++j) {
+        const Vector3 place = PointAlong(out.origins, out.arc, out.places[j]);
+        matrix3x4 bind = links[out.kept[j]].bind;
+        bind.m[0][3] = place.x;
+        bind.m[1][3] = place.y;
+        bind.m[2][3] = place.z;
+        out.binds.push_back(bind);
+    }
+    return out;
 }
 
-// Solves the kept jigglebones of one chain against the bones they replace. Chains with a rigid or springless bone
-// keep the values RetuneGroup gave them.
-void FitChain(const std::vector<const cm::JiggleBone*>& bones, const std::vector<float>& arc,
-              std::vector<cm::JiggleBone>& kept, const std::vector<float>& places, float end) {
-    const auto springy = [](const cm::JiggleBone& bone) {
-        return (bone.flags & cm::kJiggleIsFlexible) && bone.length > 0.0f && bone.yawStiffness > 0.0f
-            && bone.pitchStiffness > 0.0f;
+// Records where the bones of a chain end up.
+void PlaceKeptBones(const JiggleChain& chain, const ChainLayout& layout, const std::vector<ChainLink>& links,
+                    JiggleChainPlan& plan) {
+    for (std::size_t j = 0; j < layout.kept.size(); ++j) {
+        const std::size_t first = layout.kept[j];
+        const std::size_t last = j + 1 < layout.kept.size() ? layout.kept[j + 1] : links.size();
+        const matrix3x4 toKept = pm::MatrixInvert(layout.binds[j]);
+
+        const Vector3 place = Origin(layout.binds[j]);
+        const bool moves = Length(Sub(place, layout.origins[first])) >= 1e-4f;
+        if (moves)
+            plan.placed.emplace(Lower(chain.bones[first]), place);
+        for (std::size_t i = moves ? first : first + 1; i < last; ++i) {
+            const matrix3x4 offset = pm::ConcatTransforms(toKept, links[i].bind);
+            plan.moved.emplace(Lower(chain.bones[i]), JiggleChainPlan::Moved{chain.bones[first], offset, i != first});
+        }
+    }
+}
+
+// A chain and its kept bones as the model stands, which gravity and the motions of the fit need.
+struct ChainFit {
+    ChainRig full, kept;
+    std::vector<std::vector<float>> shares;
+    Vector3 endPoint;
+};
+
+ChainFit PrepareFit(const std::vector<ChainLink>& links, const ChainLayout& layout, const matrix3x4& hanger,
+                    const matrix3x4& sourceToModel) {
+    ChainFit fit;
+    fit.shares = layout.shares;
+    fit.full.parent = fit.kept.parent = pm::ConcatTransforms(sourceToModel, hanger);
+    for (const ChainLink& link : links)
+        fit.full.links.push_back({pm::ConcatTransforms(sourceToModel, link.bind), link.jiggle});
+
+    // A bend goes to the two kept bones around it, more to the nearer one.
+    const float step = layout.end / float(layout.kept.size());
+    for (std::size_t j = 0; j < layout.kept.size(); ++j) {
+        std::vector<BendShare> group;
+        for (std::size_t i = 0; i < links.size(); ++i)
+            if (const float share = 1.0f - std::fabs(layout.arc[i] - layout.places[j]) / step; share > 0.0f)
+                group.push_back({&links[i].jiggle, share});
+        fit.kept.links.push_back({pm::ConcatTransforms(sourceToModel, layout.binds[j]),
+                                  CombineGroup(group, links[layout.kept[j]].jiggle)});
+    }
+
+    // The chain ends past its last bone, on the line the last two bones make.
+    const std::size_t n = links.size();
+    const Vector3 last = layout.origins[n - 1];
+    const Vector3 beyond = Scale(Unit(Sub(last, layout.origins[n - 2])), layout.end - layout.arc[n - 1]);
+    fit.endPoint = pm::VectorTransform(Add(last, beyond), sourceToModel);
+    return fit;
+}
+
+// Chains fit on their own, so each thread takes the next one left.
+void RunFits(std::vector<ChainFit>& fits) {
+    std::atomic<std::size_t> next{0};
+    const auto work = [&] {
+        for (std::size_t i = next++; i < fits.size(); i = next++) {
+            ChainFit& fit = fits[i];
+            SwingFit(fit.full, fit.kept, fit.shares, fit.endPoint).Run(fit.kept);
+        }
     };
-    if (end <= 0.0f || !std::all_of(bones.begin(), bones.end(), [&](const auto* bone) { return springy(*bone); })
-        || !std::all_of(kept.begin(), kept.end(), springy))
-        return;
 
-    std::vector<ChainLink> fullYaw, fullPitch, yaw, pitch;
-    for (std::size_t i = 0; i < bones.size(); ++i) {
-        fullYaw.push_back({arc[i], bones[i]->yawStiffness, bones[i]->yawDamping, bones[i]->length});
-        fullPitch.push_back({arc[i], bones[i]->pitchStiffness, bones[i]->pitchDamping, bones[i]->length});
-    }
-    for (std::size_t j = 0; j < kept.size(); ++j) {
-        yaw.push_back({places[j], kept[j].yawStiffness, kept[j].yawDamping, kept[j].length});
-        pitch.push_back({places[j], kept[j].pitchStiffness, kept[j].pitchDamping, kept[j].length});
-    }
-    const bool sameAxes = std::all_of(bones.begin(), bones.end(), [](const cm::JiggleBone* bone) {
-        return bone->yawStiffness == bone->pitchStiffness && bone->yawDamping == bone->pitchDamping;
-    });
-
-    FitSwing(fullYaw, yaw, end, false);
-    if (sameAxes) {
-        pitch = yaw;
-    } else {
-        for (std::size_t j = 0; j < kept.size(); ++j)
-            pitch[j].length = yaw[j].length;
-        FitSwing(fullPitch, pitch, end, true);
-    }
-
-    for (std::size_t j = 0; j < kept.size(); ++j) {
-        cm::JiggleBone& bone = kept[j];
-        // Gravity turns a bone by tipMass / (stiffness * length), so this keeps how far the chain hangs.
-        bone.tipMass *= (yaw[j].stiffness * yaw[j].length) / (bone.yawStiffness * bone.length);
-        bone.yawStiffness = yaw[j].stiffness;
-        bone.yawDamping = yaw[j].damping;
-        bone.pitchStiffness = pitch[j].stiffness;
-        bone.pitchDamping = pitch[j].damping;
-        bone.length = yaw[j].length;
-    }
+    const std::size_t threads = std::min<std::size_t>(fits.size(), std::max(1u, std::thread::hardware_concurrency()));
+    std::vector<std::thread> pool;
+    for (std::size_t t = 1; t < threads; ++t)
+        pool.emplace_back(work);
+    work();
+    for (std::thread& thread : pool)
+        thread.join();
 }
 
 EditSkeletonOperation Select(const std::string& bone, SelectionCombine combine = SelectionCombine::Add) {
@@ -367,7 +755,8 @@ bool JiggleChainPlan::Removes(const std::string& bone) const {
 }
 
 bool PlanJiggleChains(const std::vector<const Source*>& sources, const std::vector<cm::JiggleChainScope>& scopes,
-                      const std::vector<cm::JiggleBone>& jiggles, JiggleChainPlan& plan, std::string* err) {
+                      const std::vector<cm::JiggleBone>& jiggles, const matrix3x4& sourceToModel,
+                      JiggleChainPlan& plan, std::string* err) {
     plan = {};
     if (scopes.empty())
         return true;
@@ -408,6 +797,7 @@ bool PlanJiggleChains(const std::vector<const Source*>& sources, const std::vect
         if (const std::string parent = sameScopeParent(key); !parent.empty())
             children[parent].push_back(key);
 
+    std::vector<ChainFit> fits;
     for (const std::string& head : ordered) {
         const std::string parent = sameScopeParent(head);
         if (!parent.empty() && children[parent].size() == 1)
@@ -434,70 +824,27 @@ bool PlanJiggleChains(const std::vector<const Source*>& sources, const std::vect
             continue;
         }
 
-        // Distance down the chain to each bone, from their positions alone.
-        std::vector<Vector3> origins;
-        std::vector<float> arc;
-        for (std::size_t i = 0; i < n; ++i) {
-            origins.push_back(Origin(skeleton.at(chain.bones[i]).bind));
-            arc.push_back(i == 0 ? 0.0f : arc.back() + Length(Sub(origins[i], origins[i - 1])));
-        }
-        // The last bone covers one average gap. Even steps over the whole then keep the last kept bone short of the
-        // last bone, as every other kept bone covers the gap after it.
-        const float end = arc.back() * float(n) / float(n - 1);
-        const std::size_t m = std::size_t(scope.outputBones);
-        std::vector<float> places(m, 0.0f);
-        for (std::size_t j = 1; j < m; ++j)
-            places[j] = end * float(j) / float(m);
-        chain.kept = PickKept(arc, places);
-
-        // Each kept bone moves to its place with its rotation as authored.
-        std::vector<matrix3x4> keptBind(m);
-        for (std::size_t j = 0; j < m; ++j) {
-            const std::string& key = chain.bones[chain.kept[j]];
-            keptBind[j] = skeleton.at(key).bind;
-
-            const Vector3 place = PointAlong(origins, arc, places[j]);
-            if (Length(Sub(place, origins[chain.kept[j]])) < 1e-4f)
-                continue;
-            keptBind[j].m[0][3] = place.x;
-            keptBind[j].m[1][3] = place.y;
-            keptBind[j].m[2][3] = place.z;
-            plan.placed.emplace(key, place);
-        }
-
-        std::vector<cm::JiggleBone> retuned;
-        for (std::size_t j = 0; j < m; ++j) {
-            const std::size_t first = chain.kept[j], last = j + 1 < m ? chain.kept[j + 1] : n;
-            const std::string& keptName = skeleton.at(chain.bones[first]).name;
-            const matrix3x4 toKept = pm::MatrixInvert(keptBind[j]);
-            if (plan.placed.count(chain.bones[first])) {
-                const matrix3x4 offset = pm::ConcatTransforms(toKept, skeleton.at(chain.bones[first]).bind);
-                plan.moved.emplace(chain.bones[first], JiggleChainPlan::Moved{keptName, offset, false});
-            }
-            for (std::size_t i = first + 1; i < last; ++i) {
-                const matrix3x4 offset = pm::ConcatTransforms(toKept, skeleton.at(chain.bones[i]).bind);
-                plan.moved.emplace(chain.bones[i], JiggleChainPlan::Moved{keptName, offset, true});
-            }
-
-            std::vector<const cm::JiggleBone*> group;
-            std::vector<float> reach;
-            for (std::size_t i = first; i < last; ++i) {
-                group.push_back(jiggleOf.at(chain.bones[i]));
-                reach.push_back(end - arc[i]);
-            }
-            retuned.push_back(RetuneGroup(group, reach, end - places[j]));
-        }
-
-        std::vector<const cm::JiggleBone*> authored;
+        std::vector<ChainLink> links;
         for (const std::string& bone : chain.bones)
-            authored.push_back(jiggleOf.at(bone));
-        FitChain(authored, arc, retuned, places, end);
-        plan.retuned.insert(plan.retuned.end(), retuned.begin(), retuned.end());
+            links.push_back({skeleton.at(bone).bind, *jiggleOf.at(bone)});
+        const ChainLayout layout = LayOutChain(links, std::size_t(scope.outputBones));
+        chain.kept = layout.kept;
+        chain.shares = layout.shares;
+
+        const auto hanger = skeleton.find(skeleton.at(head).parent);
+        fits.push_back(PrepareFit(links, layout, hanger == skeleton.end() ? links.front().bind : hanger->second.bind,
+                                  sourceToModel));
 
         for (std::string& bone : chain.bones)
             bone = skeleton.at(bone).name;
+        PlaceKeptBones(chain, layout, links, plan);
         plan.chains.push_back(std::move(chain));
     }
+
+    RunFits(fits);
+    for (const ChainFit& fit : fits)
+        for (const ChainLink& link : fit.kept.links)
+            plan.retuned.push_back(link.jiggle);
 
     for (const auto& [key, bone] : skeleton)
         if (plan.moved.count(bone.parent))
@@ -505,18 +852,100 @@ bool PlanJiggleChains(const std::vector<const Source*>& sources, const std::vect
     return true;
 }
 
+void MoveJiggleChainWeights(Source& src, const JiggleChainPlan& plan) {
+    std::map<std::string, int> indexOf;
+    for (int i = 0; i < src.numbones; ++i)
+        indexOf.emplace(Lower(src.localBone[i].name), i);
+    const auto find = [&](const std::string& bone) {
+        const auto found = indexOf.find(Lower(bone));
+        return found == indexOf.end() ? -1 : found->second;
+    };
+
+    // The kept bones each chain bone of this source hands its weight to.
+    using Targets = std::vector<std::pair<int, float>>;
+    std::vector<Targets> targetsOf(std::size_t(src.numbones));
+    for (const JiggleChain& chain : plan.chains) {
+        std::vector<int> kept;
+        for (const std::size_t index : chain.kept)
+            kept.push_back(find(chain.bones[index]));
+
+        // A kept bone this source lacks leaves its share to the nearest one it has.
+        const auto stand = [&](std::size_t j) {
+            for (std::size_t away = 0; away < kept.size(); ++away) {
+                if (j >= away && kept[j - away] >= 0) return kept[j - away];
+                if (j + away < kept.size() && kept[j + away] >= 0) return kept[j + away];
+            }
+            return -1;
+        };
+        for (std::size_t i = 0; i < chain.bones.size(); ++i) {
+            const int bone = find(chain.bones[i]);
+            for (std::size_t j = 0; bone >= 0 && j < kept.size(); ++j)
+                if (const int target = stand(j); target >= 0 && chain.shares[i][j] > 0.0f)
+                    targetsOf[std::size_t(bone)].push_back({target, chain.shares[i][j]});
+        }
+    }
+
+    Targets moved;
+    const auto add = [&](int bone, float weight) {
+        const auto same =
+            std::find_if(moved.begin(), moved.end(), [&](const auto& entry) { return entry.first == bone; });
+        if (same == moved.end())
+            moved.push_back({bone, weight});
+        else
+            same->second += weight;
+    };
+    for (SrcVertex& vertex : src.vertex) {
+        SrcBoneWeight& weights = vertex.boneweight;
+        const auto targets = [&](int slot) -> const Targets* {
+            const int bone = weights.bone[slot];
+            return bone >= 0 && bone < src.numbones ? &targetsOf[std::size_t(bone)] : nullptr;
+        };
+
+        bool onChain = false;
+        for (int k = 0; k < weights.numbones && !onChain; ++k)
+            onChain = targets(k) && !targets(k)->empty();
+        if (!onChain)
+            continue;
+
+        moved.clear();
+        for (int k = 0; k < weights.numbones; ++k) {
+            const Targets* onto = targets(k);
+            if (!onto || onto->empty()) {
+                add(weights.bone[k], weights.weight[k]);
+                continue;
+            }
+            for (const auto& [bone, share] : *onto)
+                add(bone, weights.weight[k] * share);
+        }
+
+        // Past the influence limit the lightest go, and the rest keep the vertex's total.
+        float dropped = 0.0f, total = 0.0f;
+        if (moved.size() > std::size_t(pulse::limits::kMaxSrcBoneWeights)) {
+            std::stable_sort(moved.begin(), moved.end(),
+                             [](const auto& a, const auto& b) { return a.second > b.second; });
+            for (std::size_t k = pulse::limits::kMaxSrcBoneWeights; k < moved.size(); ++k)
+                dropped += moved[k].second;
+            moved.resize(pulse::limits::kMaxSrcBoneWeights);
+        }
+        for (const auto& [bone, weight] : moved)
+            total += weight;
+
+        weights = {};
+        for (const auto& [bone, weight] : moved) {
+            weights.bone[weights.numbones] = bone;
+            weights.weight[weights.numbones++] = total > 0.0f ? weight * (1.0f + dropped / total) : weight;
+        }
+    }
+}
+
 std::vector<EditSkeletonOperation> JiggleChainOperations(const Source& src, const JiggleChainPlan& plan) {
     std::vector<EditSkeletonOperation> ops;
-    if (src.numbones == 0)
-        return ops;
-
     const auto has = [&](const std::string& name) {
         const std::string key = Lower(name);
         return std::any_of(src.localBone.begin(), src.localBone.end(),
                            [&](const LocalBone& bone) { return Lower(bone.name) == key; });
     };
 
-    // Kept bones move first, so the weights split onto their new places.
     for (const auto& [bone, place] : plan.placed) {
         if (!has(bone))
             continue;
@@ -531,35 +960,18 @@ std::vector<EditSkeletonOperation> JiggleChainOperations(const Source& src, cons
         ops.push_back(Select(bone, SelectionCombine::Subtract));
     }
 
-    for (const JiggleChain& chain : plan.chains) {
-        const std::size_t m = chain.kept.size();
-        for (std::size_t j = 0; j < m; ++j) {
-            const std::size_t first = chain.kept[j], last = j + 1 < m ? chain.kept[j + 1] : chain.bones.size();
-            std::vector<std::string> removed;
-            for (std::size_t i = first + 1; i < last; ++i)
-                if (has(chain.bones[i]))
-                    removed.push_back(chain.bones[i]);
-            if (removed.empty())
-                continue;
-
-            for (const std::string& bone : removed)
+    // Every removed bone goes in one step, so what hangs from it lands on the kept bone above.
+    bool removes = false;
+    for (const JiggleChain& chain : plan.chains)
+        for (const std::string& bone : chain.bones)
+            if (plan.Removes(bone) && has(bone)) {
                 ops.push_back(Select(bone));
-
-            const bool own = has(chain.bones[first]);
-            const bool next = j + 1 < m && has(chain.bones[last]);
-            EditSkeletonOperation op;
-            if (own && next) {
-                op.kind = SkeletonOperation::SplitLinearTo;
-                op.targets = {chain.bones[first], chain.bones[last]};
-                op.smoothness = 1.0f;
-            } else if (own || next) {
-                op.kind = SkeletonOperation::MergeTo;
-                op.name = chain.bones[own ? first : last];
-            } else {
-                op.kind = SkeletonOperation::CollapseBone;
+                removes = true;
             }
-            ops.push_back(op);
-        }
+    if (removes) {
+        EditSkeletonOperation op;
+        op.kind = SkeletonOperation::CollapseBone;
+        ops.push_back(op);
     }
     return ops;
 }

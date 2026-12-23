@@ -1,8 +1,8 @@
 // jigglechains.h - PulseModel
 //
 // Jigglebone Chain Optimize (.mdlasm only): each chain a node holds keeps Output Bones bones at even steps from its
-// root, by bone positions alone, named as the nearest chain bone and moved there with their axes kept. The removed
-// bones' weights move onto them, and their jiggle values are retuned so the chain's end sways as before.
+// root, by bone positions alone, named as the nearest chain bone and moved there with their axes kept. The chain's
+// weights move onto them, and their jiggle values are fitted by swinging both chains, so the mesh moves as before.
 
 #ifndef PULSEMODEL_JIGGLECHAINS_H
 #define PULSEMODEL_JIGGLECHAINS_H
@@ -22,6 +22,7 @@ struct JiggleChain {
     std::size_t scope = 0;
     std::vector<std::string> bones; // root first
     std::vector<std::size_t> kept;  // ascending indices into bones; the root always stays
+    std::vector<std::vector<float>> shares; // per bone, how much of its weight each kept bone takes; sums to 1
 };
 
 struct JiggleChainPlan {
@@ -56,14 +57,20 @@ struct JiggleChainPlan {
 };
 
 // Finds the chains of every scope on the skeleton the sources form, each bone as the first source that has it
-// defines it. A jigglebone continues the chain of its parent bone when that is a jigglebone of the same scope; a bone
-// with two or more such children ends its chain, and each child starts its own.
+// defines it. `sourceToModel` stands that skeleton up as the finished model does (Z up), for gravity.
+//
+// A jigglebone continues the chain of its parent bone when that is a jigglebone of the same scope; a bone with two or
+// more such children ends its chain, and each child starts its own.
 bool PlanJiggleChains(const std::vector<const Source*>& sources, const std::vector<compile::JiggleChainScope>& scopes,
-                      const std::vector<compile::JiggleBone>& jiggles, JiggleChainPlan& plan, std::string* err);
+                      const std::vector<compile::JiggleBone>& jiggles, const matrix3x4& sourceToModel,
+                      JiggleChainPlan& plan, std::string* err);
 
-// The skeleton edit steps that apply the plan to one source: each kept bone it has moved to its place (Realign Bone,
-// origin only), then removed bones split onto the kept bones around them by position (Split Linear To), onto the one
-// kept bone it has (Merge To) or onto their nearest kept ancestor (Collapse). Bones the source lacks are left out.
+// Moves the weight each vertex of one source has on the chains onto their kept bones. Runs before
+// JiggleChainOperations, which removes the bones it empties.
+void MoveJiggleChainWeights(Source& src, const JiggleChainPlan& plan);
+
+// The skeleton edit steps that apply the plan to one source: each kept bone it has moves to its place (Realign Bone,
+// origin only), then its removed bones go (Collapse).
 std::vector<EditSkeletonOperation> JiggleChainOperations(const Source& src, const JiggleChainPlan& plan);
 
 // Drops the jigglebones of removed bones and puts the retuned values on the kept ones.

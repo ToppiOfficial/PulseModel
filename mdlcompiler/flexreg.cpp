@@ -118,8 +118,9 @@ void FindOrAddFlexController(cm::CompileInput& in, const std::string& name,
                 flMax);
 }
 
-// GetExprToken tokenizer: identifiers are [alpha_][alnum_]*,
-// numbers are [digit.]+, everything else is a single-char token.
+// GetExprToken tokenizer: identifiers are [alpha_][alnum_]* where a non-ASCII
+// character counts as a letter, numbers are [digit.]+, everything else is a
+// single-char token.
 struct ExprLexer {
     const char* p;
     explicit ExprLexer(const char* s) : p(s) {}
@@ -130,8 +131,8 @@ struct ExprLexer {
             ++p;
         if (!*p)
             return false;
-        if (isalpha(static_cast<unsigned char>(*p)) || *p == '_') {
-            while (isalnum(static_cast<unsigned char>(*p)) || *p == '_')
+        if (IsRuleNameByte(*p) && !isdigit(static_cast<unsigned char>(*p))) {
+            while (IsRuleNameByte(*p))
                 tok.push_back(*p++);
         } else if (isdigit(static_cast<unsigned char>(*p)) || *p == '.') {
             while (isdigit(static_cast<unsigned char>(*p)) || *p == '.')
@@ -475,7 +476,7 @@ bool RegisterSourceCombination(cm::CompileInput& in, source::Source* src, std::s
             if (*p++ != '%')
                 continue;
             const char* start = p;
-            while (*p && (isalnum(static_cast<unsigned char>(*p)) || *p == '_'))
+            while (IsRuleNameByte(*p))
                 ++p;
             if (p == start)
                 continue;

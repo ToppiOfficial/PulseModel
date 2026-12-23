@@ -1936,8 +1936,8 @@ std::string JiggleChainReferenceProblem(const Ctx& ctx, const src::JiggleChainPl
     return {};
 }
 
-// Attachments, physics primitives and procedural data on a moved bone move onto the bone that carries it now, in
-// the same place: the offset takes them from the old frame to the new one.
+// Attachments, hitboxes, physics primitives and procedural data on a moved bone move onto the bone that carries it
+// now, in the same place: the offset takes them from the old frame to the new one.
 void MoveJiggleChainReferences(Ctx& ctx, const src::JiggleChainPlan& plan) {
     CompiledModel& m = *ctx.out;
 
@@ -1958,6 +1958,14 @@ void MoveJiggleChainReferences(Ctx& ctx, const src::JiggleChainPlan& plan) {
         }
         att.bonename = moved->bone;
     }
+
+    // Only kept bones have hitboxes here, and those keep their axes.
+    for (HitboxSet& set : ctx.in->hitboxsets)
+        for (HitBox& box : set.hitboxes)
+            if (const auto* moved = plan.Find(box.bonename)) {
+                box.bmin = pm::VectorTransform(box.bmin, moved->offset);
+                box.bmax = pm::VectorTransform(box.bmax, moved->offset);
+            }
 
     for (PhysicsShape& shape : ctx.in->physShapes) {
         if (const auto* moved = shape.parentBone.empty() ? nullptr : plan.Find(shape.parentBone)) {
@@ -1999,8 +2007,13 @@ bool OptimizeJiggleChains(Ctx& ctx, std::string* err) {
     std::vector<const src::Source*> sources;
     for (const auto& sp : ctx.in->sources)
         sources.push_back(sp.get());
+    const Vector3& adjust = ctx.in->adjust;
+    matrix3x4 sourceToModel;
+    pm::AngleMatrix(ctx.defaultRotation, sourceToModel);
+    MatrixSetColumn(pm::VectorRotate({-adjust.x, -adjust.y, -adjust.z}, sourceToModel), 3, sourceToModel);
+
     src::JiggleChainPlan plan;
-    if (!src::PlanJiggleChains(sources, ctx.in->jiggleChainScopes, m.jigglebones, plan, err))
+    if (!src::PlanJiggleChains(sources, ctx.in->jiggleChainScopes, m.jigglebones, sourceToModel, plan, err))
         return false;
     for (const auto& note : plan.warnings)
         pulse::diag::WarnAt({}, note.text);
@@ -2013,6 +2026,7 @@ bool OptimizeJiggleChains(Ctx& ctx, std::string* err) {
     }
 
     for (auto& sp : ctx.in->sources) {
+        src::MoveJiggleChainWeights(*sp, plan);
         const auto operations = src::JiggleChainOperations(*sp, plan);
         if (operations.empty())
             continue;
@@ -2816,9 +2830,9 @@ int AddFlexDesc(Ctx& ctx, const std::string& name) {
     return static_cast<int>(m.flexdescs.size()) - 1;
 }
 
-// Runs at parse time in stock studiomdl, against the owning model's SOURCE bone table - so eye.bone
-// is a source-local index here and is remapped to global later by ReLinkEyeballs. one authored
-// Eyeball binds to EVERY body carrying its material, not just the first.
+// Resolves against the owning model's SOURCE bone table, so eye.org is in that bone's bind frame;
+// ReLinkEyeballs links the bone to the global table later. One authored Eyeball binds to EVERY
+// body carrying its material, not just the first.
 bool SetupEyeballs(Ctx& ctx, std::string* err) {
     CompiledModel& m = *ctx.out;
     m.eyeballs.clear();
@@ -2925,15 +2939,20 @@ bool SetupEyeballs(Ctx& ctx, std::string* err) {
     return true;
 }
 
-// ReLinkAttachments' eyeball tail: source-local bone
-// index -> global bone table index.
+// ReLinkAttachments' eyeball tail: source bone -> global bone table index. The bone is looked up by
+// name, since a bone removed after SetupEyeballs renumbers the source. A bone the prop archetypes
+// renamed keeps its index.
 void ReLinkEyeballs(Ctx& ctx) {
     CompiledModel& m = *ctx.out;
     for (Eyeball& eye : m.eyeballs) {
         if (eye.model < 0 || eye.bone < 0) continue;
         source::Source* psource = m.models[eye.model].source;
-        if (psource && eye.bone < static_cast<int>(psource->boneLocalToGlobal.size()))
-            eye.bone = psource->boneLocalToGlobal[eye.bone];
+        if (!psource) continue;
+
+        const int named = FindLocalBoneNamed(psource, eye.bonename.c_str());
+        const int local = named >= 0 ? named : eye.bone;
+        if (local < static_cast<int>(psource->boneLocalToGlobal.size()))
+            eye.bone = psource->boneLocalToGlobal[local];
     }
 }
 
@@ -11463,10 +11482,6 @@ bool Compile(CompileInput& input, CompiledModel& out, std::string* err) {
         out.bodygrouppresets.push_back(std::move(preset));
     }
 
-    // runs at parse time in stock studiomdl, against the source bone table - so it must precede
-    // TagUsedBones (which tags eyeball bones) and any collapse.
-    if (!SetupEyeballs(ctx, err))
-        return false;
     out.mouths = input.mouths;
 
     for (const auto& ia : input.anims) {
@@ -12077,6 +12092,11 @@ bool Compile(CompileInput& input, CompiledModel& out, std::string* err) {
         if (!ApplySourceSkeletonEdits(ctx, err))
             return false;
     }
+
+    // Eyeballs take the edited skeleton's bones and frames. Before the bind pose bake, so an eye
+    // follows its bone into the baked pose.
+    if (!SetupEyeballs(ctx, err))
+        return false;
 
     // bone pipeline (RemapBones) ---- $setbindpose / $setflex bake into the rest mesh first, so an
     // archetype that collapses the skeleton collapses the already-posed geometry

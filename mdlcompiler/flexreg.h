@@ -15,6 +15,7 @@
 #ifndef PULSEMDL_FLEXREG_H
 #define PULSEMDL_FLEXREG_H
 
+#include <cctype>
 #include <functional>
 #include <string>
 #include <vector>
@@ -24,6 +25,13 @@
 namespace pulse::loader {
 
 struct FaceMarkup;
+
+// A byte of a name in rule text: a letter, a digit, _ or part of a non-ASCII UTF-8 character. A name does not
+// start with a digit.
+inline bool IsRuleNameByte(char c) {
+    const auto byte = static_cast<unsigned char>(c);
+    return byte >= 0x80 || std::isalnum(byte) || byte == '_';
+}
 
 // The script-authored flex block. Both front ends fill this and hand it to
 // RegisterFlex(); nothing in here is format-specific.

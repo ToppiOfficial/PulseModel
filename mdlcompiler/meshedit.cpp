@@ -705,6 +705,12 @@ void ReindexEditVertices(Source& src, const std::vector<int>& origins, std::vect
         src.vertexEditMesh.swap(meshes);
         src.extraEditMeshes.swap(extras);
     }
+    if (!src.vertexPart.empty()) {
+        std::vector<int> parts;
+        parts.reserve(origins.size());
+        for (int v : origins) parts.push_back(src.vertexPart[v]);
+        src.vertexPart.swap(parts);
+    }
 
     for (auto& stream : src.editStreams) {
         std::vector<float> values;
@@ -760,7 +766,8 @@ bool StableMaterialOrder(size_t n, MaterialOf material, std::vector<int>& order)
     return identity;
 }
 
-void RebuildEditMeshes(Source& src, std::vector<MFace>& faces, std::vector<char>& selection) {
+// Returns the old index of each vertex in its new place, empty when no vertex moved.
+std::vector<int> RebuildEditMeshes(Source& src, std::vector<MFace>& faces, std::vector<char>& selection) {
     std::vector<int> origins;
     const bool sortedVerts = StableMaterialOrder(
         src.vertex.size(), [&](size_t i) { return src.vertex[i].material; }, origins);
@@ -788,6 +795,9 @@ void RebuildEditMeshes(Source& src, std::vector<MFace>& faces, std::vector<char>
         faces.swap(sorted);
     }
     FillMeshes(src, faces);
+
+    if (sortedVerts) origins.clear();
+    return origins;
 }
 
 void PruneEditVertices(Source& src, std::vector<MFace>& faces, std::vector<char>& selection) {
@@ -807,6 +817,15 @@ void PruneEditVertices(Source& src, std::vector<MFace>& faces, std::vector<char>
 }
 
 } // namespace
+
+std::vector<int> RemapMaterials(Source& src, const std::vector<int>& remap) {
+    std::vector<MFace> faces = AbsoluteFaces(src);
+    for (MFace& face : faces) face.material = remap[face.material];
+    for (SrcVertex& vertex : src.vertex) vertex.material = remap[vertex.material];
+
+    std::vector<char> selection(src.vertex.size(), 0);
+    return RebuildEditMeshes(src, faces, selection);
+}
 
 void WeldVertices(Source& src, std::vector<char>& selection, float distance, bool sharpEdges) {
     const int n = static_cast<int>(src.vertex.size());

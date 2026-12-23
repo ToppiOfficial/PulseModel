@@ -129,6 +129,10 @@ struct WrinkleScaleOption {
 // after every source is loaded, so it overwrites whatever the file itself carried or generated.
 void ApplyWrinkleScales(Source& src, std::vector<WrinkleScaleOption>& opts);
 
+// Moves the geometry of material m to remap[m]; materials that share a target become one mesh.
+// Returns the old index of each vertex in its new place, empty when no vertex moved.
+std::vector<int> RemapMaterials(Source& src, const std::vector<int>& remap);
+
 // Merge selected vertices across UV seams, within a material and identical
 // bone weights. sharpEdges preserves normal splits at each merged centroid.
 void WeldVertices(Source& src, std::vector<char>& selection,

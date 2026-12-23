@@ -4142,8 +4142,7 @@ std::string RenameExprMorph(const std::string& expr, const std::string& from,
         while (j < expr.size() && static_cast<unsigned char>(expr[j]) <= 32)
             ++j; // the rule lexer allows "% name"
         const size_t start = j;
-        while (j < expr.size() &&
-               (isalnum(static_cast<unsigned char>(expr[j])) || expr[j] == '_'))
+        while (j < expr.size() && pulse::loader::IsRuleNameByte(expr[j]))
             ++j;
         const std::string name = expr.substr(start, j - start);
         out += '%' + (_stricmp(name.c_str(), from.c_str()) == 0 ? to : name);

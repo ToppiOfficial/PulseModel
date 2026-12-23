@@ -8,6 +8,7 @@
 #include "mdlasmprefab.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <functional>
@@ -196,11 +197,74 @@ bool MaterialBaseMatches(const std::string& stored, const std::string& name) {
     return _stricmp(base.c_str(), WithoutExtension(name).c_str()) == 0;
 }
 
-// Replace Material, after every source has loaded: a rule renames every texture whose base name is its material. A
-// node's rules all match the names it found, so a later rule never matches another's replacement. Studio's
-// replaceMaterials runs the same rules.
+// A material path in one spelling: lowercase, forward slashes, no stray ones.
+std::string PlainMaterialPath(const std::string& path) {
+    std::string plain;
+    for (const char ch : path) {
+        const bool separator = ch == '/' || ch == '\\';
+        if (separator && (plain.empty() || plain.back() == '/')) continue;
+
+        plain.push_back(separator ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    }
+    return plain;
+}
+
+// Joins each renamed texture with the material it now names: one the model had, else the first renamed to it. A path
+// under the first search path and the name without it are one material, since the engine looks there first.
+// Returns the new material of each old one, empty when nothing joins.
+std::vector<int> JoinRenamedMaterials(source::MaterialTable& mats, const std::vector<char>& renamed,
+                                      const std::vector<std::string>& searchPaths) {
+    std::string folder = searchPaths.empty() ? std::string() : PlainMaterialPath(searchPaths.front());
+    if (!folder.empty() && folder.back() != '/') folder.push_back('/');
+
+    std::vector<std::string> names;
+    for (const auto& texture : mats.textures) {
+        const std::string name = PlainMaterialPath(texture.name);
+        const bool inFolder = !folder.empty() && name.compare(0, folder.size(), folder) == 0;
+        names.push_back(inFolder ? name.substr(folder.size()) : name);
+    }
+
+    bool joins = false;
+    std::vector<size_t> owner(names.size());
+    for (size_t i = 0; i < names.size(); ++i) {
+        owner[i] = i;
+        if (!renamed[i]) continue;
+
+        for (size_t other = 0; other < names.size(); ++other) {
+            if (other == i || names[other] != names[i]) continue;
+            if (!renamed[other]) {
+                owner[i] = other;
+                break;
+            }
+            if (other < i && owner[i] == i) owner[i] = other;
+        }
+        joins = joins || owner[i] != i;
+    }
+    if (!joins) return {};
+
+    std::vector<int> place(names.size(), -1);
+    std::vector<source::MaterialTable::Texture> kept;
+    for (size_t i = 0; i < names.size(); ++i) {
+        if (owner[i] != i) continue;
+
+        place[i] = static_cast<int>(kept.size());
+        kept.push_back(mats.textures[i]);
+        kept.back().material = -1;
+    }
+    mats.textures = std::move(kept);
+
+    const std::vector<int> used = std::exchange(mats.materialToTexture, {});
+    std::vector<int> remap;
+    for (const int texture : used) remap.push_back(mats.UseTextureAsMaterial(place[owner[texture]]));
+    return remap;
+}
+
+// Replace Material, after every source has loaded: a rule renames every texture whose base name is its material, and
+// one renamed to a material the model has joins it. A node's rules all match the names it found, so a later rule
+// never matches another's replacement. Studio's replaceMaterials runs the same rules.
 bool MaterialReplaces(Load& l) {
     auto& textures = l.c.in.mats.textures;
+    std::vector<char> renamed(textures.size(), 0);
     for (const md::MaterialReplace& node : l.d.materials.replaces) {
         if (!node.enabled) continue;
 
@@ -217,11 +281,21 @@ bool MaterialReplaces(Load& l) {
                 if (!MaterialBaseMatches(before[i], rule.from)) continue;
 
                 textures[i].name = WithoutExtension(rule.to);
+                renamed[i] = 1;
                 found = true;
             }
             if (!found)
                 return l.c.Fail(line, "Replace Material: " + Quoted(rule.from) + " is not a material of this model");
         }
+    }
+
+    const std::vector<int> remap = JoinRenamedMaterials(l.c.in.mats, renamed, l.c.in.cdmaterials);
+    if (remap.empty()) return true;
+
+    // A collision source indexes a table of its own.
+    for (const auto& source : l.c.in.sources) {
+        if (source->kind == source::LoadKind::Collision || source->vertex.empty()) continue;
+        source::RemapMaterials(*source, remap);
     }
     return true;
 }

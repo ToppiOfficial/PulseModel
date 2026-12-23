@@ -38,8 +38,9 @@ std::string Lowered(std::string_view text) {
 
 bool SameName(std::string_view a, std::string_view b) { return Lowered(a) == Lowered(b); }
 
-// A name a rule can refer to: [A-Za-z_][A-Za-z0-9_]*, and not min or max.
-bool NameUsable(std::string_view name) {
+// Controller names: [A-Za-z_][A-Za-z0-9_]*, and not min or max. Morphs and local vars take any name, since a
+// compiled rule refers to them by index.
+bool ControllerNameUsable(std::string_view name) {
     if (name.empty()) return false;
 
     const auto first = static_cast<unsigned char>(name.front());
@@ -262,8 +263,8 @@ struct Emitter {
             return Constant(node.values[0]);
 
         case Type::MorphValue:
-            if (!NameUsable(node.name) || !morphNames.contains(Lowered(node.name))) {
-                Report(node.uid, node.name.empty() ? "Pick a morph." : "No morph can be read by this name.");
+            if (!morphNames.contains(Lowered(node.name))) {
+                Report(node.uid, node.name.empty() ? "Pick a morph." : "The model has no morph with this name.");
                 return Constant(0);
             }
             if (reads) reads->insert(Lowered(node.name));
@@ -502,7 +503,7 @@ bool RegisterFlexGraph(const Document& document, cm::CompileInput& in, std::stri
     for (const auto& node : document.flexNodes) {
         if (node.type != FlexNodeType::Controller || node.muted) continue;
 
-        if (!NameUsable(node.name)) {
+        if (!ControllerNameUsable(node.name)) {
             emitter.Report(node.uid, "Use letters, digits and _, and not min or max.");
             continue;
         }
@@ -528,10 +529,10 @@ bool RegisterFlexGraph(const Document& document, cm::CompileInput& in, std::stri
         }
     }
 
-    // The panel declares local vars; one that cannot be written as a rule name or repeats another is ignored.
+    // The panel declares local vars; one without a name, or named like a morph or another local var, is ignored.
     std::vector<std::string> localvars;
     for (const auto& name : document.flexLocalVars) {
-        if (!NameUsable(name) || emitter.morphNames.contains(Lowered(name))) continue;
+        if (name.empty() || emitter.morphNames.contains(Lowered(name))) continue;
         if (!emitter.localvars.insert(Lowered(name)).second) continue;
 
         localvars.push_back(name);

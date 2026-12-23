@@ -1898,7 +1898,8 @@ void WriteFlexes(Qc& q, const Mdl& m, const FlexRig& rig, const std::string& fac
     if (renamed) {
         q.Blank();
         q.Line("// " + std::to_string(renamed) + " of " + std::to_string(h.numflexdesc) +
-               " flex names were junk or duplicated - renamed flex<index>, real names are lost");
+               " flex names were junk, duplicated or not spellable in a rule - renamed flex<index>, "
+               "real names are lost");
     }
 
     // A stereo flexpair is written as one merged delta; the compiler recreates
@@ -1993,7 +1994,7 @@ void WriteFlexes(Qc& q, const Mdl& m, const FlexRig& rig, const std::string& fac
     };
 
     q.Blank();
-    int skipped = 0, commented = 0;
+    int skipped = 0, commented = 0, nonAscii = 0;
     for (int i = 0; i < h.numflexrules; ++i) {
         if (importRig && rig.descs.count(rules[i].flex))
             continue; // the imported rig rebuilds this one
@@ -2014,10 +2015,14 @@ void WriteFlexes(Qc& q, const Mdl& m, const FlexRig& rig, const std::string& fac
             if (ops[k].op == fm::STUDIO_FETCH2 && !known(ops[k].d.index))
                 ok = false;
         commented += !ok;
+        nonAscii += !IsAscii(target + expr);
         // stock spells the target as one %-prefixed token, not a quoted name
         q.Line((ok ? "" : "// ") + (g_studiomdl ? "%" + target + " = " + expr
                                                 : "$flexrule \"" + target + "\" = " + expr));
     }
+    if (nonAscii && g_studiomdl)
+        q.Line("// " + std::to_string(nonAscii) + " of " + std::to_string(h.numflexrules) +
+               " rules use non-ASCII names - mdlcompiler reads them, stock studiomdl does not");
     if (commented)
         q.Line("// " + std::to_string(commented) + " of " + std::to_string(h.numflexrules) +
                " rules name a morph whose real name was lost - commented out, they would not"
