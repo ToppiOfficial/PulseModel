@@ -17,11 +17,11 @@
 #include <utility>
 #include <vector>
 
-#include "animwrite.h"
+#include "assets/animwrite.h"
 #include "apioutput.h"
-#include "dmxwrite.h"
+#include "assets/dmxwrite.h"
 #include "format/mdl.h"
-#include "mdlfile.h"
+#include "read/mdlfile.h"
 
 namespace fm = pulse::format;
 namespace dc = mdldecompiler;

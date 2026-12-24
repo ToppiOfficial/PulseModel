@@ -6,8 +6,8 @@
 #include <string>
 #include <vector>
 
-#include "flexrig.h"
-#include "mdlfile.h"
+#include "assets/flexrig.h"
+#include "read/mdlfile.h"
 
 namespace mdldecompiler {
 

@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-#include "mdlfile.h"
+#include "read/mdlfile.h"
 
 namespace mdldecompiler {
 

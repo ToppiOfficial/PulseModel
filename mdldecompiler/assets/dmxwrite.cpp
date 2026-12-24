@@ -13,7 +13,7 @@
 // The .phy's collision hulls come out the same way, as one more mesh with the
 // same skeleton - see WritePhysicsMesh.
 
-#include "dmxwrite.h"
+#include "assets/dmxwrite.h"
 #include "apioutput.h"
 #include "dmx/dmx.h"
 

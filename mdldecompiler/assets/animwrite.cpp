@@ -15,7 +15,7 @@
 // position + rotation that comes out of either encoding, so nothing is lost on
 // the way through. DMX is the default; SMD stays for a tool that only reads it.
 
-#include "animwrite.h"
+#include "assets/animwrite.h"
 
 #include <algorithm>
 #include <cmath>
@@ -27,7 +27,7 @@
 #include <vector>
 
 #include "apioutput.h"
-#include "dmxwrite.h"
+#include "assets/dmxwrite.h"
 #include "math/compressed.h"
 
 namespace mdldecompiler {

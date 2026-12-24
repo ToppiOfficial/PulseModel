@@ -5,8 +5,8 @@
 
 #include <string>
 
-#include "dmxwrite.h"
-#include "mdlfile.h"
+#include "assets/dmxwrite.h"
+#include "read/mdlfile.h"
 
 namespace mdldecompiler {
 

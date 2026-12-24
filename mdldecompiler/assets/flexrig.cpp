@@ -8,7 +8,7 @@
 
 #include "strcompat.h"
 
-#include "flexrig.h"
+#include "assets/flexrig.h"
 
 #include <algorithm>
 #include <cmath>
