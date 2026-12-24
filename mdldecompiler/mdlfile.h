@@ -143,11 +143,52 @@ inline std::string StripExt(const std::string& s) {
     return s.substr(0, dot);
 }
 
-// A stored name is only usable in a script when it is printable, quote-free and
-// single-line - obfuscators point names into a blob of decoy text.
+// Reads the UTF-8 character at `at` and moves past it. False when it is malformed.
+inline bool NextUtf8(const std::string& text, size_t& at, uint32_t& code) {
+    const auto lead = static_cast<unsigned char>(text[at]);
+    const int extra = lead < 0x80 ? 0 : lead >= 0xF0 ? 3 : lead >= 0xE0 ? 2 : 1;
+    if ((lead >= 0x80 && lead < 0xC2) || lead > 0xF4 || at + extra >= text.size())
+        return false;
+
+    code = extra == 0 ? lead : lead & (0x3F >> extra);
+    for (int i = 1; i <= extra; ++i) {
+        const auto next = static_cast<unsigned char>(text[at + i]);
+        if ((next & 0xC0) != 0x80)
+            return false;
+        code = code << 6 | (next & 0x3F);
+    }
+    at += extra + 1;
+
+    const bool overlong = (extra == 2 && code < 0x800) || (extra == 3 && code < 0x10000);
+    const bool surrogate = code >= 0xD800 && code <= 0xDFFF;
+    return !overlong && !surrogate && code <= 0x10FFFF;
+}
+
+// A stored name is only usable in a script when it is printable, quote-free,
+// single-line UTF-8 - obfuscators point names into a blob of decoy text.
 inline bool CleanName(const std::string& n) {
-    return !n.empty() && n.find('"') == std::string::npos &&
-           std::all_of(n.begin(), n.end(), [](unsigned char c) { return c >= 0x20 && c < 0x7f; });
+    if (n.empty())
+        return false;
+
+    for (size_t at = 0; at < n.size();) {
+        uint32_t code = 0;
+        if (!NextUtf8(n, at, code))
+            return false;
+        if (code < 0x20 || (code >= 0x7F && code < 0xA0) || code == '"')
+            return false;
+    }
+    return true;
+}
+
+inline bool IsAscii(const std::string& text) {
+    return std::all_of(text.begin(), text.end(), [](unsigned char c) { return c < 0x80; });
+}
+
+// A name `%name` can spell in rule text: letters, digits, _ and non-ASCII characters, no digit first.
+inline bool RuleCanSpell(const std::string& name) {
+    const auto part = [](unsigned char c) { return c >= 0x80 || std::isalnum(c) || c == '_'; };
+    return !name.empty() && !std::isdigit(static_cast<unsigned char>(name[0])) &&
+           std::all_of(name.begin(), name.end(), part);
 }
 
 inline std::vector<std::string> TextureNames(const Mdl& m) {
@@ -438,21 +479,57 @@ void ForEachFlex(const Mdl& m, F fn) {
     }
 }
 
+// The flexdescs a flex rule writes or reads. Both halves of a stereo pair count
+// when a rule uses either, since they share one name.
+inline std::vector<bool> RuleFlexDescs(const Mdl& m) {
+    const fm::studiohdr_t& h = *m.hdr;
+    std::vector<bool> used(h.numflexdesc > 0 ? h.numflexdesc : 0, false);
+    const auto mark = [&](int32_t desc) {
+        if (desc >= 0 && desc < h.numflexdesc)
+            used[desc] = true;
+    };
+
+    const fm::mstudioflexrule_t* rules =
+        m.At<fm::mstudioflexrule_t>(m.buf.data(), h.flexruleindex, h.numflexrules);
+    for (int i = 0; rules && i < h.numflexrules; ++i) {
+        mark(rules[i].flex);
+        const fm::mstudioflexop_t* ops =
+            m.At<fm::mstudioflexop_t>(&rules[i], rules[i].opindex, rules[i].numops);
+        for (int k = 0; ops && k < rules[i].numops; ++k)
+            if (ops[k].op == fm::STUDIO_FETCH2)
+                mark(ops[k].d.index);
+    }
+
+    ForEachFlex(m, [&](const fm::mstudioflex_t& fx) {
+        const int32_t desc = fx.flexdesc, pair = fx.flexpair;
+        if (pair <= 0 || desc < 0 || desc >= h.numflexdesc || pair >= h.numflexdesc)
+            return;
+        if (used[desc] || used[pair])
+            used[desc] = used[pair] = true;
+    });
+    return used;
+}
+
 // Flex desc names get the same treatment as bone names, and for a sharper
 // reason: an obfuscator points every desc at one empty string, which collapses
 // every morph target onto a single DMX delta state and leaves every $flexrule
 // naming "". Junk or duplicated becomes flex<index> - no underscore, a DMX
 // importer reads that as the separator between the halves of a corrective.
+//
+// A non-ASCII name that a rule uses but rule text cannot spell, such as one with
+// a space, is renamed the same way so the script still compiles.
 inline std::vector<std::string> FlexDescNames(const Mdl& m) {
     const fm::studiohdr_t& h = *m.hdr;
     std::vector<std::string> names;
     const fm::mstudioflexdesc_t* d =
         m.At<fm::mstudioflexdesc_t>(m.buf.data(), h.flexdescindex, h.numflexdesc);
+    const std::vector<bool> inRule = RuleFlexDescs(m);
     std::set<std::string> used;
     std::vector<bool> renamed;
     for (int i = 0; d && i < h.numflexdesc; ++i) {
         std::string n = m.Str(&d[i], d[i].szFACSindex);
-        const bool junk = !CleanName(n) || !used.insert(n).second;
+        const bool unspellable = inRule[i] && !IsAscii(n) && !RuleCanSpell(n);
+        const bool junk = !CleanName(n) || unspellable || !used.insert(n).second;
         if (junk) {
             n = "flex" + std::to_string(i);
             used.insert(n);
