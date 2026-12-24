@@ -1627,8 +1627,16 @@ bool BuildGlobalBonetable(Ctx& ctx, std::string* err) {
 
     InsertPredefinedBones(ctx, false);
 
-    for (auto& sp : ctx.in->sources) {
-        src::Source* psource = sp.get();
+    // The first source to name a bone sets its bind pose, so the ones the model is built from go
+    // before those only used for animation.
+    std::vector<src::Source*> ordered;
+    for (auto& sp : ctx.in->sources)
+        ordered.push_back(sp.get());
+    std::stable_partition(ordered.begin(), ordered.end(), [](const src::Source* s) {
+        return std::any_of(s->boneref.begin(), s->boneref.end(), [](int ref) { return ref != 0; });
+    });
+
+    for (src::Source* psource : ordered) {
         if (psource->numbones == 0)
             continue;
 
@@ -4219,8 +4227,53 @@ Vector3 ApplyShapeFraming(const ShapeFraming& f, Vector3 p) {
     return {p.x + f.offset.x, p.y + f.offset.y, p.z + f.offset.z};
 }
 
+void CalcBoneTransforms(Ctx& ctx, Anim& panim, int frame, std::vector<matrix3x4>& boneToWorld);
+
+// Bind pose -> model space for a single body, per bone: the first animation's frame 0, which is
+// how the prop stands in game. Without a usable animation it is the model's own transform.
+std::vector<matrix3x4> SingleBodyPose(Ctx& ctx) {
+    CompiledModel& m = *ctx.out;
+    const Vector3& adjust = ctx.in->adjust;
+
+    matrix3x4 modelXform;
+    pm::AngleMatrix(ctx.defaultRotation, modelXform);
+    MatrixSetColumn(pm::VectorRotate({-adjust.x, -adjust.y, -adjust.z}, modelXform), 3, modelXform);
+    std::vector<matrix3x4> pose(m.bones.size(), modelXform);
+
+    for (Anim& anim : m.anims) {
+        if ((anim.flags & (STUDIO_DELTA | STUDIO_OVERRIDE)) || anim.numframes < 1 ||
+            anim.sanim.empty())
+            continue;
+
+        CalcBoneTransforms(ctx, anim, 0, pose);
+        for (size_t k = 0; k < m.bones.size(); k++)
+            pose[k] = pm::ConcatTransforms(pose[k], pm::MatrixInvert(m.bones[k].boneToPose));
+        break;
+    }
+    return pose;
+}
+
+Vector3 SkinPoint(const Vector3& p, const src::SrcBoneWeight& weights,
+                         const std::vector<matrix3x4>& pose) {
+    Vector3 posed{0.0f, 0.0f, 0.0f};
+    float total = 0.0f;
+    for (int i = 0; i < weights.numbones; i++) {
+        const int bone = weights.bone[i];
+        if (bone < 0 || bone >= static_cast<int>(pose.size()))
+            continue;
+        const Vector3 moved = pm::VectorTransform(p, pose[bone]);
+        posed.x += moved.x * weights.weight[i];
+        posed.y += moved.y * weights.weight[i];
+        posed.z += moved.z * weights.weight[i];
+        total += weights.weight[i];
+    }
+    if (total <= 0.0f)
+        return pose.empty() ? p : pm::VectorTransform(p, pose[0]);
+    return {posed.x / total, posed.y / total, posed.z / total};
+}
+
 void GatherShapeVerts(const PhysicsShape& shape, bool assumeWorldspace,
-                      std::vector<phys::Vec3>& out) {
+                      const std::vector<matrix3x4>& pose, std::vector<phys::Vec3>& out) {
     const src::Source* ps = shape.source;
     const bool haveGlobal = !assumeWorldspace && ps->globalVertices.size() >= ps->vertex.size();
     const ShapeFraming framing = MakeShapeFraming(shape);
@@ -4230,6 +4283,8 @@ void GatherShapeVerts(const PhysicsShape& shape, bool assumeWorldspace,
     for (size_t i = 0; i < ps->vertex.size(); i++) {
         Vector3 p = haveGlobal ? ps->globalVertices[i].position : ps->vertex[i].position;
         p = ApplyShapeFraming(framing, p);
+        if (haveGlobal)
+            p = SkinPoint(p, ps->globalVertices[i].boneweight, pose);
         out.push_back({p.x, p.y, p.z});
     }
 }
@@ -4984,6 +5039,7 @@ bool BuildRagdollCollision(Ctx& ctx, const std::vector<GeneratedShape>& generate
     const CompileInput& in = *ctx.in;
 
     std::vector<RagdollBody> bodies;
+    std::string rootMergedInto; // the top bone that took over $rootbone's geometry
     bool anyConcave = false;
     int maxConvexPieces = 0;
 
@@ -5072,6 +5128,24 @@ bool BuildRagdollCollision(Ctx& ctx, const std::vector<GeneratedShape>& generate
                 continue;
             }
             bonemap[idx] = parent;
+        }
+
+        // The legacy $rootbone folds its bone into the topmost one above it, like stock studiomdl.
+        const int rootLocal = in.physBuildMode == PhysicsBuildMode::Ragdoll && !in.physRootBone.empty()
+                                  ? FindLocalBoneNamed(ps, in.physRootBone.c_str())
+                                  : -1;
+        if (rootLocal >= 0 && bonemap[rootLocal] == rootLocal) {
+            int top = rootLocal;
+            while (ps->localBone[top].parent >= 0)
+                top = ps->localBone[top].parent;
+
+            const int topGlobal = ResolveLocalBoneToGlobal(ps, top, nullptr);
+            if (topGlobal >= 0 && topGlobal != ResolveLocalBoneToGlobal(ps, rootLocal, nullptr)) {
+                for (int& target : bonemap)
+                    if (target == rootLocal)
+                        target = top;
+                rootMergedInto = m.bones[topGlobal].name;
+            }
         }
 
         std::vector<SrcTri> allFaces;
@@ -5370,7 +5444,8 @@ bool BuildRagdollCollision(Ctx& ctx, const std::vector<GeneratedShape>& generate
 
     // ---- constraints (BuildRagdollConstraint) -------------------------
     m.physRootName = in.physRootBone.empty() ? m.physSolids[0].name : in.physRootBone;
-    if (!in.physRootBone.empty() && FindSolidByName(m.physSolids, in.physRootBone) < 0) {
+    if (!in.physRootBone.empty() && rootMergedInto.empty() &&
+        FindSolidByName(m.physSolids, in.physRootBone) < 0) {
         pulse::diag::Warnf("$rootbone \"%s\" has no collision body - the hull meant for it "
                     "is weighted to some other bone\n", in.physRootBone.c_str());
     }
@@ -5400,7 +5475,8 @@ bool BuildRagdollCollision(Ctx& ctx, const std::vector<GeneratedShape>& generate
             return false;
         }
         PhysicsSolid& solid = m.physSolids[idx];
-        if (solid.parent.empty() && _stricmp(solid.name.c_str(), m.physRootName.c_str()) != 0) {
+        if (solid.parent.empty() && _stricmp(solid.name.c_str(), m.physRootName.c_str()) != 0 &&
+            _stricmp(solid.name.c_str(), rootMergedInto.c_str()) != 0) {
             if (err) *err = "constraint on bone \"" + solid.name + "\" whose collision body has "
                             "no parent body - no ancestor of it carries a hull, and it is not "
                             "the root \"" + m.physRootName + "\"";
@@ -5565,11 +5641,12 @@ bool BuildCollisionModel(Ctx& ctx, std::string* err) {
         }
     }
 
+    const std::vector<matrix3x4> pose = SingleBodyPose(ctx);
     for (const PhysicsShape& shape : in.physShapes) {
         if (shape.kind != PhysicsShapeKind::FromFile)
             continue;
         std::vector<phys::Vec3> shapeVerts;
-        GatherShapeVerts(shape, in.physAssumeWorldspace, shapeVerts);
+        GatherShapeVerts(shape, in.physAssumeWorldspace, pose, shapeVerts);
         if (shapeVerts.empty()) {
             if (err) *err = "physics shape \"" + shape.name + "\" has no vertices";
             freeConvexes();
@@ -5999,6 +6076,7 @@ bool SolveInverseQuadratic(float x1, float y1, float x2, float y2, float x3, flo
 
 // Rotation bits of a motion extraction type: which root axes turn with the extracted travel.
 constexpr int kMotionRotX = 0x0200, kMotionRotY = 0x0400, kMotionRotZ = 0x0800;
+constexpr int kMotionHoldX = 0x0001, kMotionHoldXR = 0x0008; // Y and Z are the next two bits
 constexpr int kMotionMoveX = 0x0040, kMotionMoveY = 0x0080, kMotionMoveZ = 0x0100;
 constexpr int kMotionLinear = 0x1000, kMotionQuadratic = 0x2000;
 
@@ -6445,12 +6523,17 @@ void FixupIkErrors(Ctx& ctx, Anim& panim, IkRule rule) {
                           (footfall.y + move.y) * s + orig.y * (1.0f - s),
                           (footfall.z + move.z) * s + orig.z * (1.0f - s)};
 
+        matrix3x4& footToWorld = boneToWorld[chain.link[2].bone];
+        const matrix3x4 footBefore = footToWorld;
         if (!SolveTwoBoneIK(chain.link[0].bone, chain.link[1].bone, chain.link[2].bone, pos,
                             boneToWorld))
             continue;
         // the solve clamps a target the leg cannot reach, so the foot lands
         // short - that is an authoring error (range longer than the stride)
-        const Vector3 got = MatrixGetColumn(boneToWorld[chain.link[2].bone], 3);
+        const Vector3 got = MatrixGetColumn(footToWorld, 3);
+        // the foot moves with the leg but keeps the clip's own world rotation
+        footToWorld = footBefore;
+        MatrixSetColumn(got, 3, footToWorld);
         const float miss = VectorLength(VecSub(got, pos));
         if (miss > worstMiss) {
             worstMiss = miss;
@@ -6522,6 +6605,25 @@ static void ApplyDiscardChannels(CompiledModel& m, Anim& panim) {
                             (&pose.rot.x)[axis] = isDelta ? 0.0f : (&m.bones[j].rot.x)[axis];
                     }
                 }
+            }
+        }
+    }
+}
+
+// X / Y / Z / XR / YR / ZR on a whole clip: every root bone stays at its first frame on that axis.
+static void HoldRootAxes(const CompiledModel& m, Anim& panim) {
+    for (size_t k = 0; k < m.bones.size(); k++) {
+        if (m.bones[k].parent != -1)
+            continue;
+
+        const src::SrcBonePose first = panim.sanim[0][k];
+        for (int j = 1; j < panim.numframes; j++) {
+            src::SrcBonePose& pose = panim.sanim[j][k];
+            for (int axis = 0; axis < 3; axis++) {
+                if (panim.motiontype & (kMotionHoldX << axis))
+                    (&pose.pos.x)[axis] = (&first.pos.x)[axis];
+                if (panim.motiontype & (kMotionHoldXR << axis))
+                    (&pose.rot.x)[axis] = (&first.rot.x)[axis];
             }
         }
     }
@@ -7460,6 +7562,7 @@ bool ProcessAnimations(Ctx& ctx, const std::vector<WeightList>& weightlists, std
                                      motionStartFrame, err))
                 return false;
             motionStartFrame = panim.numframes - 1;
+            HoldRootAxes(m, panim);
         }
 
         // realignLooping: rotate the clip so it restarts at looprestart. The last frame is a copy
@@ -8709,6 +8812,18 @@ static Vector3 MixVectors(const Vector3& a, const Vector3& b, float t) {
 }
 
 
+// A rule that reads the clip past its last frame is only valid on one that loops.
+static bool CheckIkRuleFrame(const Anim& panim, int frame, std::string* err) {
+    const bool wraps = (panim.flags & STUDIO_LOOPING) && panim.numframes > 1;
+    if (frame < panim.numframes || wraps)
+        return true;
+
+    if (err)
+        *err = "ikrule in \"" + panim.name + "\" needs frame " + std::to_string(frame) + ", but " +
+               std::to_string(panim.numframes - 1) + " is the last one and the animation does not loop";
+    return false;
+}
+
 // ---------------------------------------------------------------------------
 // ProcessIKRules minus localhierarchy. Rules were attached to anims at input-build time; autosteps
 // rules fan out first via ExpandAutosteps.
@@ -8721,8 +8836,11 @@ bool ProcessIKRules(Ctx& ctx, std::string* err) {
     // included.
     for (Anim& panim : m.anims)
         for (const AnimCmd& cmd : panim.cmds)
-            if (cmd.kind == AnimCmd::IkFixup)
+            if (cmd.kind == AnimCmd::IkFixup) {
+                if (!CheckIkRuleFrame(panim, std::max(cmd.ikfixup.contact, cmd.ikfixup.peak), err))
+                    return false;
                 FixupIkErrors(ctx, panim, cmd.ikfixup);
+            }
 
     for (Anim& panim : m.anims)
         if (!ExpandAutosteps(ctx, panim, err))
@@ -8756,6 +8874,11 @@ bool ProcessIKRules(Ctx& ctx, std::string* err) {
             }
 
             UnwrapIkRuleRange(*pRule, panim.numframes);
+
+            // release and unlatch rules store no pose, and usesource clamps to the source clip
+            const bool readsClip = pRule->type != 4 && pRule->type != 6 && !pRule->usesource;
+            if (readsClip && !CheckIkRuleFrame(panim, std::max(pRule->end, pRule->contact), err))
+                return false;
 
             // The error track spans start..end, plus two spare frames when it runs past the clip.
             const int errorFrames =
@@ -10376,6 +10499,8 @@ static std::string AnimSignature(const Anim& a) {
         SigVal(s, r.contact);
         SigVal(s, r.usesequence);
         SigVal(s, r.usesource);
+        SigVal(s, r.autosteps);
+        SigVal(s, r.autostepsCount);
         SigVal(s, r.flags);
     }
     return s;
@@ -11689,14 +11814,6 @@ bool Compile(CompileInput& input, CompiledModel& out, std::string* err) {
     BalanceGlobalBoneWeights(ctx);
     { PULSE_TIME_PASS("UnifyLods"); UnifyLods(ctx); }
 
-    // ---- physics ----
-    // Runs here because it is the first point where geometry is final and in
-    // global pose space (RemapVertices has filled globalVertices), and it is
-    // still ahead of CalcSequenceBoundingBoxes so the collision hull can widen
-    // the model bounds.
-    { PULSE_TIME_PASS("BuildCollisionModel");
-      if (!BuildCollisionModel(ctx, err)) return false; }
-
     // ---- animation ----
     { PULSE_TIME_PASS("RemapAnimations");
       if (!RemapAnimations(ctx, err)) return false; }
@@ -11737,6 +11854,11 @@ bool Compile(CompileInput& input, CompiledModel& out, std::string* err) {
     if (!ProcessIKRules(ctx, err))
         return false;
     CompressIKErrors(ctx);
+
+    // Physics runs once the animations are final, since a single-body hull is posed by the first
+    // one, and before BuildOutputMeshes renumbers the vertex pool.
+    { PULSE_TIME_PASS("BuildCollisionModel");
+      if (!BuildCollisionModel(ctx, err)) return false; }
 
     // pose parameter keys, including calcblend's measured ranges
     if (!CalcPoseParameters(ctx, err))
@@ -11915,29 +12037,47 @@ bool Compile(CompileInput& input, CompiledModel& out, std::string* err) {
     // $texturegroup skin families, resolved before the row width is taken: a
     // replacement the model does not already use appends a texture, and that
     // texture has to be a material to be nameable in the skin table at all.
+    auto findBaseTexture = [&](const std::string& name) {
+        for (size_t i = 0; i < input.mats.textures.size(); ++i)
+            if (input.mats.textures[i].material >= 0 &&
+                MaterialNameMatches(input.mats.textures[i].name, name))
+                return static_cast<int>(i);
+        return -1;
+    };
+
+    // Base materials no mesh uses are registered ahead of every replacement, the order studiomdl
+    // gives them. Their bare names resolve through $cdmaterials.
+    if (input.keepUnusedSkinMaterials)
+        for (const auto& family : input.skinFamilies)
+            for (const CompileInput::SkinReplace& r : family) {
+                if (findBaseTexture(r.from) >= 0) continue;
+
+                const int tex = input.mats.LookupTexture(r.from.c_str(), false);
+                if (input.mats.textures[tex].material < 0)
+                    pulse::diag::Warnf("$texturegroup: no mesh uses material \"%s\", it only stays "
+                                       "in the skin table\n", r.from.c_str());
+                input.mats.UseTextureAsMaterial(tex);
+            }
+
     std::vector<std::vector<std::pair<int, int>>> families; // material -> material
     for (size_t f = 0; f < input.skinFamilies.size(); ++f) {
         std::vector<std::pair<int, int>> pairs;
         for (const CompileInput::SkinReplace& r : input.skinFamilies[f]) {
-            int from = -1;
-            bool relative = true;
-            for (const auto& tex : input.mats.textures) {
-                if (tex.material >= 0 && MaterialNameMatches(tex.name, r.from)) {
-                    from = tex.material;
-                    relative = tex.relative;
-                    break;
-                }
-            }
-            if (from < 0) {
+            int base = findBaseTexture(r.from);
+            if (base < 0 && input.keepUnusedSkinMaterials)
+                base = input.mats.LookupTexture(r.from.c_str(), false);
+            if (base < 0) {
                 if (err)
                     *err = "$texturegroup: set " + std::to_string(f + 1) +
                            " replaces \"" + r.from + "\", which is not a material of "
                            "this model";
                 return false;
             }
+
             // the replacement inherits the relative-path flag of what it
             // replaces, so both resolve against the same cdmaterials rule
-            const int tex = input.mats.LookupTexture(r.to.c_str(), relative);
+            const int from = input.mats.textures[base].material;
+            const int tex = input.mats.LookupTexture(r.to.c_str(), input.mats.textures[base].relative);
             pairs.emplace_back(from, input.mats.UseTextureAsMaterial(tex));
         }
         families.push_back(std::move(pairs));

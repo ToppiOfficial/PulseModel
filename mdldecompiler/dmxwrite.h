@@ -27,6 +27,8 @@ struct LodInfo {
     bool usesFacial = false;
     // old material -> replacement, both bare names ($lod replacematerial)
     std::vector<std::pair<std::string, std::string>> materialReplacements;
+    // aliases of the models with no geometry in this LOD ($lod removemodel)
+    std::vector<std::string> removedModels;
 };
 
 // One <name>.dmx in `dir`/meshes per non-blank model, named by the $rendermesh

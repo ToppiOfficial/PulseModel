@@ -1236,12 +1236,13 @@ void WritePhysics(Qc& q, const Mdl& m, const std::string& mdlPath, const std::st
         if (s.name != "ragdollconstraint")
             continue;
         const std::string joint = solidName(std::atoi(s.Get("child").c_str()));
-        // stock reads the limits from the args either way, so `limit` always
-        // reproduces the stored pair - free/fixed are only spelling
+        // stock reads the limits from the args either way, so `limit` always reproduces the stored
+        // pair - free/fixed are only spelling. It stores a fifth of the friction written here.
         if (g_studiomdl) {
             for (const auto& a : kAxis)
                 add(joint, "    $jointconstrain \"" + joint + "\" " + a[0] + " limit " +
-                               F(s.Getf(a[1])) + " " + F(s.Getf(a[2])) + " " + F(s.Getf(a[3])));
+                               F(s.Getf(a[1])) + " " + F(s.Getf(a[2])) + " " +
+                               F(s.Getf(a[3]) * 5.0f));
             continue;
         }
         for (const auto& a : kAxis) {
@@ -1594,6 +1595,26 @@ void WriteEyes(Qc& q, const Mdl& m, const std::string& faceMesh) {
         // dmxwrite wrote. It creates its own flexdescs (upper_left, ...), so a
         // model whose lid descs are named otherwise loses the rules fetching them.
         if (g_studiomdl) {
+            std::vector<const EyeballRef*> lidded;
+            for (const EyeballRef& r : eyes)
+                if (slotsOf(lidDesc(r))) lidded.push_back(&r);
+
+            // Mono lids on a single eye: the pair form would give a second eye these lids too.
+            // Stock dmxeyelid has no form for it, `eyeball` is mdlcompiler's.
+            if (!lidStereo && lidded.size() == 1 && !faceMesh.empty()) {
+                const EyeballRef& r = *lidded[0];
+                const float* target = upper ? r.e->uppertarget : r.e->lowertarget;
+                std::string body;
+                for (int i = 0; i < 3; ++i)
+                    body += std::string(" ") + kLidSlot[i] + " \"" + LidDeltaName(type, i) + "\" " +
+                            F(target[i]);
+                blank();
+                q.Line("// one-eyed lid: mdlcompiler only, stock dmxeyelid needs a right and a left eye");
+                q.Line("dmxeyelid " + type + " \"" + faceMesh + "\"" + body + " flexdesc \"" +
+                       pick(descs, lidDesc(r)) + "\" eyeball \"" + r.name + "\"");
+                continue;
+            }
+
             const EyeballRef* side[2] = {nullptr, nullptr}; // [0] left, [1] right
             for (const EyeballRef& r : eyes)
                 if (const int s = r.origin.x < 0.0f ? 1 : 0; !side[s])
@@ -2997,12 +3018,19 @@ int DecompileOne(const std::string& in, const std::string& root, const char* out
         } else {
             q.Line("$lod " + F(lods[l].switchPoint) + " {");
         }
+        const std::vector<std::string>& removed = lods[l].removedModels;
         for (const std::vector<std::string>& part : meshNames)
-            for (const std::string& name : part)
-                if (!name.empty())
-                    // stock matches the source by filename, not by model name
-                    q.Line("    replacemodel \"" + (g_studiomdl ? MeshFile(name) : name) + "\" \"" +
+            for (const std::string& name : part) {
+                if (name.empty()) continue;
+
+                // stock matches the source by filename, not by model name
+                const std::string model = g_studiomdl ? MeshFile(name) : name;
+                if (std::find(removed.begin(), removed.end(), name) != removed.end())
+                    q.Line("    removemodel \"" + model + "\"");
+                else
+                    q.Line("    replacemodel \"" + model + "\" \"" +
                            MeshFile(name + "_lod" + std::to_string(l)) + "\"");
+            }
         for (const auto& r : lods[l].materialReplacements)
             q.Line("    replacematerial \"" + r.first + "\" \"" + r.second + "\"");
 

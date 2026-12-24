@@ -607,6 +607,10 @@ std::string WithSourceExtension(const Ctx& c, const std::string& s) {
     return s + ".dmx";
 }
 
+fs::path FindFlexFile(const Ctx& c, const std::string& file, std::vector<fs::path>* tried) {
+    return FindSourceFile(c, HasExtension(file) ? file : file + ".vta", tried);
+}
+
 // legacy SMD is picked purely by extension; everything else routes through the DMX reader. An
 // extensionless reference got its extension from WithSourceExtension.
 bool IsSmdPath(const std::string& s) {
@@ -1585,7 +1589,7 @@ bool CmdRenderMesh(Ctx& c, const Token& cmd) {
             return c.Fail(line, where + ": " + cmdName +
                                     " is SMD-only - a DMX mesh carries its own delta states");
         std::vector<fs::path> tried;
-        const fs::path full = FindSourceFile(c, file, &tried);
+        const fs::path full = FindFlexFile(c, file, &tried);
         if (full.empty())
             return FailMissing(c, line, "cannot find \"" + file + "\"", tried);
         std::string loadErr;
@@ -2614,7 +2618,7 @@ bool CmdModel(Ctx& c, const Token& cmd) {
                                         "mesh carries its own delta states");
     for (auto& kv : vtaByFile) {
         std::vector<fs::path> tried;
-        const fs::path full = FindSourceFile(c, kv.first, &tried);
+        const fs::path full = FindFlexFile(c, kv.first, &tried);
         if (full.empty())
             return FailMissing(c, vtaLine, "cannot find \"" + kv.first + "\"", tried);
         std::string err;
@@ -2624,7 +2628,7 @@ bool CmdModel(Ctx& c, const Token& cmd) {
     }
     if (!vcaFile.empty()) {
         std::vector<fs::path> tried;
-        const fs::path full = FindSourceFile(c, vcaFile, &tried);
+        const fs::path full = FindFlexFile(c, vcaFile, &tried);
         if (full.empty())
             return FailMissing(c, vcaLine, "cannot find \"" + vcaFile + "\"", tried);
         std::string err;
@@ -3528,11 +3532,19 @@ bool ParseAnimBody(Ctx& c, const Token& cmd, const std::string& name,
         braced = true;
         c.pos++;
     }
+    int trailingLine = 0; // the line of the closing '}', where more options may follow it
     for (;;) {
+        if (trailingLine && (c.Eof() || c.Cur().line != trailingLine))
+            break;
         if (braced) {
             if (c.Eof())
                 return c.Fail(cmd.line, cmd.text + " \"" + name + "\" is missing '}'");
-            if (!c.Cur().quoted && c.Cur().text == "}") { c.pos++; break; }
+            if (!c.Cur().quoted && c.Cur().text == "}") {
+                trailingLine = c.Cur().line;
+                c.pos++;
+                braced = false;
+                continue;
+            }
         } else if (c.AtCommand()) {
             break;
         }
@@ -4503,15 +4515,21 @@ bool ParseSeqBody(Ctx& c, const Token& cmd, cm::CompileInput::InSequence& seq,
     // nested braces inside the body, stock's ParseSequence `depth`. This is what
     // makes the conventional `{ event 5004 5 "sound" }` wrapper legal.
     int depth = 0;
+    int trailingLine = 0; // the line of the closing '}', where more options may follow it
 
     for (;;) {
+        if (trailingLine && depth == 0 && (c.Eof() || c.Cur().line != trailingLine))
+            break;
         if (braced) {
             if (c.Eof())
                 return c.Fail(cmd.line, cmd.text + " \"" + seq.name + "\" is missing '}'");
             if (!c.Cur().quoted && c.Cur().text == "}") {
+                const int line = c.Cur().line;
                 c.pos++;
                 if (depth > 0) { depth--; continue; }
-                break;
+                braced = false;
+                trailingLine = line;
+                continue;
             }
         } else if (c.AtCommand()) {
             break;
@@ -4528,6 +4546,8 @@ bool ParseSeqBody(Ctx& c, const Token& cmd, cm::CompileInput::InSequence& seq,
             if (depth == 0)
                 return c.Fail(t.line, cmd.text + " \"" + seq.name + "\": unexpected '}'");
             depth--;
+            if (trailingLine)
+                trailingLine = t.line;
             continue;
         }
 
@@ -5032,8 +5052,8 @@ bool CmdVtxFormat(Ctx& c, const Token& cmd) {
 bool CmdDx80(Ctx& c, const Token&) { c.in.dx80 = true; return true; }
 
 // $modelbudget { bones <n> materials <n> } - set the compile ceilings for this
-// model. Braces are optional for a single field. The pulselimits.h value is the
-// cap; bones default to 255 and must be raised here to go past it.
+// model. Braces are optional for a single field. The pulselimits.h values are both
+// the defaults and the caps, so a budget only ever lowers a ceiling.
 bool CmdModelBudget(Ctx& c, const Token& cmd) {
     const bool braced = !c.Eof() && !c.Cur().quoted && c.Cur().text == "{";
     if (braced)
@@ -5764,7 +5784,7 @@ bool CmdDefineBone(Ctx& c, const Token& cmd) {
     }
 
     c.in.importbones.push_back(std::move(ib));
-    if (c.in.importbones.size() > static_cast<size_t>(pulse::limits::kMaxBones))
+    if (c.in.importbones.size() > static_cast<size_t>(pulse::limits::kMaxScriptBones))
         return c.Fail(cmd.line, "too many $definebone entries");
     return true;
 }
@@ -7187,6 +7207,7 @@ bool CmdTextureGroup(Ctx& c, const Token& cmd) {
     if (!WantOpenBrace(c, cmd, cmd.text))
         return false;
 
+    c.in.keepUnusedSkinMaterials = true;
     const bool legacy = !c.Eof() && !c.Cur().quoted && c.Cur().text == "{";
     std::vector<std::string> base;
     bool haveBase = false;
@@ -7687,8 +7708,8 @@ bool CmdMotionRollback(Ctx& c, const Token& cmd) {
     float sec = 0.0f;
     if (!c.WantFloat("a rollback in seconds", cmd, sec))
         return false;
-    if (sec <= 0.0f)
-        return c.Fail(cmd.line, "$motionrollback must be > 0");
+    if (sec < 0.0f)
+        return c.Fail(cmd.line, "$motionrollback must be >= 0");
     c.defaultMotionRollback = sec;
     return true;
 } // Not sure what does this do.
@@ -7979,6 +8000,9 @@ bool ParsePhysShape(Ctx& c, const Token& cmd, const std::string& mode,
                                 " but no parentbone");
     return true;
 }
+
+// Stock studiomdl stores a fifth of the friction $jointconstrain names.
+static constexpr float kStockFrictionScale = 0.2f;
 
 // True when the next token is a bare number - the optional trailing friction,
 // as opposed to the next axis letter or '}'.
@@ -8464,9 +8488,11 @@ bool CmdLegacyCollision(Ctx& c, const Token& cmd, cm::PhysicsBuildMode mode) {
             std::string bone, axis, type;
             cm::PhysicsJointAxis a;
             if (!c.Want("a bone name", sub, bone) || !c.WantOption("an axis", sub, axis) ||
-                !c.WantOption("free, fixed or limit", sub, type) ||
-                !c.WantFloat("a minimum angle", sub, a.min) ||
-                !c.WantFloat("a maximum angle", sub, a.max)) return false;
+                !c.WantOption("free, fixed or limit", sub, type)) return false;
+            // every number is optional; a missing angle is 0
+            for (float* value : {&a.min, &a.max, &a.friction})
+                if (AtNumber(c) && !c.WantFloat("a joint value", sub, *value)) return false;
+            a.friction *= kStockFrictionScale;
             axis = Lower(axis);
             type = Lower(type);
             if      (axis == "x") a.axis = 0;
@@ -8477,7 +8503,6 @@ bool CmdLegacyCollision(Ctx& c, const Token& cmd, cm::PhysicsBuildMode mode) {
             else if (type == "limit") { a.type = 1; }
             else if (type == "fixed") { a.type = 2; a.min = a.max = 0.0f; }
             else return c.Fail(t.line, sub.text + ": expected free, fixed or limit");
-            if (AtNumber(c) && !c.WantFloat("a friction value", sub, a.friction)) return false;
             cm::PhysicsJoint& joint = LegacyJoint(c, bone);
             auto existing = std::find_if(joint.axes.begin(), joint.axes.end(),
                                          [&](const cm::PhysicsJointAxis& value) {

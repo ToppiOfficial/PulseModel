@@ -74,18 +74,18 @@ inline constexpr int kMaxBonesPerStrip = 512;
 inline constexpr int kMaxNumLods       = 8; // [format] numLODVertexes[8]
 
 // --- Skeleton -------------------------------------------------------------
-// only bones 0-255 can be skinned to or RLE-animated. Bones beyond that are
-// reachable through frame animation (mstudio_frame_anim_t indexes positionally)
-// and as attachment/hitbox parents. kMaxBoneBits must track this.
-inline constexpr int kMaxBones     = 1024;
-inline constexpr int kMaxBoneBits  = 10; // must match kMaxBones (2^10)
+// [format] Bones in the finished model. Vertex weights, RLE animation and the bone name table
+// store a bone in one byte, and RLE animation reserves 255 as its end marker.
+inline constexpr int kMaxBones     = 255;
+// [tool] Bone entries a script may list. Collapse can still bring them under kMaxBones.
+inline constexpr int kMaxScriptBones = 1024;
 inline constexpr int kMaxSrcBones  = kUncapped; // [file] pre-collapse, never written as-is
 inline constexpr int kMaxBoneCtrls = 4; // [tool] mstudiobone_t has 6 slots, every engine networks 4
 inline constexpr int kMaxAttachments = kUncapped; // [file] 92 bytes each
-inline constexpr int kMaxJiggleBones = kMaxBones; // one per bone
+inline constexpr int kMaxJiggleBones = kMaxScriptBones; // one per bone
 inline constexpr int kMaxHitboxSets     = kUncapped; // [file] 12 bytes each
 inline constexpr int kMaxHitboxesPerSet = kUncapped; // [file] 68 bytes each
-inline constexpr int kMaxProceduralBones = kMaxBones; // one per bone
+inline constexpr int kMaxProceduralBones = kMaxScriptBones; // one per bone
 // authored ceiling, not a soft budget.
 inline constexpr int kMaxProceduralTriggers = 32;
 

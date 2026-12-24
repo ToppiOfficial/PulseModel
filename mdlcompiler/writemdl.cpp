@@ -563,14 +563,6 @@ bool WriteRLEAnimationData(cm::CompiledModel& m, cm::Anim& srcanim, Buf& buf, in
             continue; // no animation, skip
         }
 
-        if (j >= 255) {
-            if (err)
-                *err = "animation \"" + srcanim.name +
-                       "\": RLE animation cannot encode bone index " + std::to_string(j) +
-                       " (255 is the end-of-list sentinel) - reduce bones to <= 255 or use "
-                       "$animblocksize with highres";
-            return false;
-        }
 
         destanim->bone = static_cast<uint8_t>(j);
 
@@ -2881,10 +2873,10 @@ bool WriteModelFiles(cm::CompiledModel& m, const std::string& outDir, bool legac
     g_animblocks.Reset();
     std::unique_ptr<Buf> blockBuf;
     fmt::studiohdr_t* pblockhdr = nullptr;
-    if (m.bones.size() > 256) {
+    if (m.bones.size() > static_cast<size_t>(lim::kMaxBones)) {
         if (err)
-            *err = "binary .mdl/.vvd/.vtx bone index limit is 256 (got " +
-                   std::to_string(m.bones.size()) + ")";
+            *err = "too many bones (" + std::to_string(m.bones.size()) + ", max " +
+                   std::to_string(lim::kMaxBones) + ")";
         return false;
     }
 

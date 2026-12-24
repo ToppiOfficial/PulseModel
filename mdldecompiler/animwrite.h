@@ -29,6 +29,10 @@ void WriteAnimationFiles(const Mdl& m, const std::string& mdlPath, const std::st
 // m.ani. False when that data is missing or short.
 bool DecodeClip(const Mdl& m, int anim, std::vector<std::vector<AnimPose>>& frames);
 
+// Frame 0 of the first animation the written script declares, as the .mdl stores it. The compiler
+// poses a single-body collision hull with it. False when no clip can be read.
+bool FirstClipPose(const Mdl& m, const std::string& mdlPath, std::vector<AnimPose>& pose);
+
 // The skeleton's bind pose in the space DecodeClip returns.
 std::vector<AnimPose> BindPose(const Mdl& m);
 
