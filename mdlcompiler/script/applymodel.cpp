@@ -57,7 +57,7 @@ bool ApplyRenderMesh(ScriptState& c, int startLine, const std::string& name, con
             return c.Fail(line, where + ": " + cmdName +
                                     " is SMD-only - a DMX mesh carries its own delta states");
         std::vector<fs::path> tried;
-        const fs::path full = FindSourceFile(c, file, &tried);
+        const fs::path full = FindFlexFile(c, file, &tried);
         if (full.empty())
             return FailMissing(c, line, "cannot find \"" + file + "\"", tried);
         std::string loadErr;

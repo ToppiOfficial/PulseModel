@@ -905,11 +905,19 @@ bool ParseAnimBody(QcReader& c, const Token& cmd, const std::string& name,
         braced = true;
         c.pos++;
     }
+    int trailingLine = 0; // the line of the closing '}', where more options may follow it
     for (;;) {
+        if (trailingLine && (c.Eof() || c.Cur().line != trailingLine))
+            break;
         if (braced) {
             if (c.Eof())
                 return c.Fail(cmd.line, cmd.text + " \"" + name + "\" is missing '}'");
-            if (!c.Cur().quoted && c.Cur().text == "}") { c.pos++; break; }
+            if (!c.Cur().quoted && c.Cur().text == "}") {
+                trailingLine = c.Cur().line;
+                c.pos++;
+                braced = false;
+                continue;
+            }
         } else if (c.AtCommand()) {
             break;
         }
@@ -1221,8 +1229,8 @@ bool CmdMotionRollback(QcReader& c, const Token& cmd) {
     float sec = 0.0f;
     if (!c.WantFloat("a rollback in seconds", cmd, sec))
         return false;
-    if (sec <= 0.0f)
-        return c.Fail(cmd.line, "$motionrollback must be > 0");
+    if (sec < 0.0f)
+        return c.Fail(cmd.line, "$motionrollback must be >= 0");
     c.defaultMotionRollback = sec;
     return true;
 } // Not sure what does this do.

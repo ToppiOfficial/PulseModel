@@ -58,8 +58,51 @@ static Vector3 ApplyShapeFraming(const ShapeFraming& f, Vector3 p) {
     return {p.x + f.offset.x, p.y + f.offset.y, p.z + f.offset.z};
 }
 
+// Bind pose -> model space for a single body, per bone: the first animation's frame 0, which is
+// how the prop stands in game. Without a usable animation it is the model's own transform.
+static std::vector<matrix3x4> SingleBodyPose(Ctx& ctx) {
+    CompiledModel& m = *ctx.out;
+    const Vector3& adjust = ctx.in->adjust;
+
+    matrix3x4 modelXform;
+    pm::AngleMatrix(ctx.defaultRotation, modelXform);
+    MatrixSetColumn(pm::VectorRotate({-adjust.x, -adjust.y, -adjust.z}, modelXform), 3, modelXform);
+    std::vector<matrix3x4> pose(m.bones.size(), modelXform);
+
+    for (Anim& anim : m.anims) {
+        if ((anim.flags & (STUDIO_DELTA | STUDIO_OVERRIDE)) || anim.numframes < 1 ||
+            anim.sanim.empty())
+            continue;
+
+        CalcBoneTransforms(ctx, anim, 0, pose);
+        for (size_t k = 0; k < m.bones.size(); k++)
+            pose[k] = pm::ConcatTransforms(pose[k], pm::MatrixInvert(m.bones[k].boneToPose));
+        break;
+    }
+    return pose;
+}
+
+static Vector3 SkinPoint(const Vector3& p, const src::SrcBoneWeight& weights,
+                         const std::vector<matrix3x4>& pose) {
+    Vector3 posed{0.0f, 0.0f, 0.0f};
+    float total = 0.0f;
+    for (int i = 0; i < weights.numbones; i++) {
+        const int bone = weights.bone[i];
+        if (bone < 0 || bone >= static_cast<int>(pose.size()))
+            continue;
+        const Vector3 moved = pm::VectorTransform(p, pose[bone]);
+        posed.x += moved.x * weights.weight[i];
+        posed.y += moved.y * weights.weight[i];
+        posed.z += moved.z * weights.weight[i];
+        total += weights.weight[i];
+    }
+    if (total <= 0.0f)
+        return pose.empty() ? p : pm::VectorTransform(p, pose[0]);
+    return {posed.x / total, posed.y / total, posed.z / total};
+}
+
 static void GatherShapeVerts(const PhysicsShape& shape, bool assumeWorldspace,
-                      std::vector<phys::Vec3>& out) {
+                      const std::vector<matrix3x4>& pose, std::vector<phys::Vec3>& out) {
     const src::Source* ps = shape.source;
     const bool haveGlobal = !assumeWorldspace && ps->globalVertices.size() >= ps->vertex.size();
     const ShapeFraming framing = MakeShapeFraming(shape);
@@ -69,6 +112,8 @@ static void GatherShapeVerts(const PhysicsShape& shape, bool assumeWorldspace,
     for (size_t i = 0; i < ps->vertex.size(); i++) {
         Vector3 p = haveGlobal ? ps->globalVertices[i].position : ps->vertex[i].position;
         p = ApplyShapeFraming(framing, p);
+        if (haveGlobal)
+            p = SkinPoint(p, ps->globalVertices[i].boneweight, pose);
         out.push_back({p.x, p.y, p.z});
     }
 }
@@ -823,6 +868,7 @@ static bool BuildRagdollCollision(Ctx& ctx, const std::vector<GeneratedShape>& g
     const CompileInput& in = *ctx.in;
 
     std::vector<RagdollBody> bodies;
+    std::string rootMergedInto; // the top bone that took over $rootbone's geometry
     bool anyConcave = false;
     int maxConvexPieces = 0;
 
@@ -911,6 +957,24 @@ static bool BuildRagdollCollision(Ctx& ctx, const std::vector<GeneratedShape>& g
                 continue;
             }
             bonemap[idx] = parent;
+        }
+
+        // The legacy $rootbone folds its bone into the topmost one above it, like stock studiomdl.
+        const int rootLocal = in.physBuildMode == PhysicsBuildMode::Ragdoll && !in.physRootBone.empty()
+                                  ? FindLocalBoneNamed(ps, in.physRootBone.c_str())
+                                  : -1;
+        if (rootLocal >= 0 && bonemap[rootLocal] == rootLocal) {
+            int top = rootLocal;
+            while (ps->localBone[top].parent >= 0)
+                top = ps->localBone[top].parent;
+
+            const int topGlobal = ResolveLocalBoneToGlobal(ps, top, nullptr);
+            if (topGlobal >= 0 && topGlobal != ResolveLocalBoneToGlobal(ps, rootLocal, nullptr)) {
+                for (int& target : bonemap)
+                    if (target == rootLocal)
+                        target = top;
+                rootMergedInto = m.bones[topGlobal].name;
+            }
         }
 
         std::vector<SrcTri> allFaces;
@@ -1209,7 +1273,8 @@ static bool BuildRagdollCollision(Ctx& ctx, const std::vector<GeneratedShape>& g
 
     // ---- constraints (BuildRagdollConstraint) -------------------------
     m.physRootName = in.physRootBone.empty() ? m.physSolids[0].name : in.physRootBone;
-    if (!in.physRootBone.empty() && FindSolidByName(m.physSolids, in.physRootBone) < 0) {
+    if (!in.physRootBone.empty() && rootMergedInto.empty() &&
+        FindSolidByName(m.physSolids, in.physRootBone) < 0) {
         pulse::diag::Warnf("$rootbone \"%s\" has no collision body - the hull meant for it "
                     "is weighted to some other bone\n", in.physRootBone.c_str());
     }
@@ -1239,7 +1304,8 @@ static bool BuildRagdollCollision(Ctx& ctx, const std::vector<GeneratedShape>& g
             return false;
         }
         PhysicsSolid& solid = m.physSolids[idx];
-        if (solid.parent.empty() && _stricmp(solid.name.c_str(), m.physRootName.c_str()) != 0) {
+        if (solid.parent.empty() && _stricmp(solid.name.c_str(), m.physRootName.c_str()) != 0 &&
+            _stricmp(solid.name.c_str(), rootMergedInto.c_str()) != 0) {
             if (err) *err = "constraint on bone \"" + solid.name + "\" whose collision body has "
                             "no parent body - no ancestor of it carries a hull, and it is not "
                             "the root \"" + m.physRootName + "\"";
@@ -1404,11 +1470,12 @@ bool BuildCollisionModel(Ctx& ctx, std::string* err) {
         }
     }
 
+    const std::vector<matrix3x4> pose = SingleBodyPose(ctx);
     for (const PhysicsShape& shape : in.physShapes) {
         if (shape.kind != PhysicsShapeKind::FromFile)
             continue;
         std::vector<phys::Vec3> shapeVerts;
-        GatherShapeVerts(shape, in.physAssumeWorldspace, shapeVerts);
+        GatherShapeVerts(shape, in.physAssumeWorldspace, pose, shapeVerts);
         if (shapeVerts.empty()) {
             if (err) *err = "physics shape \"" + shape.name + "\" has no vertices";
             freeConvexes();

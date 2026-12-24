@@ -140,6 +140,9 @@ struct AnimCmdInput {
     int driverStart = 0, driverPeak = 0, driverTail = 0, driverEnd = 0;
     int matchPre = 0, matchPost = 0; // MatchBlend
     int motionEndFrame = 0;          // Motion/RefMotion
+    // Motion: up to the end of the clip instead, `motionRollback` seconds earlier on one that does not loop
+    bool motionToEnd = false;
+    float motionRollback = 0.3f;
     bool worldLoops = false;         // WorldspaceBlend
     // CopyPose: srcframe of `name` held across destframe..copyEndFrame,
     // faded over fadeIn/fadeOut frames either side. copyBindPose: the

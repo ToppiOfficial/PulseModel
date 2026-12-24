@@ -92,6 +92,7 @@ AnimSocket outputKind(AnimNodeType type)
     case AnimNodeType::IncludeModel: return AnimSocket::Model;
     case AnimNodeType::DeclareSequence: return AnimSocket::Declare;
     case AnimNodeType::DeclareAnimation: return AnimSocket::DeclareAnim;
+    case AnimNodeType::Transition: return AnimSocket::Transition;
     default: return AnimSocket::Clip;
     }
 }
@@ -109,8 +110,9 @@ bool inputFits(const AnimNode& to, int socket, AnimSocket kind)
         if (socket >= 2) return kind == AnimSocket::IkRule;
         return socket == 0 ? kind == AnimSocket::Clip : kind == AnimSocket::Weights;
     case AnimNodeType::Sequence:
-        if (socket >= 3)
+        if (socket >= 5)
             return kind == AnimSocket::Modifier || kind == AnimSocket::IkLock || kind == AnimSocket::IkRule || kind == AnimSocket::KeyValues;
+        if (socket >= 3) return kind == AnimSocket::Transition;
         if (socket == 2) return kind == AnimSocket::Pose;
         return socket == 0 ? kind == AnimSocket::Clip || kind == AnimSocket::ClipSet || kind == AnimSocket::Animation ||
                                  kind == AnimSocket::DeclareAnim
@@ -119,6 +121,7 @@ bool inputFits(const AnimNode& to, int socket, AnimSocket kind)
     case AnimNodeType::Blend:
     case AnimNodeType::Walk:
         if (to.type == AnimNodeType::Blend ? socket < 2 : socket >= 9) return kind == AnimSocket::Pose;
+        if (to.type == AnimNodeType::Blend && socket < 5) return kind == AnimSocket::Animation;
         return kind == AnimSocket::Clip || kind == AnimSocket::Animation || kind == AnimSocket::DeclareAnim;
     case AnimNodeType::Layer:
         if (socket == 2) return kind == AnimSocket::Pose;
@@ -154,9 +157,9 @@ int linkedInputCount(const Document& document, Uid uid, int first = 0)
 int animOrderedFirst(AnimNodeType type)
 {
     switch (type) {
-    case AnimNodeType::Blend:
     case AnimNodeType::Animation: return 2;
-    case AnimNodeType::Sequence: return 3;
+    case AnimNodeType::Blend:
+    case AnimNodeType::Sequence: return 5;
     default: return 0;
     }
 }
@@ -171,6 +174,18 @@ int animPoseSocket(AnimNodeType type, int which = 0)
     case AnimNodeType::Layer: return 2;
     default: return -1;
     }
+}
+
+// The Sequence input that takes the Transition node it starts from, or with `exit` the one it ends in.
+int animTransitionSocket(bool exit)
+{
+    return exit ? 4 : 3;
+}
+
+// The Blend input that takes the Animation it reads as its reference (0), comparison (1) or center (2).
+int animReferenceSocket(int which)
+{
+    return 2 + which;
 }
 
 const AnimLink* inputLink(const Document& document, Uid uid, int socket)
@@ -523,6 +538,21 @@ private:
         return source ? source->name : typed;
     }
 
+    // The state an entry or exit stands for: the linked Transition node, otherwise the typed name.
+    std::string transitionName(const AnimNode& node, bool exit, const std::string& typed) const
+    {
+        const auto* source = input(node, animTransitionSocket(exit));
+        return source && source->type == AnimNodeType::Transition ? source->name : typed;
+    }
+
+    // The animation a Blend reads by name: the linked Animation, otherwise the typed name.
+    std::string referencedAnim(const AnimNode& node, int which, const std::string& typed)
+    {
+        const auto* source = input(node, animReferenceSocket(which));
+        if (!source || source->type != AnimNodeType::Animation) return typed;
+        return script_.anims[std::size_t(namedAnim(*source))].anim.name;
+    }
+
     // A linked axis takes its name and range from the declared parameter the node names.
     AnimBlendAxis blendAxis(const AnimNode& node, int index) const
     {
@@ -593,8 +623,6 @@ private:
             anim.flags |= kLooping;
         }
 
-        anim.motiontype = props.motionType;
-        anim.motionrollback = props.motionRollback;
         if (props.originSet) {
             anim.adjust = props.origin;
             anim.adjustSet = true;
@@ -615,6 +643,22 @@ private:
         std::vector<AnimIkRule> rules;
         for (const Uid uid : entries(node, AnimNodeType::IkRule)) rules.push_back(find(uid)->ikRule);
         return rules;
+    }
+
+    // The weight list on the Weights input and the fixed length, which run before the clip's own commands.
+    void addSetup(compile::CompileInput::InAnim& anim, const AnimNode& node, const AnimProps& props)
+    {
+        const auto* weights = input(node, 1);
+        if (weights && weights->type == AnimNodeType::WeightList) {
+            weightList(*weights);
+            anim.cmds.push_back({AnimCommand::Weights, weights->name});
+        }
+        if (props.numFrames > 0) {
+            AnimCommand frames;
+            frames.kind = AnimCommand::NumFrames;
+            frames.numframes = props.numFrames;
+            anim.cmds.push_back(frames);
+        }
     }
 
     void checkProps(const AnimNode& node, const AnimProps& props)
@@ -698,6 +742,8 @@ private:
     {
         auto cmd = node.command;
         if (animCommandHasReference(cmd)) cmd.name = referenceName(node);
+        // The travel is measured at the frame it ends on.
+        if (cmd.kind == AnimCommand::Motion) cmd.srcframe = cmd.motionEndFrame;
         return cmd;
     }
 
@@ -711,18 +757,7 @@ private:
         applyProps(anim, node.animation);
         anim.ikrules = ikRules(node);
         checkProps(node, node.animation);
-
-        const auto* weights = input(node, 1);
-        if (weights && weights->type == AnimNodeType::WeightList) {
-            weightList(*weights);
-            anim.cmds.push_back({AnimCommand::Weights, weights->name});
-        }
-        if (node.animation.numFrames > 0) {
-            AnimCommand frames;
-            frames.kind = AnimCommand::NumFrames;
-            frames.numframes = node.animation.numFrames;
-            anim.cmds.push_back(frames);
-        }
+        addSetup(anim, node, node.animation);
 
         Uid source = 0;
         const auto* top = input(node, 0);
@@ -865,9 +900,11 @@ private:
         }
         for (const Uid uid : entries(root, AnimNodeType::IkLock)) seq.iklocks.push_back(find(uid)->ikLock);
 
-        if (!data.entryNode.empty() || !data.exitNode.empty()) {
-            seq.entrynode = xnode(data.entryNode.empty() ? data.exitNode : data.entryNode);
-            seq.exitnode = xnode(data.exitNode.empty() ? data.entryNode : data.exitNode);
+        const auto entryState = transitionName(root, false, data.entryNode);
+        const auto exitState = transitionName(root, true, data.exitNode);
+        if (!entryState.empty() || !exitState.empty()) {
+            seq.entrynode = xnode(entryState.empty() ? exitState : entryState);
+            seq.exitnode = xnode(exitState.empty() ? entryState : exitState);
             if (data.reversible) seq.nodeflags |= 1;
         }
 
@@ -942,13 +979,22 @@ private:
         }
 
         std::vector<int> blends;
+        std::vector<AnimCommand> firstCommands;
+        bool usesSettings = false;
         for (std::size_t i = 0; i < sources.size(); ++i) {
             if (!sources[i]) {
                 problem(top->uid, "A cell of the grid has no clip.");
                 blends.push_back(-1);
                 continue;
             }
-            blends.push_back(cell(root, seq, *sources[i], int(i), blends.empty() ? -1 : blends.front()));
+            blends.push_back(cell(root, seq.name, *sources[i], int(i), firstCommands, usesSettings));
+        }
+        if (usesSettings) checkProps(root, root.sequence.anim);
+
+        if (top->type == AnimNodeType::Blend) {
+            seq.paramanim = referencedAnim(*top, 0, top->blend.reference);
+            seq.paramcompanim = referencedAnim(*top, 1, top->blend.compare);
+            seq.paramcenter = referencedAnim(*top, 2, top->blend.center);
         }
 
         if (blends.empty() || std::ranges::find(blends, -1) != blends.end()) return;
@@ -1011,9 +1057,6 @@ private:
             declarePose(node, axis);
         }
         seq.blendwidth = blend.blendWidth;
-        seq.paramanim = blend.reference;
-        seq.paramcompanim = blend.compare;
-        seq.paramcenter = blend.center;
 
         const int first = animOrderedFirst(node.type);
         for (int i = 0; i < linked(node.uid, first); ++i) sources.push_back(input(node, first + i));
@@ -1029,13 +1072,16 @@ private:
         if (blend.axes == 1 && count < 2) problem(node.uid, "Blend two or more clips.");
     }
 
-    int cell(const AnimNode& root, compile::CompileInput::InSequence& seq, const AnimNode& source, int index, int firstIndex)
+    // An Animation brings its own settings; a clip takes the Sequence's, whatever its place in the blend. A later clip
+    // with no commands repeats those of the first (`firstCommands`), as a `.qc` sequence body applies them to every clip.
+    int cell(const AnimNode& root, const std::string& sequence, const AnimNode& source, int index,
+             std::vector<AnimCommand>& firstCommands, bool& usesSettings)
     {
         if (source.type == AnimNodeType::Animation) return namedAnim(source);
         if (source.type == AnimNodeType::DeclareAnimation) return declaredAnim(source);
 
-        std::vector<const AnimNode*> commands;
-        const auto* clip = chain(source, commands);
+        std::vector<const AnimNode*> nodes;
+        const auto* clip = chain(source, nodes);
         if (!clip) {
             problem(root.uid, "A clip does not lead back to an Anim Clip.");
             return -1;
@@ -1043,46 +1089,21 @@ private:
 
         compile::CompileInput::InAnim anim;
         fillClip(anim, *clip);
+        applyProps(anim, root.sequence.anim);
+        anim.ikrules = ikRules(root);
+        addSetup(anim, root, root.sequence.anim);
+        usesSettings = true;
+
+        std::vector<AnimCommand> commands;
+        for (const auto* node : nodes) commands.push_back(commandOf(*node));
+        const bool implied = index == 0 || commands.empty();
+        anim.name = implied ? "@" + sequence : sequence + "_" + std::to_string(index + 1);
+
+        if (index == 0) firstCommands = commands;
+        else if (commands.empty()) commands = firstCommands;
+        anim.cmds.insert(anim.cmds.end(), commands.begin(), commands.end());
+
         const Uid sourceUid = clipSource(*clip);
-
-        if (index == 0) {
-            anim.name = "@" + seq.name;
-            applyProps(anim, root.sequence.anim);
-            anim.ikrules = ikRules(root);
-            checkProps(root, root.sequence.anim);
-
-            const auto* weights = input(root, 1);
-            if (weights && weights->type == AnimNodeType::WeightList) {
-                weightList(*weights);
-                anim.cmds.push_back({AnimCommand::Weights, weights->name});
-            }
-            if (root.sequence.anim.numFrames > 0) {
-                AnimCommand frames;
-                frames.kind = AnimCommand::NumFrames;
-                frames.numframes = root.sequence.anim.numFrames;
-                anim.cmds.push_back(frames);
-            }
-            for (const auto* command : commands) anim.cmds.push_back(commandOf(*command));
-        } else if (commands.empty()) {
-            // An implied animation after the first inherits its settings and commands, as stock does.
-            const auto& base = script_.anims[std::size_t(firstIndex)].anim;
-            anim.name = "@" + seq.name;
-            anim.fps = base.fps;
-            anim.adjust = base.adjust;
-            anim.adjustSet = base.adjustSet;
-            anim.scale = base.scale;
-            anim.rotation = base.rotation;
-            anim.rotationSet = base.rotationSet;
-            anim.motiontype = base.motiontype;
-            anim.cmds = base.cmds;
-            anim.ikrules = base.ikrules;
-        } else {
-            anim.name = seq.name + "_" + std::to_string(index + 1);
-            const auto& base = script_.anims[std::size_t(firstIndex)].anim;
-            anim.fps = base.fps;
-            for (const auto* command : commands) anim.cmds.push_back(commandOf(*command));
-        }
-
         addAnim({std::move(anim), clip->uid, sourceUid});
         return int(script_.anims.size()) - 1;
     }

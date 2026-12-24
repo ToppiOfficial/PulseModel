@@ -1142,7 +1142,7 @@ bool CmdModel(QcReader& c, const Token& cmd) {
                                         "mesh carries its own delta states");
     for (auto& kv : vtaByFile) {
         std::vector<fs::path> tried;
-        const fs::path full = FindSourceFile(c, kv.first, &tried);
+        const fs::path full = FindFlexFile(c, kv.first, &tried);
         if (full.empty())
             return FailMissing(c, vtaLine, "cannot find \"" + kv.first + "\"", tried);
         std::string err;
@@ -1152,7 +1152,7 @@ bool CmdModel(QcReader& c, const Token& cmd) {
     }
     if (!vcaFile.empty()) {
         std::vector<fs::path> tried;
-        const fs::path full = FindSourceFile(c, vcaFile, &tried);
+        const fs::path full = FindFlexFile(c, vcaFile, &tried);
         if (full.empty())
             return FailMissing(c, vcaLine, "cannot find \"" + vcaFile + "\"", tried);
         std::string err;

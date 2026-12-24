@@ -488,6 +488,8 @@ bool Compile(CompileInput& input, CompiledModel& out, std::string* err) {
                 cmd.kind = AnimCmd::Motion;
                 cmd.motiontype = ic.motiontype;
                 cmd.motionEndFrame = ic.motionEndFrame;
+                cmd.motionToEnd = ic.motionToEnd;
+                cmd.motionRollback = ic.motionRollback;
                 cmd.srcframe = ic.srcframe;
                 break;
             case InCmd::CopyPose: {
@@ -1046,14 +1048,6 @@ bool Compile(CompileInput& input, CompiledModel& out, std::string* err) {
     BalanceGlobalBoneWeights(ctx);
     { PULSE_TIME_PASS("UnifyLods"); UnifyLods(ctx); }
 
-    // ---- physics ----
-    // Runs here because it is the first point where geometry is final and in
-    // global pose space (RemapVertices has filled globalVertices), and it is
-    // still ahead of CalcSequenceBoundingBoxes so the collision hull can widen
-    // the model bounds.
-    { PULSE_TIME_PASS("BuildCollisionModel");
-      if (!BuildCollisionModel(ctx, err)) return false; }
-
     // ---- animation ----
     { PULSE_TIME_PASS("RemapAnimations");
       if (!RemapAnimations(ctx, err)) return false; }
@@ -1094,6 +1088,11 @@ bool Compile(CompileInput& input, CompiledModel& out, std::string* err) {
     if (!ProcessIKRules(ctx, err))
         return false;
     CompressIKErrors(ctx);
+
+    // Physics runs once the animations are final, since a single-body hull is posed by the first
+    // one, and before BuildOutputMeshes renumbers the vertex pool.
+    { PULSE_TIME_PASS("BuildCollisionModel");
+      if (!BuildCollisionModel(ctx, err)) return false; }
 
     // pose parameter keys, including calcblend's measured ranges
     if (!CalcPoseParameters(ctx, err))

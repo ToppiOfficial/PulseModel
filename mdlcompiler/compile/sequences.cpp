@@ -793,6 +793,8 @@ static std::string AnimSignature(const Anim& a) {
         SigVal(s, c.matchPre);
         SigVal(s, c.matchPost);
         SigVal(s, c.motionEndFrame);
+        SigVal(s, c.motionToEnd);
+        SigVal(s, c.motionRollback);
         SigVal(s, c.worldLoops);
         SigVal(s, c.copyBindPose);
         SigVal(s, c.copyEndFrame);
@@ -814,6 +816,17 @@ static std::string AnimSignature(const Anim& a) {
         SigVal(s, c.ikfixup.end);
         SigVal(s, c.ikfixup.contact);
         SigStr(s, c.parentBone); // LocalHierarchy; the rest reuses driver*/alignBone
+        SigVal(s, c.derivativeScale);
+        SigVal(s, c.keepDuration);
+        SigVal(s, c.splineDelta);
+        SigVal(s, c.compressFrames);
+        SigVal(s, c.counterHasTarget);
+        SigVal(s, c.counterAngles);
+        SigVal(s, c.forceDoPos);
+        SigVal(s, c.forceDoRot);
+        SigVal(s, c.forceRotLocal);
+        SigVal(s, c.forcePos);
+        SigVal(s, c.forceRot);
         SigVal(s, static_cast<uint32_t>(c.discards.size()));
         for (const ChannelDiscard& d : c.discards) {
             SigStr(s, d.bone);
@@ -842,6 +855,8 @@ static std::string AnimSignature(const Anim& a) {
         SigVal(s, r.contact);
         SigVal(s, r.usesequence);
         SigVal(s, r.usesource);
+        SigVal(s, r.autosteps);
+        SigVal(s, r.autostepsCount);
         SigVal(s, r.flags);
     }
     return s;

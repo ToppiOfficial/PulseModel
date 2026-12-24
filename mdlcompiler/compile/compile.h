@@ -452,6 +452,9 @@ struct AnimCmd {
     int matchPre = 0, matchPost = 0;
     // Motion/RefMotion (walkframe / walkalignto): extract motion up to endFrame
     int motionEndFrame = 0;
+    // Motion: up to the end of the clip instead, `motionRollback` seconds earlier on one that does not loop
+    bool motionToEnd = false;
+    float motionRollback = 0.3f;
     // WorldspaceBlend: `worldspaceblendloop` pulls from a looping source, so it
     // samples by cycle instead of taking one fixed frame
     bool worldLoops = false;

@@ -741,8 +741,6 @@ AnimProps readAnimProps(core::BinaryReader& in)
     props.ignoreScale = in.read<bool>();
     props.startLoop = in.read<std::int32_t>();
     props.startLoopPercent = in.read<float>();
-    props.motionType = in.read<std::int32_t>();
-    props.motionRollback = in.read<float>();
     props.numFrames = in.read<std::int32_t>();
     props.originSet = in.read<bool>();
     props.origin = readVector(in);
@@ -754,8 +752,8 @@ AnimProps readAnimProps(core::BinaryReader& in)
     props.noStallFrames = in.read<float>();
     // Records only grow at the end, so list slots whose entries are nodes now stay, always empty.
     for (auto remaining = in.count(8); remaining; --remaining) in.text();
-    requireFinite({props.fps, props.startLoopPercent, props.motionRollback, props.origin.x, props.origin.y, props.origin.z,
-                   props.angles.x, props.angles.y, props.angles.z, props.scale, props.noStallFrames});
+    requireFinite({props.fps, props.startLoopPercent, props.origin.x, props.origin.y, props.origin.z, props.angles.x,
+                   props.angles.y, props.angles.z, props.scale, props.noStallFrames});
     return props;
 }
 
@@ -784,6 +782,8 @@ AnimCommand readAnimCommand(core::BinaryReader& in)
     cmd.matchPre = in.read<std::int32_t>();
     cmd.matchPost = in.read<std::int32_t>();
     cmd.motionEndFrame = in.read<std::int32_t>();
+    cmd.motionToEnd = in.read<bool>();
+    cmd.motionRollback = in.read<float>();
     cmd.worldLoops = in.read<bool>();
     cmd.copyBindPose = in.read<bool>();
     cmd.copyEndFrame = in.read<std::int32_t>();
@@ -818,7 +818,7 @@ AnimCommand readAnimCommand(core::BinaryReader& in)
         discard.wholeBone = in.read<bool>();
         cmd.discards.push_back(std::move(discard));
     }
-    requireFinite({cmd.angle, cmd.driverValue, cmd.fadeIn, cmd.fadeOut, cmd.xform.origin.x, cmd.xform.origin.y,
+    requireFinite({cmd.motionRollback, cmd.angle, cmd.driverValue, cmd.fadeIn, cmd.fadeOut, cmd.xform.origin.x, cmd.xform.origin.y,
                    cmd.xform.origin.z, cmd.xform.angles.x, cmd.xform.angles.y, cmd.xform.angles.z, cmd.derivativeScale,
                    cmd.counterAngles.x, cmd.counterAngles.y, cmd.counterAngles.z, cmd.forcePos.x, cmd.forcePos.y,
                    cmd.forcePos.z, cmd.forceRot.x, cmd.forceRot.y, cmd.forceRot.z});
@@ -879,7 +879,7 @@ std::vector<AnimGraphSocket> readGraphSockets(core::BinaryReader& in)
     for (auto remaining = in.count(8); remaining; --remaining) {
         AnimGraphSocket socket;
         socket.name = in.text();
-        socket.kind = readEnum<AnimSocket>(in, std::uint32_t(AnimSocket::Any));
+        socket.kind = readEnum<AnimSocket>(in, std::uint32_t(AnimSocketLast));
         sockets.push_back(std::move(socket));
     }
     return sockets;
@@ -889,7 +889,7 @@ AnimNode readAnimNode(core::BinaryReader& in)
 {
     AnimNode node;
     node.uid = in.read<Uid>();
-    node.type = readEnum<AnimNodeType>(in, std::uint32_t(AnimNodeType::Frame));
+    node.type = readEnum<AnimNodeType>(in, std::uint32_t(AnimNodeType::Transition));
     node.x = in.read<float>();
     node.y = in.read<float>();
     node.muted = in.read<bool>();
@@ -974,6 +974,7 @@ AnimNode readAnimNode(core::BinaryReader& in)
     case AnimNodeType::IncludeModel:
     case AnimNodeType::DeclareSequence:
     case AnimNodeType::DeclareAnimation:
+    case AnimNodeType::Transition:
         break;
     case AnimNodeType::KeyValues:
         node.text = in.text();

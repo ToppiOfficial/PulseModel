@@ -152,12 +152,13 @@ void WritePhysics(Qc& q, const Mdl& m, const std::string& mdlPath, const std::st
         if (s.name != "ragdollconstraint")
             continue;
         const std::string joint = solidName(std::atoi(s.Get("child").c_str()));
-        // stock reads the limits from the args either way, so `limit` always
-        // reproduces the stored pair - free/fixed are only spelling
+        // stock reads the limits from the args either way, so `limit` always reproduces the stored
+        // pair - free/fixed are only spelling. It stores a fifth of the friction written here.
         if (g_studiomdl) {
             for (const auto& a : kAxis)
                 add(joint, "    $jointconstrain \"" + joint + "\" " + a[0] + " limit " +
-                               F(s.Getf(a[1])) + " " + F(s.Getf(a[2])) + " " + F(s.Getf(a[3])));
+                               F(s.Getf(a[1])) + " " + F(s.Getf(a[2])) + " " +
+                               F(s.Getf(a[3]) * 5.0f));
             continue;
         }
         for (const auto& a : kAxis) {

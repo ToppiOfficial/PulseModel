@@ -30,7 +30,7 @@ namespace limits = pulse::limits;
 
 // The only format read; Studio converts older files when it opens them and mirrors this as CompilerOldestFormat
 // (assembly.cpp).
-inline constexpr int kFormatVersion = 32;
+inline constexpr int kFormatVersion = 33;
 
 using Uid = std::uint64_t;
 
@@ -870,19 +870,24 @@ enum class AnimNodeType : std::uint32_t
     // A nested graph. Graph Input and Graph Output carry links across its border; its Outs compile in its place.
     Subgraph, GraphInput, GraphOutput,
     // Editor-only box around other nodes; it has no sockets and compiles to nothing.
-    Frame
+    Frame,
+    // A named state of the transition graph, which Sequences link as their entry and exit.
+    Transition
 };
 
 // What a socket carries. Animation is a named `$animation`, usable wherever a clip is and as a reference.
 // Modifier, IkLock and IkRule are entries a Sequence or Animation lists; one entry node can feed several.
+// Transition feeds a Sequence's entry and exit.
 // KeyValues is a Sequence entry: a `keyvalues` block, joined in list order when a Sequence lists several.
 // Model and Declare feed Animation Out: an `$includemodel` and a `$declaresequence` slot, which a Layer may also
 // name. DeclareAnim is a `$declareanimation` slot, usable wherever a named animation fills a sequence or grid.
 enum class AnimSocket : std::uint8_t
 {
     Clip, ClipSet, Animation, Weights, Sequence, Pose, Modifier, IkLock, IkRule, Model, Declare, DeclareAnim, KeyValues,
-    Any // a Subgraph interface socket that takes whatever is linked to it
+    Any, // a Subgraph interface socket that takes whatever is linked to it
+    Transition
 };
+inline constexpr AnimSocket AnimSocketLast = AnimSocket::Transition;
 
 // One socket of a Subgraph's interface.
 struct AnimGraphSocket
@@ -901,7 +906,8 @@ struct AnimClipData
     int endFrame = -1;     // -1 runs to the end of the clip
 };
 
-// The options of one `$animation`, shared by the Animation node and the Sequence node (its blend anim 0).
+// The options of one `$animation`, shared by the Animation node and the Sequence node (each clip linked straight to
+// it or to its Blend).
 struct AnimProps
 {
     float fps = 30.0f;
@@ -909,8 +915,6 @@ struct AnimProps
     bool fudgeLoop = false, noAutoIk = false, ignoreScale = false;
     int startLoop = 0;
     float startLoopPercent = 0.0f;
-    int motionType = 0;
-    float motionRollback = 0.3f;
     int numFrames = 0; // 0 keeps the clip's own length
     bool originSet = false;
     math::Vector3 origin;
@@ -933,7 +937,8 @@ struct AnimSequenceData
     AnimDeltaMode delta = AnimDeltaMode::None;
     float fadeIn = 0.2f, fadeOut = 0.2f, exitPhase = 0.0f;
     std::string poseCycle, rootDriver;
-    // `node` when both names are equal; `transition` otherwise, reversible for `rtransition`.
+    // `node` when both names are equal; `transition` otherwise, reversible for `rtransition`. A linked Transition
+    // node replaces the typed name.
     std::string entryNode, exitNode;
     bool reversible = false;
     std::vector<compile::SeqEvent> events;
@@ -970,6 +975,7 @@ struct AnimBlendData
     int axes = 1; // 1 or 2
     AnimBlendAxis axis[2];
     int blendWidth = 0; // 0 lets the compiler choose
+    // The animations a measured range reads, by name; a linked Animation node replaces the typed name.
     std::string reference, compare, center;
 };
 

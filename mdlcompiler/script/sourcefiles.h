@@ -19,6 +19,8 @@ std::string Lower(std::string s);
 std::string StripExtension(const std::string& s);
 std::string WithDmxExtension(const std::string& s);
 std::string WithSourceExtension(const ScriptState& c, const std::string& s);
+// A .vta / .vca by name; one written without an extension is a .vta.
+fs::path FindFlexFile(const ScriptState& c, const std::string& file, std::vector<fs::path>* tried);
 bool IsSmdPath(const std::string& s);
 bool IsFbxPath(const std::string& s);
 

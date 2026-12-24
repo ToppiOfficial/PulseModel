@@ -112,6 +112,10 @@ std::string WithSourceExtension(const ScriptState& c, const std::string& s) {
     return s + ".dmx";
 }
 
+fs::path FindFlexFile(const ScriptState& c, const std::string& file, std::vector<fs::path>* tried) {
+    return FindSourceFile(c, HasExtension(file) ? file : file + ".vta", tried);
+}
+
 // legacy SMD is picked purely by extension; everything else routes through the DMX reader. An
 // extensionless reference got its extension from WithSourceExtension.
 bool IsSmdPath(const std::string& s) {

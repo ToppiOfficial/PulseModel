@@ -174,12 +174,17 @@ static void FixupIkErrors(Ctx& ctx, Anim& panim, IkRule rule) {
                           (footfall.y + move.y) * s + orig.y * (1.0f - s),
                           (footfall.z + move.z) * s + orig.z * (1.0f - s)};
 
+        matrix3x4& footToWorld = boneToWorld[chain.link[2].bone];
+        const matrix3x4 footBefore = footToWorld;
         if (!SolveTwoBoneIK(chain.link[0].bone, chain.link[1].bone, chain.link[2].bone, pos,
                             boneToWorld))
             continue;
         // the solve clamps a target the leg cannot reach, so the foot lands
         // short - that is an authoring error (range longer than the stride)
-        const Vector3 got = MatrixGetColumn(boneToWorld[chain.link[2].bone], 3);
+        const Vector3 got = MatrixGetColumn(footToWorld, 3);
+        // the foot moves with the leg but keeps the clip's own world rotation
+        footToWorld = footBefore;
+        MatrixSetColumn(got, 3, footToWorld);
         const float miss = VectorLength(VecSub(got, pos));
         if (miss > worstMiss) {
             worstMiss = miss;
@@ -572,6 +577,18 @@ static Vector3 MixVectors(const Vector3& a, const Vector3& b, float t) {
     return {a.x * (1 - t) + b.x * t, a.y * (1 - t) + b.y * t, a.z * (1 - t) + b.z * t};
 }
 
+// A rule that reads the clip past its last frame is only valid on one that loops.
+static bool CheckIkRuleFrame(const Anim& panim, int frame, std::string* err) {
+    const bool wraps = (panim.flags & STUDIO_LOOPING) && panim.numframes > 1;
+    if (frame < panim.numframes || wraps)
+        return true;
+
+    if (err)
+        *err = "ikrule in \"" + panim.name + "\" needs frame " + std::to_string(frame) + ", but " +
+               std::to_string(panim.numframes - 1) + " is the last one and the animation does not loop";
+    return false;
+}
+
 // ---------------------------------------------------------------------------
 // ProcessIKRules minus localhierarchy. Rules were attached to anims at input-build time; autosteps
 // rules fan out first via ExpandAutosteps.
@@ -584,8 +601,11 @@ bool ProcessIKRules(Ctx& ctx, std::string* err) {
     // included.
     for (Anim& panim : m.anims)
         for (const AnimCmd& cmd : panim.cmds)
-            if (cmd.kind == AnimCmd::IkFixup)
+            if (cmd.kind == AnimCmd::IkFixup) {
+                if (!CheckIkRuleFrame(panim, std::max(cmd.ikfixup.contact, cmd.ikfixup.peak), err))
+                    return false;
                 FixupIkErrors(ctx, panim, cmd.ikfixup);
+            }
 
     for (Anim& panim : m.anims)
         if (!ExpandAutosteps(ctx, panim, err))
@@ -619,6 +639,11 @@ bool ProcessIKRules(Ctx& ctx, std::string* err) {
             }
 
             UnwrapIkRuleRange(*pRule, panim.numframes);
+
+            // release and unlatch rules store no pose, and usesource clamps to the source clip
+            const bool readsClip = pRule->type != 4 && pRule->type != 6 && !pRule->usesource;
+            if (readsClip && !CheckIkRuleFrame(panim, std::max(pRule->end, pRule->contact), err))
+                return false;
 
             // The error track spans start..end, plus two spare frames when it runs past the clip.
             const int errorFrames =

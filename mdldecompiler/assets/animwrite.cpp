@@ -639,6 +639,56 @@ bool DecodeClip(const Mdl& m, int anim, std::vector<std::vector<AnimPose>>& fram
     return src.Valid() && anim >= 0 && anim < m.hdr->numlocalanim && src.Decode(anim, frames);
 }
 
+bool FirstClipPose(const Mdl& m, const std::string& mdlPath, std::vector<AnimPose>& pose) {
+    const fm::studiohdr_t& h = *m.hdr;
+    std::vector<char> ani = m.ani;
+    if (ani.empty() && h.numanimblocks > 1)
+        ReadWhole(StripExt(mdlPath) + ".ani", ani);
+
+    const ClipSource src(m, ani);
+    if (!src.Valid())
+        return false;
+    if (NeedsBindPoseAnim(m, src.baseIndex)) {
+        pose = src.bindPose;
+        return true;
+    }
+
+    // script order: the named animations a sequence or a delta uses, then the ones written inline
+    std::vector<int> used;
+    const auto* seqs = m.At<fm::mstudioseqdesc_t>(m.buf.data(), h.localseqindex, h.numlocalseq);
+    for (int i = 0; seqs && i < h.numlocalseq; ++i) {
+        const int count = std::max(seqs[i].groupsize[0], 1) * std::max(seqs[i].groupsize[1], 1);
+        const int16_t* grid = m.At<int16_t>(&seqs[i], seqs[i].animindexindex, count);
+        if (grid && !(seqs[i].flags & fm::STUDIO_OVERRIDE))
+            used.insert(used.end(), grid, grid + count);
+    }
+    for (int i = src.baseIndex + 1; src.baseIndex >= 0 && i < h.numlocalanim; ++i)
+        if (src.descs[i].flags & fm::STUDIO_DELTA)
+            used.push_back(src.baseIndex);
+
+    const std::vector<AnimRef> refs = AnimRefs(m);
+    std::vector<int> order;
+    for (int i = 0; i < h.numlocalanim; ++i)
+        if (!refs[i].implied && std::find(used.begin(), used.end(), i) != used.end())
+            order.push_back(i);
+    for (int i : used)
+        if (i >= 0 && i < h.numlocalanim && refs[i].implied)
+            order.push_back(i);
+
+    for (int i : order) {
+        if (src.descs[i].flags & (fm::STUDIO_OVERRIDE | fm::STUDIO_DELTA))
+            continue;
+        std::vector<std::vector<Pose>> frames;
+        if (!DecodeAnim(m, src.descs[i], src.bones, h.numbones, src.local, src.ext, src.blocks,
+                        h.numanimblocks, frames) ||
+            frames.empty())
+            return false;
+        pose = frames[0];
+        return true;
+    }
+    return false;
+}
+
 std::vector<AnimPose> BindPose(const Mdl& m) {
     const ClipSource src(m, m.ani);
     std::vector<Pose> pose;

@@ -309,6 +309,7 @@ static bool SolveInverseQuadratic(float x1, float y1, float x2, float y2, float 
 
 // Rotation bits of a motion extraction type: which root axes turn with the extracted travel.
 constexpr int kMotionRotX = 0x0200, kMotionRotY = 0x0400, kMotionRotZ = 0x0800;
+constexpr int kMotionHoldX = 0x0001, kMotionHoldXR = 0x0008; // Y and Z are the next two bits
 constexpr int kMotionMoveX = 0x0040, kMotionMoveY = 0x0080, kMotionMoveZ = 0x0100;
 constexpr int kMotionLinear = 0x1000, kMotionQuadratic = 0x2000;
 
@@ -644,6 +645,35 @@ static void ApplyDiscardChannels(CompiledModel& m, Anim& panim) {
     }
 }
 
+// The last frame whole-clip motion extraction reads. A clip that does not loop stops `rollback` seconds early, so its
+// last frames do not pop; a looping one uses the whole range.
+static int WholeMotionEnd(const Anim& panim, int startFrame, float rollback) {
+    if (panim.flags & STUDIO_LOOPING)
+        return panim.numframes - 1;
+
+    const int frames = static_cast<int>(panim.fps * rollback);
+    return std::max(std::min(startFrame + 1, panim.numframes - 1), panim.numframes - frames - 1);
+}
+
+// X / Y / Z / XR / YR / ZR on a whole clip: every root bone stays at its first frame on that axis.
+static void HoldRootAxes(const CompiledModel& m, Anim& panim) {
+    for (size_t k = 0; k < m.bones.size(); k++) {
+        if (m.bones[k].parent != -1)
+            continue;
+
+        const src::SrcBonePose first = panim.sanim[0][k];
+        for (int j = 1; j < panim.numframes; j++) {
+            src::SrcBonePose& pose = panim.sanim[j][k];
+            for (int axis = 0; axis < 3; axis++) {
+                if (panim.motiontype & (kMotionHoldX << axis))
+                    (&pose.pos.x)[axis] = (&first.pos.x)[axis];
+                if (panim.motiontype & (kMotionHoldXR << axis))
+                    (&pose.rot.x)[axis] = (&first.rot.x)[axis];
+            }
+        }
+    }
+}
+
 bool ProcessAnimations(Ctx& ctx, const std::vector<WeightList>& weightlists, std::string* err) {
     CompiledModel& m = *ctx.out;
 
@@ -961,11 +991,15 @@ bool ProcessAnimations(Ctx& ctx, const std::vector<WeightList>& weightlists, std
                     (!CheckAnimFrame(ref, refFrame, "reference frame", "walkalign", err) ||
                      !CheckAnimFrame(panim, cmd.srcframe, "source frame", "walkalign", err)))
                     return false;
-                if (!ExtractLinearMotion(ctx, panim, cmd.motiontype, motionStartFrame,
-                                         cmd.motionEndFrame, cmd.srcframe, ref,
-                                         refFrame, err))
+
+                const int endFrame =
+                    cmd.motionToEnd ? WholeMotionEnd(panim, motionStartFrame, cmd.motionRollback)
+                                    : cmd.motionEndFrame;
+                const int srcFrame = cmd.motionToEnd ? panim.numframes - 1 : cmd.srcframe;
+                if (!ExtractLinearMotion(ctx, panim, cmd.motiontype, motionStartFrame, endFrame,
+                                         srcFrame, ref, refFrame, err))
                     return false;
-                motionStartFrame = cmd.motionEndFrame;
+                motionStartFrame = cmd.motionToEnd ? panim.numframes - 1 : cmd.motionEndFrame;
                 break;
             }
             case AnimCmd::WorldspaceBlend: {
@@ -1566,23 +1600,15 @@ bool ProcessAnimations(Ctx& ctx, const std::vector<WeightList>& weightlists, std
             }
         }
 
-        // whole-animation motion extraction. A non-looping
-        // clip rolls the end back by motionrollback seconds so the last frames
-        // do not pop; a looping one extracts the whole range.
+        // whole-animation motion extraction
         if (panim.motiontype) {
-            int lastframe;
-            if (!(panim.flags & STUDIO_LOOPING)) {
-                const int frames = static_cast<int>(panim.fps * panim.motionrollback);
-                lastframe = std::max(std::min(motionStartFrame + 1, panim.numframes - 1),
-                                     panim.numframes - frames - 1);
-            } else {
-                lastframe = panim.numframes - 1;
-            }
+            const int lastframe = WholeMotionEnd(panim, motionStartFrame, panim.motionrollback);
             if (!ExtractLinearMotion(ctx, panim, panim.motiontype, motionStartFrame,
                                      lastframe, panim.numframes - 1, panim,
                                      motionStartFrame, err))
                 return false;
             motionStartFrame = panim.numframes - 1;
+            HoldRootAxes(m, panim);
         }
 
         // realignLooping: rotate the clip so it restarts at looprestart. The last frame is a copy

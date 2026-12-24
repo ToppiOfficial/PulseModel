@@ -2,6 +2,7 @@
 
 #include "compile/stages.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -660,8 +661,16 @@ bool BuildGlobalBonetable(Ctx& ctx, std::string* err) {
 
     InsertPredefinedBones(ctx, false);
 
-    for (auto& sp : ctx.in->sources) {
-        src::Source* psource = sp.get();
+    // The first source to name a bone sets its bind pose, so the ones the model is built from go
+    // before those only used for animation.
+    std::vector<src::Source*> ordered;
+    for (auto& sp : ctx.in->sources)
+        ordered.push_back(sp.get());
+    std::stable_partition(ordered.begin(), ordered.end(), [](const src::Source* s) {
+        return std::any_of(s->boneref.begin(), s->boneref.end(), [](int ref) { return ref != 0; });
+    });
+
+    for (src::Source* psource : ordered) {
         if (psource->numbones == 0)
             continue;
 

@@ -41,15 +41,21 @@ static bool ParseSeqBody(QcReader& c, const Token& cmd, cm::CompileInput::InSequ
     // nested braces inside the body, stock's ParseSequence `depth`. This is what
     // makes the conventional `{ event 5004 5 "sound" }` wrapper legal.
     int depth = 0;
+    int trailingLine = 0; // the line of the closing '}', where more options may follow it
 
     for (;;) {
+        if (trailingLine && depth == 0 && (c.Eof() || c.Cur().line != trailingLine))
+            break;
         if (braced) {
             if (c.Eof())
                 return c.Fail(cmd.line, cmd.text + " \"" + seq.name + "\" is missing '}'");
             if (!c.Cur().quoted && c.Cur().text == "}") {
+                const int line = c.Cur().line;
                 c.pos++;
                 if (depth > 0) { depth--; continue; }
-                break;
+                braced = false;
+                trailingLine = line;
+                continue;
             }
         } else if (c.AtCommand()) {
             break;
@@ -66,6 +72,8 @@ static bool ParseSeqBody(QcReader& c, const Token& cmd, cm::CompileInput::InSequ
             if (depth == 0)
                 return c.Fail(t.line, cmd.text + " \"" + seq.name + "\": unexpected '}'");
             depth--;
+            if (trailingLine)
+                trailingLine = t.line;
             continue;
         }
 

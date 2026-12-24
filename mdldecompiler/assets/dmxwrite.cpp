@@ -14,6 +14,8 @@
 // same skeleton - see WritePhysicsMesh.
 
 #include "assets/dmxwrite.h"
+
+#include "assets/animwrite.h"
 #include "apioutput.h"
 #include "dmx/dmx.h"
 
@@ -1162,7 +1164,7 @@ bool RelOff(size_t base, int32_t rel, size_t size, size_t& out) {
 
 // bone -> model space, rebuilt from the same pos/rot the joints go out with, so
 // a hull lands exactly where the reimported skeleton puts it back.
-std::vector<pm::matrix3x4> BindPose(const Mdl& m) {
+std::vector<pm::matrix3x4> BindWorldPose(const Mdl& m) {
     const fm::studiohdr_t& h = *m.hdr;
     const fm::mstudiobone_t* b =
         m.At<fm::mstudiobone_t>(m.buf.data(), h.boneindex, h.numbones);
@@ -1262,7 +1264,7 @@ bool ReadLedge(const std::vector<char>& buf, size_t off, PhyHull& out) {
     }
 
     // client_data is the 1-based bone the hull is rigged to; 0 is a single body,
-    // whose hulls are already in model space.
+    // whose hulls are in model space.
     out.bone = l.client_data > 0 ? static_cast<int>(l.client_data) - 1 : -1;
     return true;
 }
@@ -1274,7 +1276,18 @@ bool ReadPhyHulls(const Mdl& m, const std::string& phyPath, std::vector<PhyHull>
     if (!ReadWhole(phyPath, buf) || buf.size() < sizeof(fm::phyheader_t))
         return false;
     const auto* h = reinterpret_cast<const fm::phyheader_t*>(buf.data());
-    const std::vector<pm::matrix3x4> bindPose = BindPose(m);
+    const std::vector<pm::matrix3x4> bindPose = BindWorldPose(m);
+
+    // A single body is stored in the first animation's pose, and the compiler applies that pose
+    // again, so its hulls go back to the root's bind pose.
+    pm::matrix3x4 unpose;
+    std::vector<AnimPose> firstClip;
+    if (!bindPose.empty() && FirstClipPose(m, StripExt(phyPath) + ".mdl", firstClip) &&
+        !firstClip.empty()) {
+        pm::matrix3x4 posed;
+        pm::AngleMatrix(firstClip[0].rot, firstClip[0].pos, posed);
+        unpose = pm::ConcatTransforms(bindPose[0], pm::MatrixInvert(posed));
+    }
 
     size_t p = sizeof(fm::phyheader_t);
     for (int i = 0; i < h->solidCount; ++i) {
@@ -1324,7 +1337,9 @@ bool ReadPhyHulls(const Mdl& m, const std::string& phyPath, std::vector<PhyHull>
                 for (pm::Vector3& v : hull.verts)
                     v = pm::VectorTransform(v, bindPose[hull.bone]);
             } else {
-                hull.bone = 0; // single body: already model space, rig it to the root
+                hull.bone = 0;
+                for (pm::Vector3& v : hull.verts)
+                    v = pm::VectorTransform(v, unpose);
             }
             out.push_back(std::move(hull));
         }

@@ -112,6 +112,9 @@ static bool ParsePhysShape(QcReader& c, const Token& cmd, const std::string& mod
     return ApplyPhysShape(c, cmd.line, mode, ref, importType, sh);
 }
 
+// Stock studiomdl stores a fifth of the friction $jointconstrain names.
+static constexpr float kStockFrictionScale = 0.2f;
+
 // True when the next token is a bare number - the optional trailing friction,
 // as opposed to the next axis letter or '}'.
 static bool AtNumber(QcReader& c) {
@@ -592,9 +595,11 @@ static bool CmdLegacyCollision(QcReader& c, const Token& cmd, cm::PhysicsBuildMo
             std::string bone, axis, type;
             cm::PhysicsJointAxis a;
             if (!c.Want("a bone name", sub, bone) || !c.WantOption("an axis", sub, axis) ||
-                !c.WantOption("free, fixed or limit", sub, type) ||
-                !c.WantFloat("a minimum angle", sub, a.min) ||
-                !c.WantFloat("a maximum angle", sub, a.max)) return false;
+                !c.WantOption("free, fixed or limit", sub, type)) return false;
+            // every number is optional; a missing angle is 0
+            for (float* value : {&a.min, &a.max, &a.friction})
+                if (AtNumber(c) && !c.WantFloat("a joint value", sub, *value)) return false;
+            a.friction *= kStockFrictionScale;
             axis = Lower(axis);
             type = Lower(type);
             if      (axis == "x") a.axis = 0;
@@ -605,7 +610,6 @@ static bool CmdLegacyCollision(QcReader& c, const Token& cmd, cm::PhysicsBuildMo
             else if (type == "limit") { a.type = 1; }
             else if (type == "fixed") { a.type = 2; a.min = a.max = 0.0f; }
             else return c.Fail(t.line, sub.text + ": expected free, fixed or limit");
-            if (AtNumber(c) && !c.WantFloat("a friction value", sub, a.friction)) return false;
             cm::PhysicsJoint& joint = LegacyJoint(c, bone);
             auto existing = std::find_if(joint.axes.begin(), joint.axes.end(),
                                          [&](const cm::PhysicsJointAxis& value) {
