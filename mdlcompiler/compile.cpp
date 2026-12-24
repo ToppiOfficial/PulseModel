@@ -11394,9 +11394,9 @@ bool Compile(CompileInput& input, CompiledModel& out, std::string* err) {
     // the writer only ever reads Anim::isFirstSectionLocal.
     out.animblocksize = input.animblocksize;
     out.animblockHighRes = input.animblockHighRes;
-    out.animblockLowRes = input.animblockLowRes;
     out.maxZeroFrames = input.maxZeroFrames;
-    out.zeroFramesHighres = input.zeroFramesHighres;
+    // Quaternion32 zero frames came with the frame encoding; older engines only read Quaternion64
+    out.zeroFramesHighres = input.zeroFramesHighres || !input.animblockHighRes;
     out.minZeroFramePosDelta = input.minZeroFramePosDelta;
     out.boneSaveFrames = input.boneSaveFrames;
     out.bbox[0] = input.bbox[0];

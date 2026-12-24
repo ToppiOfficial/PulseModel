@@ -923,9 +923,9 @@ bool WriteAnimationData(cm::CompiledModel& m, cm::Anim& srcanim,
 
         const size_t startSection = pBuf->pos;
 
-        // a demand-loaded model uses the frame-major encoding throughout -
-        // including the clips that stayed local
-        if (ext && !m.animblockLowRes) {
+        // with `highres` a demand-loaded model uses the frame-major encoding
+        // throughout - including the clips that stayed local
+        if (ext && m.animblockHighRes) {
             srcanim.flags |= fmt::STUDIO_FRAMEANIM;
             destanimdesc->flags |= fmt::STUDIO_FRAMEANIM;
         }

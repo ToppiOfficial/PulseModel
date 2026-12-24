@@ -2169,14 +2169,14 @@ bool CmdModel(Ctx& c, const Token& cmd) {
             continue;
         }
 
-        // flex/flexpair/defaultflex <name> [<split>] frame <N> [position f] [decay f]
-        // Each names one VTA frame; a split routes to the stereo-split machinery.
+        // flex/flexpair/defaultflex <name> [<split>] frame <N> [position f] [decay f] [split f]
+        // Each names one VTA frame. A flexpair's split makes <name>L and <name>R; on a flex it
+        // keeps one side of the face.
         if (o == "flex" || o == "flexpair" || o == "defaultflex") {
             if (flexfile.empty())
                 return c.Fail(t.line, where + ": " + o + " needs a `flexfile <file>` before it");
             source::VtaFlexOption fo;
             float split = 0.0f;
-            bool hasSplit = false;
             if (o == "defaultflex") {
                 fo.name = "default";
             } else if (!c.Want("a flex name", t, fo.name)) {
@@ -2185,7 +2185,6 @@ bool CmdModel(Ctx& c, const Token& cmd) {
             if (o == "flexpair") {
                 if (!c.WantFloat("a pair split", t, split))
                     return false;
-                hasSplit = true;
             }
             bool sawFrame = false;
             while (sameLine(t.line)) {
@@ -2211,7 +2210,6 @@ bool CmdModel(Ctx& c, const Token& cmd) {
                     c.MarkOption();
                     if (!c.WantFloat("a split", t, split))
                         return false;
-                    hasSplit = true;
                 } else {
                     break;
                 }
@@ -2221,7 +2219,9 @@ bool CmdModel(Ctx& c, const Token& cmd) {
                                           "\" needs a frame <N> - a .vta names nothing");
             if (fo.frame == 0)
                 continue; // frame 0 is the VTA basis (the rest pose), not a delta
-            if (hasSplit && split != 0.0f)
+            if (o != "flexpair")
+                fo.split = split;
+            else if (split != 0.0f)
                 c.manual.stereoSplits.push_back({fo.name, split});
             vtaByFile[flexfile].push_back(std::move(fo));
             continue;
@@ -5504,6 +5504,9 @@ bool CmdBoneCullMethod(Ctx& c, const Token& cmd) {
 // is what changes it, so this does nothing.
 bool CmdCollapseBones(Ctx&, const Token&) { return true; }
 
+// $skinnedLODs: accepted for stock QCs. A LOD mesh always keeps its own weights here.
+bool CmdSkinnedLods(Ctx&, const Token&) { return true; }
+
 // $realignbones: realign every single-child bone chain so each bone points at its child. Skips
 // $definebone bones given a realign pair.
 bool CmdRealignBones(Ctx& c, const Token&) {
@@ -7667,6 +7670,9 @@ bool CmdSectionFrames(Ctx& c, const Token& cmd) {
 // Turns on demand-loaded animation: the payload moves to models/<name>.ani in chunks of roughly
 // <size> bytes. A value under 1024 is read as kilobytes, the way stock does, so "$animblocksize 8"
 // means 8 KB.
+//
+// lowres is the encoding every game reads and the default. highres is the frame encoding, which
+// only L4D2, SFM and GMod read; stock studiomdl defaults to it in the L4D2 and SFM branches.
 bool CmdAnimBlockSize(Ctx& c, const Token& cmd) {
     int size = 0;
     if (!c.WantInt("a block size in bytes", cmd, size))
@@ -7677,6 +7683,7 @@ bool CmdAnimBlockSize(Ctx& c, const Token& cmd) {
         size *= 1024;
     c.in.animblocksize = size;
 
+    bool formGiven = false;
     while (!c.AtCommand()) {
         const std::string o = c.Next()->text;
         c.MarkOption();
@@ -7684,10 +7691,10 @@ bool CmdAnimBlockSize(Ctx& c, const Token& cmd) {
             c.in.noAnimblockStall = true;
         } else if (_stricmp(o.c_str(), "highres") == 0) {
             c.in.animblockHighRes = true;
-            c.in.animblockLowRes = false;
+            formGiven = true;
         } else if (_stricmp(o.c_str(), "lowres") == 0) {
-            c.in.animblockLowRes = true;
             c.in.animblockHighRes = false;
+            formGiven = true;
         } else if (_stricmp(o.c_str(), "numframes") == 0) {
             int n = 0;
             if (!c.WantInt("a zero-frame count", cmd, n))
@@ -7702,6 +7709,11 @@ bool CmdAnimBlockSize(Ctx& c, const Token& cmd) {
             return c.Fail(cmd.line, "unknown option \"" + o + "\" on $animblocksize");
         }
     }
+
+    if (size > 0 && !formGiven)
+        pulse::diag::WarnAt({c.Path(), cmd.line},
+                            "$animblocksize without lowres or highres - using lowres, which every "
+                            "game reads. highres is only for L4D2, SFM and GMod");
     return true;
 }
 
@@ -9914,6 +9926,7 @@ constexpr Command kCommands[] = {
     {"$lod", CmdLod},
     {"$shadowlod", CmdLod},
     {"$lodcmdlist", CmdLodCmdList},
+    {"$skinnedlods", CmdSkinnedLods}, // does nothing, LOD meshes always keep their own weights
 };
 
 std::string SupportedList();
