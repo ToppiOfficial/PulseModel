@@ -2106,16 +2106,9 @@ void EmitKeyValues(Qc& q, const std::string& text, std::string indent,
     }
 }
 
-// $keyvalues. The stored text is the block's contents wrapped in an outer
-// "mdlkeyvalue { }" that the compiler puts back on write - strip it here or the
-// wrapper nests one level deeper every round trip.
-void WriteKeyValues(Qc& q, const Mdl& m) {
-    const fm::studiohdr_t& h = *m.hdr;
-    const char* kv = m.At<char>(m.buf.data(), h.keyvalueindex, h.keyvaluesize);
-    if (!kv || h.keyvaluesize <= 0)
-        return;
-    std::string text(kv, strnlen(kv, h.keyvaluesize));
-
+// The contents of a stored keyvalues block, without the outer "mdlkeyvalue { }"
+// that a compiler puts back on write.
+std::string KeyValuesBody(std::string text) {
     const size_t open = text.find('{'), close = text.rfind('}');
     if (text.compare(0, 11, "mdlkeyvalue") == 0 && open != std::string::npos &&
         close != std::string::npos && close > open)
@@ -2123,8 +2116,20 @@ void WriteKeyValues(Qc& q, const Mdl& m) {
 
     const size_t first = text.find_first_not_of(" \t\r\n");
     if (first == std::string::npos)
+        return {};
+    return text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
+}
+
+// $keyvalues
+void WriteKeyValues(Qc& q, const Mdl& m) {
+    const fm::studiohdr_t& h = *m.hdr;
+    const char* kv = m.At<char>(m.buf.data(), h.keyvalueindex, h.keyvaluesize);
+    if (!kv || h.keyvaluesize <= 0)
         return;
-    text = text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
+
+    const std::string text = KeyValuesBody(std::string(kv, strnlen(kv, h.keyvaluesize)));
+    if (text.empty())
+        return;
 
     q.Blank();
     q.Line("$keyvalues {");
@@ -2718,11 +2723,12 @@ void WriteSequences(Qc& q, const Mdl& m) {
         for (int k = 0; am && k < s.numactivitymodifiers; ++k)
             opt("activitymodifier \"" + std::string(m.Str(&am[k], am[k].sznameindex)) + "\"");
 
-        // the stored text is the block's contents, without its outer braces
         if (s.keyvaluesize > 0) {
             const char* kv = m.At<char>(&s, s.keyvalueindex, s.keyvaluesize);
-            if (kv)
-                opt("keyvalues { " + std::string(kv, strnlen(kv, s.keyvaluesize)) + " }");
+            const std::string text =
+                kv ? KeyValuesBody(std::string(kv, strnlen(kv, s.keyvaluesize))) : std::string();
+            if (!text.empty())
+                opt("keyvalues { " + text + " }");
         }
 
         if (s.localentrynode || s.localexitnode) {

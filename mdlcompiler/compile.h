@@ -1039,7 +1039,6 @@ struct CompiledModel {
     // is what acts on them. animblocksize 0 = no .ani, everything stays local.
     int animblocksize = 0;
     bool animblockHighRes = false;
-    bool animblockLowRes = false;
     int maxZeroFrames = 3;
     bool zeroFramesHighres = false;
     float minZeroFramePosDelta = 2.0f;
@@ -1254,7 +1253,6 @@ struct CompileInput {
     PhysicsBuildMode physBuildMode = PhysicsBuildMode::Auto;
     bool physLegacyConcave = false;
     bool physLegacyConcavePerJoint = false;
-    bool physConvexHullCountOverride = false;
     // physicsmarkuplist container scalars - the per-body DEFAULTS a child overrides, so they share
     // the child's spelling. Values match stock studiomdl CJointedModel constructor.
     float physMass = 1.0f;
@@ -1509,16 +1507,15 @@ struct CompileInput {
     int minSectionFrameLimit = 120;
 
     // --- $animblocksize: demand-loaded animation (the external .ani) ---------
-    // Non-zero moves animation payload out of the .mdl into models/<name>.ani,
-    // cut into blocks of roughly this many bytes. Turning it on also switches
-    // every animation to the frame-major STUDIO_FRAMEANIM encoding (unless
-    // `lowres`) and makes the writer emit per-animation zero frames.
+    // Non-zero moves animation payload into models/<name>.ani, in blocks of
+    // roughly this many bytes, and writes zero frames per animation.
     int animblocksize = 0;
     bool noAnimblockStall = false; // `nostall`
-    bool animblockHighRes = false; // `highres`: full float positions
-    bool animblockLowRes = false;  // `lowres`: keep the RLE encoding
+    // `highres`: the frame-major STUDIO_FRAMEANIM encoding with full float positions.
+    // Off (`lowres`) keeps the RLE encoding, which every engine branch reads.
+    bool animblockHighRes = false;
     int maxZeroFrames = 3;         // `numframes <1..4>`
-    bool zeroFramesHighres = false;   // `cachehighres`: Quaternion64 zero frames
+    bool zeroFramesHighres = false;   // `cachehighres`: Quaternion64 zero frames, implied by lowres
     float minZeroFramePosDelta = 2.0f; // `posdelta <f>`
     float preloadTime = 1.0f;          // seconds of nostall frames, when unstated
 

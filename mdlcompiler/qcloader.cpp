@@ -293,6 +293,8 @@ struct Ctx {
         pm::Vector3 origin{};
         pm::Vector3 anglesDeg{};
         bool hasAngles = false;
+        pm::matrix3x4 axes; // x_and_z_axes, the rotation as given
+        bool hasAxes = false;
         pm::matrix3x4 inheritedLocal;
         bool hasInheritedLocal = false;
         bool hasOriginOverride = false;
@@ -2060,6 +2062,39 @@ source::Source* LoadStudioSource(Ctx& c, const Token& entry, const std::string& 
     return src;
 }
 
+struct StudioOptions {
+    bool flip = false;
+    float scale = 1.0f;
+};
+
+// The options after a studio filename: reverse, scale <f>, faces <a> <b>, bias <x>, subd. The last
+// three are read and ignored. 1 = consumed, 0 = not a studio option, -1 = parse error.
+int ParseStudioOption(Ctx& c, const std::string& where, const Token& option, StudioOptions& out) {
+    if (option.quoted)
+        return 0;
+
+    const std::string o = Lower(option.text);
+    float ignored = 0.0f;
+    if (o == "reverse") {
+        out.flip = true;
+        return 1;
+    }
+    if (o == "scale") {
+        if (!c.WantFloat("an import scale", option, out.scale))
+            return -1;
+        if (std::isfinite(out.scale) && out.scale > 0.0f)
+            return 1;
+        c.Fail(option.line, where + ": scale must be finite and greater than 0");
+        return -1;
+    }
+    if (o == "faces")
+        return c.WantFloat("a faces arg", option, ignored) &&
+               c.WantFloat("a faces arg", option, ignored) ? 1 : -1;
+    if (o == "bias")
+        return c.WantFloat("a bias arg", option, ignored) ? 1 : -1;
+    return o == "subd" ? 1 : 0;
+}
+
 // $body and $bodygroup load private, file-only choices with automatic DMX rig imports.
 bool CmdLegacyBody(Ctx& c, const Token& cmd) {
     cm::CompileInput::InBodyPart part;
@@ -2075,26 +2110,25 @@ bool CmdLegacyBody(Ctx& c, const Token& cmd) {
         if (!c.Want("a source filename", entry, file))
             return false;
         file = WithSourceExtension(c, file);
-        bool flip = false;
-        float importScale = c.in.scale;
-        while (inlineBody && !c.AtCommand() && (c.Cur().quoted || c.Cur().text != "}")) {
+        StudioOptions options;
+        options.scale = c.in.scale;
+        while (!c.AtCommand() && (c.Cur().quoted || c.Cur().text != "}")) {
             const Token option = *c.Next();
             c.MarkOption();
-            const std::string o = Lower(option.text);
-            if (!option.quoted && o == "reverse") {
-                flip = true;
-            } else if (!option.quoted && o == "scale") {
-                if (!c.WantFloat("an import scale", option, importScale))
-                    return false;
-                if (!std::isfinite(importScale) || importScale <= 0.0f)
-                    return c.Fail(option.line, where + ": scale must be finite and greater than 0");
-            } else {
-                return c.Fail(option.line, where + ": expected reverse or scale <value>; "
+            const int parsed = ParseStudioOption(c, where, option, options);
+            if (parsed < 0)
+                return false;
+            if (parsed > 0)
+                continue;
+            if (inlineBody)
+                return c.Fail(option.line, where + ": expected reverse, scale, faces, bias or subd; "
                                                    "use $rendermesh and $modelgroup for mesh edits");
-            }
+            --c.pos; // the next $bodygroup entry
+            break;
         }
-        source::Source* src =
-            LoadStudioSource(c, entry, file, flip, importScale, /*importFlexRig=*/true);
+
+        source::Source* src = LoadStudioSource(c, entry, file, options.flip, options.scale,
+                                               /*importFlexRig=*/true);
         if (!src)
             return false;
         cm::CompileInput::InModel model;
@@ -2158,35 +2192,17 @@ bool CmdModel(Ctx& c, const Token& cmd) {
     file = WithSourceExtension(c, file);
 
     // inline studio flags up to the '{' or the next command
-    bool flip = false;
-    float importScale = c.in.scale;
+    StudioOptions options;
+    options.scale = c.in.scale;
     while (!c.AtCommand() && (c.Cur().quoted || c.Cur().text != "{")) {
         const Token option = *c.Next();
         c.MarkOption();
-        const std::string o = Lower(option.text);
-        if (option.quoted) {
-            return c.Fail(option.line, where + ": expected reverse/scale/subd/faces/bias or '{'");
-        } else if (o == "reverse") {
-            flip = true;
-        } else if (o == "scale") {
-            if (!c.WantFloat("an import scale", option, importScale))
-                return false;
-            if (!std::isfinite(importScale) || importScale <= 0.0f)
-                return c.Fail(option.line, where + ": scale must be finite and greater than 0");
-        } else if (o == "subd") {
-            // no quad subdivision in this compiler; accepted
-        } else if (o == "faces") {
-            float a, b;
-            if (!c.WantFloat("a faces arg", option, a) || !c.WantFloat("a faces arg", option, b))
-                return false; // consumed and ignored
-        } else if (o == "bias") {
-            float x;
-            if (!c.WantFloat("a bias arg", option, x))
-                return false; // consumed and ignored
-        } else {
+        const int parsed = ParseStudioOption(c, where, option, options);
+        if (parsed < 0)
+            return false;
+        if (parsed == 0)
             return c.Fail(option.line, where + ": expected reverse/scale/subd/faces/bias or '{', "
                                                "got \"" + option.text + "\"");
-        }
     }
 
     // A '{' block? Pre-scan it for noautodmxrules before the rig import decides whether to pull the
@@ -2211,7 +2227,8 @@ bool CmdModel(Ctx& c, const Token& cmd) {
         }
     }
 
-    source::Source* src = LoadStudioSource(c, cmd, file, flip, importScale, importFlexRig);
+    source::Source* src =
+        LoadStudioSource(c, cmd, file, options.flip, options.scale, importFlexRig);
     if (!src)
         return false;
     cm::CompileInput::InModel model;
@@ -2378,14 +2395,14 @@ bool CmdModel(Ctx& c, const Token& cmd) {
             continue;
         }
 
-        // flex/flexpair/defaultflex <name> [<split>] frame <N> [position f] [decay f]
-        // Each names one VTA frame; a split routes to the stereo-split machinery.
+        // flex/flexpair/defaultflex <name> [<split>] frame <N> [position f] [decay f] [split f]
+        // Each names one VTA frame. A flexpair's split makes <name>L and <name>R; on a flex it
+        // keeps one side of the face.
         if (o == "flex" || o == "flexpair" || o == "defaultflex") {
             if (flexfile.empty())
                 return c.Fail(t.line, where + ": " + o + " needs a `flexfile <file>` before it");
             source::VtaFlexOption fo;
             float split = 0.0f;
-            bool hasSplit = false;
             if (o == "defaultflex") {
                 fo.name = "default";
             } else if (!c.Want("a flex name", t, fo.name)) {
@@ -2394,7 +2411,6 @@ bool CmdModel(Ctx& c, const Token& cmd) {
             if (o == "flexpair") {
                 if (!c.WantFloat("a pair split", t, split))
                     return false;
-                hasSplit = true;
             }
             bool sawFrame = false;
             while (sameLine(t.line)) {
@@ -2420,7 +2436,6 @@ bool CmdModel(Ctx& c, const Token& cmd) {
                     c.MarkOption();
                     if (!c.WantFloat("a split", t, split))
                         return false;
-                    hasSplit = true;
                 } else {
                     break;
                 }
@@ -2430,7 +2445,9 @@ bool CmdModel(Ctx& c, const Token& cmd) {
                                           "\" needs a frame <N> - a .vta names nothing");
             if (fo.frame == 0)
                 continue; // frame 0 is the VTA basis (the rest pose), not a delta
-            if (hasSplit && split != 0.0f)
+            if (o != "flexpair")
+                fo.split = split;
+            else if (split != 0.0f)
                 c.manual.stereoSplits.push_back({fo.name, split});
             vtaByFile[flexfile].push_back(std::move(fo));
             continue;
@@ -2602,7 +2619,7 @@ bool CmdModel(Ctx& c, const Token& cmd) {
             return FailMissing(c, vtaLine, "cannot find \"" + kv.first + "\"", tried);
         std::string err;
         PULSE_PERF("load", "vta -> morphs");
-        if (!source::LoadVtaMorphs(full.string(), *src, importScale, kv.second, &err))
+        if (!source::LoadVtaMorphs(full.string(), *src, options.scale, kv.second, &err))
             return c.Fail(vtaLine, "cannot load \"" + full.string() + "\": " + err);
     }
     if (!vcaFile.empty()) {
@@ -2611,7 +2628,7 @@ bool CmdModel(Ctx& c, const Token& cmd) {
         if (full.empty())
             return FailMissing(c, vcaLine, "cannot find \"" + vcaFile + "\"", tried);
         std::string err;
-        if (!source::LoadVcaMorphs(full.string(), *src, importScale, vcaName, &err))
+        if (!source::LoadVcaMorphs(full.string(), *src, options.scale, vcaName, &err))
             return c.Fail(vcaLine, "cannot load \"" + full.string() + "\": " + err);
     }
     return true;
@@ -5350,6 +5367,36 @@ bool CmdUpAxis(Ctx& c, const Token& cmd) {
 // average the position of every vertex they match, origin becomes an offset from that average, and
 // a bone-less attachment takes the bone those vertices weight to most (compile.cpp,
 // GenerateVertexAveragedAttachments).
+bool WantVec3(Ctx& c, const Token& cmd, pm::Vector3& v);
+
+// The rotation whose X points along `x` and whose Z is as close to `z` as a right angle to X allows.
+// False when an axis is zero or the two are parallel.
+bool RotationFromXZ(const pm::Vector3& x, const pm::Vector3& z, pm::matrix3x4& out) {
+    const auto dot = [](const pm::Vector3& a, const pm::Vector3& b) {
+        return a.x * b.x + a.y * b.y + a.z * b.z;
+    };
+    const auto unit = [&dot](const pm::Vector3& v, pm::Vector3& result) {
+        const float length = std::sqrt(dot(v, v));
+        if (!(length > 1e-6f)) return false;
+        result = {v.x / length, v.y / length, v.z / length};
+        return true;
+    };
+
+    pm::Vector3 forward, up;
+    if (!unit(x, forward) || !unit(z, up))
+        return false;
+    const float along = dot(up, forward);
+    if (!unit({up.x - along * forward.x, up.y - along * forward.y, up.z - along * forward.z}, up))
+        return false;
+
+    const pm::Vector3 left{up.y * forward.z - up.z * forward.y, up.z * forward.x - up.x * forward.z,
+                           up.x * forward.y - up.y * forward.x};
+    out = pm::matrix3x4{{{forward.x, left.x, up.x, 0.0f},
+                         {forward.y, left.y, up.y, 0.0f},
+                         {forward.z, left.z, up.z, 0.0f}}};
+    return true;
+}
+
 bool CmdAttachment(Ctx& c, const Token& cmd) {
     Ctx::PendingAttachment a;
     if (!c.Want("a name", cmd, a.name))
@@ -5357,7 +5404,8 @@ bool CmdAttachment(Ctx& c, const Token& cmd) {
 
     static const char* kClauses[] = {
         "inherit", "bone",   "origin",   "position",  "offset",  "angles",    "rotation", "rotate",
-        "rigid",   "absolute", "world_align", "flexgroup", "flexmorph", "material"};
+        "rigid",   "absolute", "world_align", "flexgroup", "flexmorph", "material",
+        "x_and_z_axes"};
     auto isClause = [](const Token& t) {
         if (t.quoted)
             return false;
@@ -5450,6 +5498,16 @@ bool CmdAttachment(Ctx& c, const Token& cmd) {
                 }
             }
             a.hasAngles = true;
+            a.hasAxes = false;
+        } else if (!t.quoted && _stricmp(t.text.c_str(), "x_and_z_axes") == 0) {
+            pm::Vector3 x, z;
+            if (!WantVec3(c, sub, x) || !WantVec3(c, sub, z))
+                return false;
+            if (!RotationFromXZ(x, z, a.axes))
+                return c.Fail(t.line, "$attachment \"" + a.name +
+                                      "\": x_and_z_axes needs two axes that are not zero or parallel");
+            a.hasAxes = true;
+            a.hasAngles = false;
         } else if (!t.quoted && _stricmp(t.text.c_str(), "rigid") == 0) {
             a.type |= cm::kAttachIsRigid;
         } else if (!t.quoted && _stricmp(t.text.c_str(), "absolute") == 0) {
@@ -5471,8 +5529,8 @@ bool CmdAttachment(Ctx& c, const Token& cmd) {
         } else {
             return c.Fail(t.line, "$attachment \"" + a.name +
                                   "\": expected inherit, bone, origin/position/offset, "
-                                  "angles/rotation/rotate, rigid, absolute, world_align, "
-                                  "flexgroup, flexmorph or material, got \"" +
+                                  "angles/rotation/rotate, x_and_z_axes, rigid, absolute, "
+                                  "world_align, flexgroup, flexmorph or material, got \"" +
                                   t.text + "\"");
         }
     }
@@ -5562,6 +5620,8 @@ void FinishAttachments(Ctx& c) {
             pm::AngleIMatrix(defaultRot, att.local);
         if (p.hasAngles)
             pm::AngleMatrixDeg(p.anglesDeg, att.local);
+        else if (p.hasAxes)
+            att.local = p.axes;
 
         // position is scaled like a vertex, and goes in after the rotation.
         // With selectors this is the offset from the vertex average, not the
@@ -5609,6 +5669,13 @@ bool CmdBoneCullMethod(Ctx& c, const Token& cmd) {
                                 "\" (expected aggressive/leafonly/none/skinned)");
     return true;
 }
+
+// $collapsebones: accepted for stock QCs. Bone collapse is on by default and $bonecullmethod
+// is what changes it, so this does nothing.
+bool CmdCollapseBones(Ctx&, const Token&) { return true; }
+
+// $skinnedLODs: accepted for stock QCs. A LOD mesh always keeps its own weights here.
+bool CmdSkinnedLods(Ctx&, const Token&) { return true; }
 
 // $realignbones: realign every single-child bone chain so each bone points at its child. Skips
 // $definebone bones given a realign pair.
@@ -6806,9 +6873,15 @@ bool ParseReplaceModel(Ctx& c, const Token& cmd, cm::ScriptLod& lod) {
         !c.Want("a replacement mesh", cmd, r.dst))
         return false;
 
+    const bool flip = !c.Eof() && !c.Cur().quoted && Lower(c.Cur().text) == "reverse";
+    if (flip) {
+        c.pos++;
+        c.MarkOption();
+    }
+
     // "blank" means the LOD system was told to replace nothing - forget the entry entirely
     if (_stricmp(r.src.c_str(), "blank") == 0) {
-        c.MarkOption(c.pos - 2);
+        c.MarkOption(c.pos - (flip ? 3 : 2));
         return true;
     }
 
@@ -6817,11 +6890,22 @@ bool ParseReplaceModel(Ctx& c, const Token& cmd, cm::ScriptLod& lod) {
         return c.Fail(cmd.line, "replacemodel: unknown model \"" + r.src + "\"");
 
     auto it = c.rendermeshes.find(r.dst);
-    r.source = it != c.rendermeshes.end()
-                   ? it->second
-                   : LoadSource(c, WithSourceExtension(c, r.dst), cmd.line, /*morphSource=*/true);
+    if (flip && it != c.rendermeshes.end())
+        return c.Fail(cmd.line, "replacemodel: reverse takes a source file; use $flipnormals on "
+                                "$rendermesh \"" + r.dst + "\"");
+    if (it != c.rendermeshes.end()) {
+        r.source = it->second;
+    } else {
+        // a flipped mesh is a private load, so the same file stays usable unflipped
+        MeshEdit edit;
+        edit.name = r.dst;
+        r.source = LoadSource(c, WithSourceExtension(c, r.dst), cmd.line, /*morphSource=*/true,
+                              flip ? &edit : nullptr);
+    }
     if (!r.source)
         return false;
+    if (flip)
+        source::FlipNormals(*r.source);
 
     lod.modelReplacements.push_back(std::move(r));
     return true;
@@ -7272,6 +7356,8 @@ bool ParseHbox(Ctx& c, const Token& cmd, cm::HitboxSet& set) {
             return false;
         if (!c.AtCommand() && !(!c.Cur().quoted && c.Cur().text == "}"))
             hb.name = c.toks[c.pos++].text;
+    } else if (!c.AtCommand() && c.Cur().quoted) {
+        hb.name = c.toks[c.pos++].text;
     }
 
     // a clause list ends at '}' or the next $hbox
@@ -7655,6 +7741,9 @@ bool CmdSectionFrames(Ctx& c, const Token& cmd) {
 // Turns on demand-loaded animation: the payload moves to models/<name>.ani in chunks of roughly
 // <size> bytes. A value under 1024 is read as kilobytes, the way stock does, so "$animblocksize 8"
 // means 8 KB.
+//
+// lowres is the encoding every game reads and the default. highres is the frame encoding, which
+// only L4D2, SFM and GMod read; stock studiomdl defaults to it in the L4D2 and SFM branches.
 bool CmdAnimBlockSize(Ctx& c, const Token& cmd) {
     int size = 0;
     if (!c.WantInt("a block size in bytes", cmd, size))
@@ -7665,6 +7754,7 @@ bool CmdAnimBlockSize(Ctx& c, const Token& cmd) {
         size *= 1024;
     c.in.animblocksize = size;
 
+    bool formGiven = false;
     while (!c.AtCommand()) {
         const std::string o = c.Next()->text;
         c.MarkOption();
@@ -7672,10 +7762,10 @@ bool CmdAnimBlockSize(Ctx& c, const Token& cmd) {
             c.in.noAnimblockStall = true;
         } else if (_stricmp(o.c_str(), "highres") == 0) {
             c.in.animblockHighRes = true;
-            c.in.animblockLowRes = false;
+            formGiven = true;
         } else if (_stricmp(o.c_str(), "lowres") == 0) {
-            c.in.animblockLowRes = true;
             c.in.animblockHighRes = false;
+            formGiven = true;
         } else if (_stricmp(o.c_str(), "numframes") == 0) {
             int n = 0;
             if (!c.WantInt("a zero-frame count", cmd, n))
@@ -7690,6 +7780,11 @@ bool CmdAnimBlockSize(Ctx& c, const Token& cmd) {
             return c.Fail(cmd.line, "unknown option \"" + o + "\" on $animblocksize");
         }
     }
+
+    if (size > 0 && !formGiven)
+        pulse::diag::WarnAt({c.Path(), cmd.line},
+                            "$animblocksize without lowres or highres - using lowres, which every "
+                            "game reads. highres is only for L4D2, SFM and GMod");
     return true;
 }
 
@@ -8328,11 +8423,13 @@ bool CmdLegacyCollision(Ctx& c, const Token& cmd, cm::PhysicsBuildMode mode) {
             if (!c.WantFloat("a rotdamping value", sub, c.in.physRotdamping)) return false;
         } else if (o == "$drag") {
             if (!c.WantFloat("a drag value", sub, c.in.physDrag)) return false;
+        } else if (o == "$rollingdrag") {
+            float ignored = 0.0f; // stock studiomdl reads it and writes nothing
+            if (!c.WantFloat("a rolling drag value", sub, ignored)) return false;
         } else if (o == "$maxconvexpieces") {
             if (!c.WantInt("a piece count", sub, maxConvex)) return false;
-            if (maxConvex < 1 || maxConvex > lim::kMaxConvexPieces)
-                return c.Fail(t.line, cmd.text + ": $maxconvexpieces must be between 1 and " +
-                                          std::to_string(lim::kMaxConvexPieces));
+            if (maxConvex < 1)
+                return c.Fail(t.line, cmd.text + ": $maxconvexpieces must be at least 1");
         } else if (o == "$remove2d") {
             remove2d = true;
         } else if (o == "$concaveperjoint") {
@@ -8346,7 +8443,6 @@ bool CmdLegacyCollision(Ctx& c, const Token& cmd, cm::PhysicsBuildMode mode) {
         } else if (o == "$convexhullcountoverride") {
             std::string ignored;
             if (!c.Want("an override value", sub, ignored)) return false;
-            c.in.physConvexHullCountOverride = true;
         } else if (o == "$masscenter") {
             if (!WantVec3(c, sub, c.in.physMassCenter)) return false;
             c.in.physMassCenterSet = true;
@@ -9829,6 +9925,7 @@ constexpr Command kCommands[] = {
     {"$hgroup", CmdHGroup},
     {"$renamehboxset", CmdRenameHboxSet},
     {"$bonecullmethod", CmdBoneCullMethod},
+    {"$collapsebones", CmdCollapseBones}, // does nothing, collapse is already on by default
     {"$physicsmodel", CmdPhysicsModel},
     {"$collisionmodel", CmdCollisionModel},
     {"$collisionjoints", CmdCollisionJoints},
@@ -9880,6 +9977,7 @@ constexpr Command kCommands[] = {
     {"$lod", CmdLod},
     {"$shadowlod", CmdLod},
     {"$lodcmdlist", CmdLodCmdList},
+    {"$skinnedlods", CmdSkinnedLods}, // does nothing, LOD meshes always keep their own weights
 };
 
 std::string SupportedList();

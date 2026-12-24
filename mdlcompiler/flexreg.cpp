@@ -1008,11 +1008,9 @@ void ApplyDataModelFlex(cm::CompileInput& in, const source::FlexRig& rig, bool d
     }
 }
 
-// $morphsplitstereo splitfactor: synthesize the balance a mesh does not carry. the side comes from
-// the BASE vertex X, smoothstepped across the 2*factor band at the midline; a negative factor
-// mirrors it. Unified into one clamped t because stock studiomdl's two branches are the same
-// formula with flipped bounds. OVERWRITES a painted DMX balance for this delta - explicit command
-// wins, the caller warns once when the mesh had real balance to lose.
+// $morphsplitstereo splitfactor: balance from the base vertex X, smoothstepped across the 2*factor
+// band at the midline. +X goes to <name>L, a negative factor mirrors it. Overwrites painted balance;
+// the caller warns.
 void GenerateBalance(source::Source& src, const std::string& name, float factor) {
     for (source::SrcMorphAnim& morph : src.morphs) {
         if (_stricmp(morph.name.c_str(), name.c_str()) != 0)
@@ -1022,7 +1020,7 @@ void GenerateBalance(source::Source& src, const std::string& name, float factor)
                 continue;
             float t = (factor - src.vertex[va.vertex].position.x) / (2.0f * factor);
             t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-            va.side = 1.0f - (3.0f * t * t - 2.0f * t * t * t);
+            va.side = 3.0f * t * t - 2.0f * t * t * t;
         }
     }
     src.hasBalanceData = true;

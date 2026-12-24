@@ -95,6 +95,14 @@ void KeyIntPair(std::vector<uint8_t>& buf, const char* key, int v0, int v1) {
 
 } // namespace
 
+void ResolvePhysicsMass(cm::CompiledModel& m) {
+    if (m.physSolids.empty()) return;
+
+    ResolveFixedMasses(m);
+    if (m.physTotalMass < 0.0f)
+        m.physTotalMass = AutoTotalMass(m);
+}
+
 std::vector<uint8_t> BuildPhy(cm::CompiledModel& m, int32_t checksum) {
     std::vector<uint8_t> buf;
     if (m.physSolids.empty()) return buf;
@@ -117,9 +125,6 @@ std::vector<uint8_t> BuildPhy(cm::CompiledModel& m, int32_t checksum) {
     // solid keyvalue sections ---- Mass is distributed by volume share, so it can only be resolved
     // once every solid is built. A zero total would divide by zero on a degenerate model, so it
     // falls back to 1 exactly like stock studiomdl.
-    ResolveFixedMasses(m);
-    if (m.physTotalMass < 0.0f)
-        m.physTotalMass = AutoTotalMass(m);
     float totalVolume = 0.0f;
     for (const cm::PhysicsSolid& s : m.physSolids)
         totalVolume += s.volume * s.massBias;

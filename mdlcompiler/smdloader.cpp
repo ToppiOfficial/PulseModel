@@ -923,7 +923,7 @@ bool BindVta(const std::string& path, const Source& mesh, float scale, VtaBind& 
 
 // One frame -> one delta state + its flexkey. Returns the delta count.
 int ImportFrame(const VtaBind& bind, const VtaFrame& frame, const std::string& name,
-                float position, float decay, Source& out) {
+                float position, float decay, float split, Source& out) {
     SrcMorphAnim morph;
     morph.name = name;
     for (const auto& e : frame.verts) {
@@ -947,6 +947,16 @@ int ImportFrame(const VtaBind& bind, const VtaFrame& frame, const std::string& n
             va.pos = d;
             va.normal = nd;
             va.side = 1.0f; // no painted balance; $morphsplitstereo supplies it
+
+            if (split != 0.0f) {
+                const float x = out.vertex[m].position.x;
+                const float t = std::clamp((split - x) / (2.0f * split), 0.0f, 1.0f);
+                const float fade = 3.0f * t * t - 2.0f * t * t * t;
+                if (fade <= 0.0f)
+                    continue;
+                va.pos = {d.x * fade, d.y * fade, d.z * fade};
+                va.normal = {nd.x * fade, nd.y * fade, nd.z * fade};
+            }
             morph.vanims.push_back(va);
         }
     }
@@ -995,7 +1005,7 @@ bool LoadVtaMorphs(const std::string& path, Source& out, float scale,
                 return false;
             }
 
-        const int deltas = ImportFrame(bind, *frame, opt.name, opt.position, opt.decay, out);
+        const int deltas = ImportFrame(bind, *frame, opt.name, opt.position, opt.decay, opt.split, out);
         std::printf("    flex %-32s frame %-4d %6d deltas  position %.3f decay %.3f\n",
                     opt.name.c_str(), opt.frame, deltas, opt.position, opt.decay);
     }
@@ -1031,7 +1041,7 @@ bool LoadVcaMorphs(const std::string& path, Source& out, float scale, const std:
     for (size_t i = 0; i < anim.size(); ++i) {
         // decay 0 = flat per-vertex speed: a baked frame plays whole, it is not
         // a shape blended in by magnitude
-        deltas += ImportFrame(bind, *anim[i], "f" + std::to_string(i), 1.0f, 0.0f, out);
+        deltas += ImportFrame(bind, *anim[i], "f" + std::to_string(i), 1.0f, 0.0f, 0.0f, out);
     }
 
     // the NWAY rig: one raw control per frame, each driving its own flexkey, all

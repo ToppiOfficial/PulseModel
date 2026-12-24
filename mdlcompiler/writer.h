@@ -29,6 +29,10 @@ extern std::vector<std::string> g_vtxReport;
 std::vector<uint8_t> BuildVtx(compile::CompiledModel& mdl, std::vector<uint8_t>& mdlBuf,
                               std::vector<uint8_t>& vvdBuf, bool legacyVtx, bool dx80 = false);
 
+// Settle the model's total mass ($mass, $automass, fixed-mass bodies). Call once, before the .mdl
+// header and the .phy are written, since both store it.
+void ResolvePhysicsMass(compile::CompiledModel& mdl);
+
 // Build the .phy buffer. Returns empty when the model has no collision solids, in which case no
 // .phy is written. The checksum must be the one already stamped into the .mdl.
 std::vector<uint8_t> BuildPhy(compile::CompiledModel& mdl, int32_t checksum);
