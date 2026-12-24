@@ -23,12 +23,11 @@ add_executable(mdlcompiler
     qc/qcmodel.cpp qc/qcmeshedit.cpp qc/qcmaterials.cpp qc/qcbones.cpp qc/qcflex.cpp
     qc/qcanimation.cpp qc/qcsequence.cpp qc/qcphysics.cpp
     # .mdlasm
-    mdlasm/mdlasmanim.cpp mdlasm/mdlasmdoc.cpp mdlasm/mdlasmfile.cpp mdlasm/mdlasmflex.cpp mdlasm/mdlasmload.cpp
-    mdlasm/mdlasmprefab.cpp mdlasm/mdlasmread.cpp)
+    mdlasm/mdlasmanim.cpp mdlasm/mdlasmflex.cpp mdlasm/mdlasmload.cpp mdlasm/mdlasmprefab.cpp)
 target_include_directories(mdlcompiler PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 # Each tool owns its own version; there is no project-wide one.
-set(TOOL_VERSION 1.89.5)
+set(TOOL_VERSION 1.89.6)
 string(REPLACE "." "," TOOL_VERSION_COMMA "${TOOL_VERSION}")
 target_compile_definitions(mdlcompiler PRIVATE PULSEMODEL_VERSION="${TOOL_VERSION}")
 
@@ -42,4 +41,4 @@ endif()
 # stage calls the decomposition API for PhysicsShapeFromRender.
 find_package(Threads REQUIRED)
 target_link_libraries(mdlcompiler PRIVATE pulse_api pulse_libs pulse_dmx pulse_math pulse_meshopt
-                                          pulse_phys pulse_vhacd pulse_ufbx pulse_zstd Threads::Threads)
+                                          pulse_phys pulse_vhacd pulse_ufbx pulse_mdlasm pulse_settings Threads::Threads)

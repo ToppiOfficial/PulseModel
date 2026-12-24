@@ -19,12 +19,10 @@
 #include <variant>
 #include <vector>
 
-#include "compile/compile.h"
 #include "math/math.h"
-#include "source/meshedit.h"
 #include "pulselimits.h"
-#include "source/skeletonedit.h"
-#include "source/source.h"
+#include "settings/compilesettings.h"
+#include "settings/meshsettings.h"
 
 namespace pulse::mdlasm {
 
@@ -860,8 +858,8 @@ struct OutlineItem
 Band ScopeBand(PrefabScope scope);
 std::optional<PrefabScope> BandScope(Band band);
 
-using AnimCommand = compile::CompileInput::InAnim::InCmd;
-using AnimIkRule = compile::CompileInput::InIkRule;
+using AnimCommand = compile::AnimCmdInput;
+using AnimIkRule = compile::IkRuleInput;
 
 enum class AnimNodeType : std::uint32_t
 {

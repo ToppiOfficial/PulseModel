@@ -28,30 +28,6 @@ namespace pulse::source {
 namespace pm = pulse::math;
 namespace lim = pulse::limits;
 
-bool MeshFilter::Keep(const std::string& meshName, const std::string& dagName) {
-    if (names.empty())
-        return true;
-    bool hit = false;
-    for (Entry& e : names) {
-        if (_stricmp(e.name.c_str(), meshName.c_str()) == 0 ||
-            _stricmp(e.name.c_str(), dagName.c_str()) == 0) {
-            e.matched = true;
-            hit = true;
-        }
-    }
-    return exclusive ? !hit : hit;
-}
-
-int MeshFilter::Tag(const std::string& meshName, const std::string& dagName) {
-    for (TagEntry& e : tags)
-        if (_stricmp(e.name.c_str(), meshName.c_str()) == 0 ||
-            _stricmp(e.name.c_str(), dagName.c_str()) == 0) {
-            e.matched = true;
-            return e.tag;
-        }
-    return 0;
-}
-
 void ApplyWrinkleScales(Source& src, std::vector<WrinkleScaleOption>& opts) {
     for (WrinkleScaleOption& w : opts) {
         SrcMorphAnim* morph = nullptr;
@@ -79,13 +55,6 @@ void ApplyWrinkleScales(Source& src, std::vector<WrinkleScaleOption>& opts) {
             va.wrinkle = static_cast<float>(static_cast<double>(d) * invMax);
         }
     }
-}
-
-const std::string* MeshFilter::Unmatched() const {
-    for (const Entry& e : names)
-        if (!e.matched)
-            return &e.name;
-    return nullptr;
 }
 
 namespace {

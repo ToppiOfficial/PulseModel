@@ -14,27 +14,6 @@
 
 namespace pulse::source {
 
-enum class Regularize : std::uint32_t { None, Light, Normal };
-
-struct SimplifySettings
-{
-    float targetTriangles = 0.8f; // share of the model's triangles kept
-    float maxError = 0.01f;       // relative to the model's extent
-    bool attributeAware = true;
-    float normalWeight = 1.25f;
-    float uvWeight = 0.5f;
-    float jointWeight = 1.0f;
-    Regularize regularize = Regularize::Normal;
-    bool recomputeVertices = false;
-    bool prunePieces = false;
-    bool removeSmallComponents = false;
-    bool removeCoplanarIslands = false;
-    bool weldVertices = true;
-    float weldTolerance = 0.001f;
-    bool acrossSeams = false;
-    bool lockBorder = false;
-};
-
 // meshoptimizer's vertex kinds (simplifier.cpp VertexKind), as reported by its debug output.
 enum class SimplifyKind : std::uint8_t { Manifold, Border, Seam, Complex, Locked };
 

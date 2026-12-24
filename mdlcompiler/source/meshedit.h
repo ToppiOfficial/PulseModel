@@ -17,92 +17,11 @@
 
 namespace pulse::source {
 
-// $exceptionlist <exclusive|inclusive> { <name> ... } - a DmeMesh name filter
-// applied as the DMX loads, so an excluded mesh contributes no geometry, no
-// materials and no delta shapes. `inclusive` (the default) keeps only what is
-// listed; `exclusive` drops it. Names are case-insensitive and match the
-// DmeMesh's own name or its dag's.
-struct MeshFilter {
-    struct Entry {
-        std::string name;
-        bool matched = false; // a name that matches nothing is a hard error
-    };
-    std::vector<Entry> names;
-    bool exclusive = false;
-
-    bool empty() const { return names.empty(); } // $exceptionlist only
-
-    // Filter one mesh dag, recording which entries hit.
-    bool Keep(const std::string& meshName, const std::string& dagName);
-
-    // First entry that never matched a mesh, or null.
-    const std::string* Unmatched() const;
-
-    // $decimatemesh: mesh names -> face tag (1-based per command, 0 = untagged).
-    struct TagEntry {
-        std::string name;
-        int tag = 0;
-        bool matched = false;
-    };
-    std::vector<TagEntry> tags;
-    int Tag(const std::string& meshName, const std::string& dagName);
-
-    struct EditStream {
-        std::string name;
-        int component = -1; // -1 float stream; UV 0/1; Channel 0-3
-        bool found = false;
-        EditStreamKind kind = EditStreamKind::Float;
-    };
-    std::vector<EditStream> editStreams;
-    std::string editStreamError;
-    bool keepMeshIdentity = false, selectMeshStreams = false;
-};
-
-enum class SelectionCombine { Add, Subtract, Intersect };
-enum class MeshOperation {
-    SelectStream, SelectMaterial, SelectMesh, SelectMeshByStream,
-    SelectWeights, SetWeight, ShiftWeights,
-    SelectAll, SelectNone, InvertSelection, DeleteFaces,
-    DeleteVertices, Duplicate, ReplaceMaterial, AddMaterialSuffix, FlipNormals, Weld, Inflate,
-    SwitchUV, SelectBox, SelectSphere
-};
-
-// Select box / select sphere region in the source's bind space: an oriented box
-// (center, full size per axis, pitch yaw roll) or a sphere (center, radius).
-struct SelectionVolume {
-    Vector3 center{}, size{1.0f, 1.0f, 1.0f}, angles{};
-    float radius = 1.0f;
-};
-
 // Null when the volume is usable, else what is wrong with it.
 const char* CheckSelectionVolume(const SelectionVolume& volume, bool sphere);
 
 // Points on the surface count as inside.
 bool InsideSelectionVolume(const SelectionVolume& volume, bool sphere, const Vector3& point);
-
-struct EditMeshOperation {
-    MeshOperation kind = MeshOperation::SelectAll;
-    SelectionCombine combine = SelectionCombine::Add;
-    std::string name;
-    std::string residualBone;
-    int channel = -1; // $selectdatastream: -1 float stream, else a vector channel
-
-    // $inflate: directionStream holds tangent-frame RGB encoded as 0..1
-    std::string directionStream, weightStream;
-    int weightChannel = -1;
-    bool flipY = false, closeSeams = false;
-
-    Vector3 offset{}, angles{};
-    std::vector<std::string> materials;
-    SelectionVolume volume;
-    float value = 0.5f, thicknessClamp = 0.0f;
-    bool replaceSelection = false, hull = true, sharpEdges = false;
-    bool selectChildren = false;
-    bool contains = false; // material/mesh selection: case-insensitive substring match
-    bool worldAxes = false;
-    bool ignoreSelectWarn = false;
-    int line = 0;
-};
 
 // With `reached`, the block is a .mdlasm Meshes band edit applied to one of many meshes: a bone or stream this mesh
 // lacks selects nothing or skips the step instead of failing, nothing warns, and reached[i] is set for each step that

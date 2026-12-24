@@ -1,3 +1,3 @@
-## mdlcompiler (1.89.4 -> 1.89.5)
+## mdlcompiler (1.89.5 -> 1.89.6)
 
-- The largest source files (`compile.cpp`, `qcloader.cpp`, `writemdl.cpp`, `mdlasmread.cpp`) are split by job. No change to compiled output.
+- The `.mdlasm` document and its reader are a library in `libs`, which other tools can use. No change to compiled output.

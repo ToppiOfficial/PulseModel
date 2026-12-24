@@ -75,3 +75,10 @@ target_link_libraries(pulse_keyvalues3 PRIVATE pulse_zstd PUBLIC pulse_libs)
 add_library(pulse_api STATIC apiprotocol.cpp apiprotocol.h)
 target_link_libraries(pulse_api PUBLIC pulse_libs)
 
+# Script settings as plain data, shared by the compiler and the .mdlasm document.
+add_library(pulse_settings STATIC settings/meshsettings.cpp)
+target_link_libraries(pulse_settings PUBLIC pulse_libs)
+
+# The .mdlasm model assembly: its document, container and reader.
+add_library(pulse_mdlasm STATIC mdlasm/mdlasmdoc.cpp mdlasm/mdlasmfile.cpp mdlasm/mdlasmread.cpp)
+target_link_libraries(pulse_mdlasm PRIVATE pulse_zstd PUBLIC pulse_settings pulse_libs)

@@ -11,6 +11,7 @@
 
 #include "math/math.h"
 #include "pulselimits.h"
+#include "settings/meshsettings.h"
 
 namespace pulse::source {
 
@@ -19,8 +20,6 @@ using math::Vector3;
 using math::Vector4;
 using math::RadianEuler;
 using math::matrix3x4;
-
-enum class EditStreamKind { Float, UV, Channel };
 
 // Collapsed to kMaxBoneWeights after global bone collapse (BalanceGlobalBoneWeights).
 struct SrcBoneWeight {
