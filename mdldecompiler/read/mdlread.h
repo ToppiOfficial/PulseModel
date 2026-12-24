@@ -53,6 +53,7 @@ struct EyeballRef {
 struct WeightLists {
     std::vector<std::pair<std::string, std::vector<float>>> lists;
     bool sawPlain = false; // some sequence kept the untouched all-ones default
+    std::vector<std::string> animLists; // per local animation, "" when it needs none
 
     // "" when the array is that plain default, which needs no command
     std::string NameFor(const std::vector<float>& v) const {

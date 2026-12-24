@@ -357,6 +357,7 @@ std::string KeyValuesBody(std::string text) {
 WeightLists GatherWeightLists(const Mdl& m) {
     WeightLists out;
     const fm::studiohdr_t& h = *m.hdr;
+    out.animLists.resize(static_cast<size_t>(std::max(h.numlocalanim, 0)));
     const fm::mstudioseqdesc_t* seqs =
         m.At<fm::mstudioseqdesc_t>(m.buf.data(), h.localseqindex, h.numlocalseq);
     if (!seqs || std::strcmp(Archetype(m), "general") != 0)
@@ -384,6 +385,43 @@ WeightLists GatherWeightLists(const Mdl& m) {
         for (int n = 2; out.HasName(name); ++n)
             name = base + "_" + std::to_string(n);
         out.lists.emplace_back(std::move(name), std::move(v));
+    }
+
+    // A sequence stores the highest weight of its animations, so an animation's own weights are the
+    // lowest of the sequences that play it.
+    if (out.DefaultApplies())
+        return out;
+    std::vector<std::vector<float>> animWeights(out.animLists.size());
+    for (int i = 0; i < h.numlocalseq; ++i) {
+        const int count = std::max(seqs[i].groupsize[0], 1) * std::max(seqs[i].groupsize[1], 1);
+        const int16_t* grid = m.At<int16_t>(&seqs[i], seqs[i].animindexindex, count);
+        const float* w = m.At<float>(&seqs[i], seqs[i].weightlistindex, h.numbones);
+        if ((seqs[i].flags & fm::STUDIO_OVERRIDE) || !grid || !w)
+            continue;
+
+        for (int k = 0; k < count; ++k) {
+            if (grid[k] < 0 || grid[k] >= h.numlocalanim)
+                continue;
+            std::vector<float>& own = animWeights[grid[k]];
+            if (own.empty())
+                own.assign(w, w + h.numbones);
+            for (int b = 0; b < h.numbones; ++b)
+                own[b] = std::min(own[b], w[b]);
+        }
+    }
+    for (size_t i = 0; i < animWeights.size(); ++i) {
+        std::vector<float>& own = animWeights[i];
+        if (std::all_of(own.begin(), own.end(), [](float f) { return f == 1.0f; }))
+            continue;
+
+        out.animLists[i] = out.NameFor(own);
+        if (!out.animLists[i].empty())
+            continue;
+        std::string name = "weights_anim_" + std::to_string(i);
+        while (out.HasName(name))
+            name += "_";
+        out.animLists[i] = name;
+        out.lists.emplace_back(std::move(name), std::move(own));
     }
     return out;
 }

@@ -3,7 +3,7 @@
 #include "qc/qcwriter.h"
 
 #include <algorithm>
-#include <cmath>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -281,6 +281,7 @@ void WriteAnimations(Qc& q, const Mdl& m) {
         return;
     const std::vector<AnimRef> refs = AnimRefs(m);
     const int base = SubtractBase(m, refs);
+    const WeightLists weights = GatherWeightLists(m);
 
     std::vector<std::string> lines;
     bool prevBlock = false; // a { } body gets a blank line either side
@@ -301,7 +302,9 @@ void WriteAnimations(Qc& q, const Mdl& m) {
             "$animation \"" + refs[i].name + "\" \"" + AnimFile(refs[i].name) + "\" ";
         const std::string frames = "  // " + std::to_string(a[i].numframes) + " frames";
         // more than one option takes the { } body - one per line, editable
-        const std::vector<std::string> opts = AnimOptions(m, a[i], SubtractNameFor(refs, base, i));
+        std::vector<std::string> opts = AnimOptions(m, a[i], SubtractNameFor(refs, base, i));
+        if (!weights.animLists[i].empty())
+            opts.push_back("weightlist \"" + weights.animLists[i] + "\"");
         const bool block = opts.size() > 1;
         if (!lines.empty() && (block || prevBlock))
             lines.push_back("");
@@ -410,9 +413,8 @@ void WriteSequences(Qc& q, const Mdl& m) {
             for (const std::string& o :
                  AnimOptions(m, anims[anim0], SubtractNameFor(animRefs, subBase, anim0)))
                 opt(o);
-        const float lastframe = (anims && anim0 >= 0 && anim0 < h.numlocalanim)
-                                    ? static_cast<float>(anims[anim0].numframes - 1)
-                                    : 0.0f;
+        const int numframes =
+            (anims && anim0 >= 0 && anim0 < h.numlocalanim) ? anims[anim0].numframes : 1;
 
         const char* act = m.Str(&s, s.szactivitynameindex);
         if (*act)
@@ -474,17 +476,15 @@ void WriteSequences(Qc& q, const Mdl& m) {
             if (al[k].flags & fm::STUDIO_AL_POSE)
                 tail += " poseparameter \"" + pick(poses, al[k].iPose) + "\"";
             const std::string target = "\"" + pick(labels, al[k].iSequence) + "\"";
-            const bool ramp = al[k].start || al[k].peak || al[k].tail || al[k].end;
+            const std::array<float, 4> range = LayerRange(al[k], numframes);
+            const bool ramp = range[0] || range[1] || range[2] || range[3];
             // addlayer is the no-ramp form and takes nothing but `local`
             if (!ramp && (al[k].flags & ~fm::STUDIO_AL_LOCAL) == 0) {
                 opt("addlayer " + target + tail);
                 continue;
             }
-            // a pose-driven layer keeps raw pose units; everything else is a
-            // cycle fraction of this sequence's first animation
-            const float sc = (al[k].flags & fm::STUDIO_AL_POSE) ? 1.0f : lastframe;
-            opt("blendlayer " + target + " " + F(al[k].start * sc) + " " + F(al[k].peak * sc) +
-                " " + F(al[k].tail * sc) + " " + F(al[k].end * sc) + tail);
+            opt("blendlayer " + target + " " + F(range[0]) + " " + F(range[1]) + " " +
+                F(range[2]) + " " + F(range[3]) + tail);
         }
 
         const fm::mstudioiklock_t* locks =
@@ -500,7 +500,7 @@ void WriteSequences(Qc& q, const Mdl& m) {
                     ? "\"" + std::string(m.Str(&ev[k], ev[k].szeventindex)) + "\""
                     : std::to_string(ev[k].event);
             std::string line = "event " + id + " " +
-                               std::to_string(std::lround(ev[k].cycle * lastframe));
+                               std::to_string(CycleFrame(ev[k].cycle, numframes));
             const std::string o(ev[k].options, strnlen(ev[k].options, sizeof ev[k].options));
             if (!o.empty())
                 line += " \"" + o + "\"";
@@ -536,14 +536,10 @@ void WriteSequences(Qc& q, const Mdl& m) {
                     "\" \"" + to + "\"");
         }
 
-        // a weightlist rides on blend animation 0, which is where the sequence's
-        // own array came from
-        const float* w = m.At<float>(&s, s.weightlistindex, h.numbones);
-        if (w && !weights.DefaultApplies()) {
-            const std::string wl = weights.NameFor(std::vector<float>(w, w + h.numbones));
-            if (!wl.empty())
-                opt("weightlist \"" + wl + "\"");
-        }
+        // a named animation carries its own weightlist; here it would only reach blend animation 0
+        if (anim0 >= 0 && anim0 < h.numlocalanim && animRefs[anim0].implied &&
+            !weights.animLists[anim0].empty())
+            opt("weightlist \"" + weights.animLists[anim0] + "\"");
 
         q.Line("}");
     }

@@ -110,7 +110,7 @@ void WriteHeader(Qc& q, const Mdl& m) {
             m.buf.data(), h.localattachmentindex, h.numlocalattachments)[illumAtt];
         pm::RadianEuler rot;
         pm::Vector3 pos;
-        pm::MatrixAngles(a.local, rot, pos);
+        pm::MatrixAngles(pm::ConcatTransforms(StaticPropUnturn(m), a.local), rot, pos);
         const std::vector<std::string> names = BoneNames(m);
         const std::string bone =
             (a.localbone >= 0 && static_cast<size_t>(a.localbone) < names.size())

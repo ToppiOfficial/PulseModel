@@ -1288,6 +1288,7 @@ bool ReadPhyHulls(const Mdl& m, const std::string& phyPath, std::vector<PhyHull>
         pm::AngleMatrix(firstClip[0].rot, firstClip[0].pos, posed);
         unpose = pm::ConcatTransforms(bindPose[0], pm::MatrixInvert(posed));
     }
+    unpose = pm::ConcatTransforms(StaticPropUnturn(m), unpose);
 
     size_t p = sizeof(fm::phyheader_t);
     for (int i = 0; i < h->solidCount; ++i) {
@@ -2059,6 +2060,7 @@ std::vector<LodInfo> WriteRenderMeshes(const Mdl& m, const std::string& mdlPath,
         std::filesystem::create_directories(meshDir, ec);
 
     static const ModelTris empty;
+    const pm::matrix3x4 unturn = StaticPropUnturn(m);
     std::vector<fm::mstudiovertex_t> vvd;
     for (int lod = 0; lod < numLods && lod < lim::kMaxNumLods; ++lod) {
         const LodLayout layout = BuildLodLayout(m, lod);
@@ -2066,6 +2068,12 @@ std::vector<LodInfo> WriteRenderMeshes(const Mdl& m, const std::string& mdlPath,
             break;
         if (!BuildLodVerts(vvdBuf, lod, vvd))
             break;
+        if (h.flags & fm::STUDIOHDR_FLAGS_STATIC_PROP) {
+            for (fm::mstudiovertex_t& v : vvd) {
+                v.m_vecPosition = pm::VectorRotate(v.m_vecPosition, unturn);
+                v.m_vecNormal = pm::VectorRotate(v.m_vecNormal, unturn);
+            }
+        }
 
         lods.push_back(LodInfo{});
         LodInfo& info = lods.back();

@@ -435,7 +435,7 @@ void WriteAttachments(Qc& q, const Mdl& m) {
         // file; the baked matrix reproduces the same result without them.
         pm::RadianEuler rot;
         pm::Vector3 pos;
-        pm::MatrixAngles(atts[i].local, rot, pos);
+        pm::MatrixAngles(pm::ConcatTransforms(StaticPropUnturn(m), atts[i].local), rot, pos);
         const std::string bone =
             (atts[i].localbone >= 0 && static_cast<size_t>(atts[i].localbone) < names.size())
                 ? names[atts[i].localbone]

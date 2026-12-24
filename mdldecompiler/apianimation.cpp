@@ -3,8 +3,8 @@
 #include "apianimation.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
-#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -30,7 +30,6 @@ static nlohmann::json IkRuleRecords(const Mdl& m, const fm::mstudioanimdesc_t& a
         return out;
     const std::vector<std::string> chains = IkChainNames(m);
     const std::vector<std::string> boneNames = BoneNames(m);
-    const float lastframe = static_cast<float>(a.numframes - 1);
     auto pick = [](const std::vector<std::string>& v, int i) {
         return (i >= 0 && static_cast<size_t>(i) < v.size()) ? v[i] : std::string();
     };
@@ -55,9 +54,9 @@ static nlohmann::json IkRuleRecords(const Mdl& m, const fm::mstudioanimdesc_t& a
         rule["height"] = r.height;
         rule["radius"] = r.radius;
         rule["floor"] = r.floor;
-        rule["contact"] = r.contact >= 0.0f ? static_cast<int>(std::lround(r.contact * lastframe)) : -1;
-        rule["range"] = {std::lround(r.start * lastframe), std::lround(r.peak * lastframe),
-                         std::lround(r.tail * lastframe), std::lround(r.end * lastframe)};
+        rule["contact"] = r.contact >= 0.0f ? static_cast<int>(CycleFrame(r.contact, a.numframes)) : -1;
+        rule["range"] = {CycleFrame(r.start, a.numframes), CycleFrame(r.peak, a.numframes),
+                         CycleFrame(r.tail, a.numframes), CycleFrame(r.end, a.numframes)};
         out.push_back(std::move(rule));
     }
     return out;
@@ -188,9 +187,8 @@ void RecordAnimationData(const Mdl& m, const std::string& dir) {
         }
         r["blendwidth"] = g0 * g1 > 1 ? g0 : 0;
         const int anim0 = (grid && g0 * g1 > 0) ? grid[0] : -1;
-        const float lastframe = (anims && anim0 >= 0 && anim0 < h.numlocalanim)
-                                    ? static_cast<float>(anims[anim0].numframes - 1)
-                                    : 0.0f;
+        const int numframes =
+            (anims && anim0 >= 0 && anim0 < h.numlocalanim) ? anims[anim0].numframes : 1;
 
         // the same flag split WriteSequences makes
         r["activity"] = std::string(m.Str(&s, s.szactivitynameindex));
@@ -228,10 +226,10 @@ void RecordAnimationData(const Mdl& m, const std::string& dir) {
             layer["spline"] = (al[k].flags & fm::STUDIO_AL_SPLINE) != 0;
             layer["noblend"] = (al[k].flags & fm::STUDIO_AL_NOBLEND) != 0;
             layer["pose"] = (al[k].flags & fm::STUDIO_AL_POSE) ? pick(poses, al[k].iPose) : std::string();
-            const bool ramp = al[k].start || al[k].peak || al[k].tail || al[k].end;
+            const std::array<float, 4> range = LayerRange(al[k], numframes);
+            const bool ramp = range[0] || range[1] || range[2] || range[3];
             layer["add"] = !ramp && (al[k].flags & ~fm::STUDIO_AL_LOCAL) == 0;
-            const float sc = (al[k].flags & fm::STUDIO_AL_POSE) ? 1.0f : lastframe;
-            layer["range"] = {al[k].start * sc, al[k].peak * sc, al[k].tail * sc, al[k].end * sc};
+            layer["range"] = range;
             r["layers"].push_back(std::move(layer));
         }
 
@@ -250,7 +248,7 @@ void RecordAnimationData(const Mdl& m, const std::string& dir) {
                                        : std::to_string(ev[k].event);
             const std::string options(ev[k].options, strnlen(ev[k].options, sizeof ev[k].options));
             r["events"].push_back({{"name", id},
-                                   {"frame", std::lround(ev[k].cycle * lastframe)},
+                                   {"frame", CycleFrame(ev[k].cycle, numframes)},
                                    {"options", options}});
         }
 
