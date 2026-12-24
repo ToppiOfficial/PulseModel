@@ -988,7 +988,11 @@ bool BoneMarkups(Load& l) {
                     });
                     if (procedural->influenceInput > 0.0f) pb.influenceInput = procedural->influenceInput;
                     if (influenceOutput >= 0.0f) pb.influenceOutput = influenceOutput;
+                    pb.smartBlend = procedural->smartBlend;
+                    pb.twistRange = procedural->twistRange * pm::kDeg2Rad;
+                    int number = 0;
                     for (const md::ProceduralTrigger& trigger : procedural->triggers) {
+                        ++number;
                         if (!trigger.enabled) continue;
 
                         // The base position joins the trigger position before the model scale.
@@ -996,10 +1000,15 @@ bool BoneMarkups(Load& l) {
                         const pm::Vector3 pos{procedural->basePosition.x + helperPose.position.x,
                                               procedural->basePosition.y + helperPose.position.y,
                                               procedural->basePosition.z + helperPose.position.z};
-                        if (!AddTrigger(c, at, pb, trigger.tolerance, trigger.driverAngles, helperPose.angles, pos,
+                        // Smart Blend replaces the tolerance and does not twist, so each trigger is one target pose.
+                        const float tolerance = procedural->smartBlend ? 1.0f : trigger.tolerance;
+                        const size_t count = pb.triggers.size();
+                        if (!AddTrigger(c, at, pb, tolerance, trigger.driverAngles, helperPose.angles, pos,
                                         !procedural->local))
                             return false;
-                        if (trigger.kind != md::TriggerKind::Twist) continue;
+                        // AddTrigger drops a trigger past the cap.
+                        if (pb.triggers.size() > count) pb.triggers.back().number = number;
+                        if (trigger.kind != md::TriggerKind::Twist || procedural->smartBlend) continue;
 
                         // AddTrigger drops a trigger past the cap, so only a pushed one is twisted.
                         for (const float sign : {1.0f, -1.0f}) {

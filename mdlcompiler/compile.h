@@ -220,6 +220,8 @@ struct ProceduralBoneTrigger {
     // Per-trigger: one $driverbone block can mix `trigger` (the block's
     // local/absolute mode) with `posetrigger` (always absolute).
     bool absolutePose = false;
+    // .mdlasm only: the trigger's place in its node, from 1, for messages.
+    int number = 0;
 };
 
 // one `animconstraintlist` entry. The helper bone's pose is interpolated between the triggers
@@ -254,6 +256,11 @@ struct ProceduralBone {
     // scales the helper pose from bind. 1.0 is skipped entirely.
     float influenceInput = 1.0f;
     float influenceOutput = 1.0f;
+
+    // Set by the .mdlasm loader: the triggers are target poses, replaced with fitted ones (triggerfit.h) once their
+    // frames are final. A driver twist of up to twistRange either way, in radians, does not change the pose.
+    bool smartBlend = false;
+    float twistRange = 0.0f;
 
     std::vector<ProceduralBoneTrigger> triggers;
 };

@@ -32,7 +32,7 @@ namespace limits = pulse::limits;
 
 // The only format read; Studio converts older files when it opens them and mirrors this as CompilerOldestFormat
 // (assembly.cpp).
-inline constexpr int kFormatVersion = 31;
+inline constexpr int kFormatVersion = 32;
 
 using Uid = std::uint64_t;
 
@@ -154,6 +154,7 @@ struct DefinitionNodeEntry
     // Lighting Origin: the position, in the space of `illumBone` when set; empty = static position.
     math::Vector3 illum;
     std::string illumBone;
+    bool userEnabled = true;
 };
 
 // ModelDefinition: model-wide values.
@@ -244,6 +245,7 @@ struct MaterialPath
     Uid uid = 0;
     bool enabled = true;
     std::string path;
+    bool userEnabled = true;
 };
 
 // Replace Material: after every source has loaded, the enabled nodes run in document order, each on the materials
@@ -254,6 +256,7 @@ struct MaterialReplace
     Uid uid = 0;
     bool enabled = true;
     std::vector<MaterialRule> replacements;
+    bool userEnabled = true;
 };
 
 struct MaterialMarkup
@@ -379,6 +382,7 @@ struct SetFlexNode
     std::string morph;
     float strength = 1;
     bool enabled = true;
+    bool userEnabled = true;
 };
 
 struct EyelidPose
@@ -395,6 +399,7 @@ struct Eyeball
     bool center = false;
     float diameter = 1, angle = 0, pupilScale = 1;
     bool enabled = true;
+    bool userEnabled = true;
 };
 
 enum class EyelidType : std::uint32_t { Upper, Lower };
@@ -413,6 +418,7 @@ struct EyelidNode
     std::string rightEye, leftEye;
     std::array<EyelidPose, 3> poses;
     float split = 0;
+    bool userEnabled = true;
 
     bool authored() const
     {
@@ -605,6 +611,10 @@ struct ProceduralSettings
     math::Vector3 basePosition;
     // Scale the driver's rotation and the helper's pose from their bind poses. Input above 0, output 0 or more.
     float influenceInput = 1.0f, influenceOutput = 1.0f;
+    // The triggers become target poses the compiler fits its own triggers to; their tolerance and twist are not read.
+    // The driver may twist up to twistRange degrees either way without changing the pose.
+    bool smartBlend = false;
+    float twistRange = 40;
     std::vector<ProceduralTrigger> triggers;
     std::vector<ProceduralHelper> helpers;
 
@@ -718,6 +728,7 @@ struct LodNode
     source::SimplifySettings simplify;
     bool visualizeEdges = false; // Studio preview only
     std::vector<LodComponent> removeComponents;
+    bool userEnabled = true;
 };
 
 // `$minlod` and `$allowrootlods`.
@@ -801,6 +812,7 @@ struct FlexSplit
 
 
 // An Outliner folder. It holds rows of any category and never decides one: a node's category is the band it sits in.
+// One inside a node that owns child nodes, such as a mesh, is not kept: reading it gives its switch to the nodes in it.
 struct Folder
 {
     Uid uid = 0;

@@ -28,6 +28,7 @@
 #include "jigglechains.h"
 #include "meshoptimizer.h" // decimatemodel / decimateallmodel
 #include "minicollision.h"
+#include "triggerfit.h"
 #include "vhacd_hull.h" // convex decomposition, for PhysicsShapeFromRender
 
 namespace pulse::compile {
@@ -1500,6 +1501,52 @@ bool RemapProceduralBones(Ctx& ctx, std::string* err) {
         }
     }
     return true;
+}
+
+// The axis a bone twists about, in its own frame: toward its farthest child the engine does not drive itself, or X,
+// the axis Source bones run along, without one.
+static Vector3 BoneTwistAxis(const CompiledModel& m, int bone) {
+    const matrix3x4 toBone = pm::MatrixInvert(m.bones[bone].boneToPose);
+    Vector3 axis{1.0f, 0.0f, 0.0f};
+    float farthest = 1e-3f;
+    for (const Bone& child : m.bones) {
+        if (child.parent != bone || (child.flags & BONE_ALWAYS_PROCEDURAL)) continue;
+
+        const matrix3x4 local = pm::ConcatTransforms(toBone, child.boneToPose);
+        Vector3 offset{local.m[0][3], local.m[1][3], local.m[2][3]};
+        const float length = pm::VectorNormalize(offset);
+        if (length <= farthest) continue;
+        farthest = length;
+        axis = offset;
+    }
+    return axis;
+}
+
+// Replaces the target poses of Smart Blend entries with fitted triggers. Runs on their final frames, after
+// RemapProceduralBones, because the fit measures the angles the engine will.
+void FitSmartBlends(Ctx& ctx) {
+    CompiledModel& m = *ctx.out;
+    TriggerFitter fitter;
+    for (ProceduralBone& pb : m.proceduralbones) {
+        if (!pb.smartBlend) continue;
+
+        const Bone& driver = m.bones[pb.driver];
+        const matrix3x4 bind = driver.parent < 0
+                                   ? driver.boneToPose
+                                   : pm::ConcatTransforms(pm::MatrixInvert(m.bones[driver.parent].boneToPose),
+                                                          driver.boneToPose);
+        Quaternion bindQuat;
+        Vector3 bindPos;
+        pm::MatrixAngles(bind, bindQuat, bindPos);
+
+        const size_t targets = pb.triggers.size();
+        for (const auto& [first, second] : fitter.Fit(pb, bindQuat, BoneTwistAxis(m, pb.driver)))
+            pulse::diag::WarnAt({}, "Procedural bone \"" + pb.helpername + "\": triggers " + std::to_string(first) + " and " +
+                                        std::to_string(second) + " point the driver the same way with different poses; "
+                                        "Smart Blend ignores the driver's twist and averages them.");
+        std::printf("Fitting bone \"%s\" to %zu pose(s) with %zu trigger(s)\n", m.bones[pb.helper].name.c_str(), targets,
+                    pb.triggers.size());
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -12196,6 +12243,7 @@ bool Compile(CompileInput& input, CompiledModel& out, std::string* err) {
     // earliest correct point is straight after the realign that produced them.
     if (!RemapProceduralBones(ctx, err))
         return false;
+    FitSmartBlends(ctx);
 
     // per-bone contents, now that the bone table is final
     ApplyJointContents(ctx);

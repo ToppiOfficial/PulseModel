@@ -1232,6 +1232,10 @@ BoneMarkupNode readBoneMarkup(core::BinaryReader& in)
             for (auto remaining = in.count(6 * sizeof(float)); remaining; --remaining)
                 trigger.additionalPoses.push_back({readVector(in), readVector(in)});
         for (auto& trigger : procedural.triggers) trigger.twistHelpers = in.read<bool>();
+
+        procedural.smartBlend = in.read<bool>();
+        procedural.twistRange = in.read<float>();
+        if (!std::isfinite(procedural.twistRange)) throw std::runtime_error("Invalid twist range.");
         break;
     }
     case BoneMarkupKind::Ik: {
@@ -1387,22 +1391,33 @@ auto* findNode(List& list, Uid uid)
     return found == list.end() ? nullptr : &*found;
 }
 
-// Reads the Outliner tree into the node lists. A row record is its row type, its node's record, then the rows under
-// it: first the child nodes the node owns, then the rows of the tree.
+// Reads the Outliner tree into the node lists. A row record is its row type, its node's record, then the rows under it.
+// A folder stands in for the row it sits under: `parent` is the nearest row above that is no folder, and `on` whether
+// every folder between the two is.
 class OutlineReader
 {
 public:
     explicit OutlineReader(Document& document) : document_(document) {}
 
-    std::vector<OutlineItem> items(core::BinaryReader& in, const std::optional<RowRef>& parent)
+    std::vector<OutlineItem> items(core::BinaryReader& in, const std::optional<RowRef>& parent, bool on = true)
     {
         std::vector<OutlineItem> result;
         readRecords(in, "Outliner", [&](core::BinaryReader& record) {
             const auto type = readEnum<RowType>(record, kRowTypeLast);
-            std::optional<RowRef> row;
-            core::parseRecord(record.text(), [&](core::BinaryReader& payload) { row = node(type, payload, parent); });
+            if (type == RowType::Folder && ownsNodes(parent)) {
+                Folder folder;
+                core::parseRecord(record.text(), [&](core::BinaryReader& payload) { folder = readFolder(payload); });
+                claim(folder.uid);
 
-            auto children = items(record, row);
+                auto rows = items(record, parent, on && folder.enabled);
+                result.insert(result.end(), std::make_move_iterator(rows.begin()), std::make_move_iterator(rows.end()));
+                return;
+            }
+
+            std::optional<RowRef> row;
+            core::parseRecord(record.text(), [&](core::BinaryReader& payload) { row = node(type, payload, parent, on); });
+
+            auto children = items(record, type == RowType::Folder ? parent : row);
             if (owned(type)) {
                 // A row under a child node sits where its type does not belong.
                 if (!children.empty()) throw Mismatch();
@@ -1420,6 +1435,12 @@ private:
             || type == RowType::MeshMorph || type == RowType::MeshSimplify
             || type == RowType::ModelGroupChoice || type == RowType::Hitbox || type == RowType::Trigger
             || type == RowType::HitboxRename;
+    }
+
+    // The rows under `row` are its child nodes, not nodes of its band.
+    static bool ownsNodes(const std::optional<RowRef>& row)
+    {
+        return row && row->type != RowType::JiggleChainOptimize && row->type != RowType::BoneDefinition;
     }
 
     template<class List, class Node>
@@ -1446,7 +1467,8 @@ private:
         if (!uid || !owned_.insert(uid).second) throw std::runtime_error("Duplicate child node ID.");
     }
 
-    RowRef node(RowType type, core::BinaryReader& in, const std::optional<RowRef>& parent)
+    // `on` reaches the child nodes; the others follow their folders in ApplyOutline.
+    RowRef node(RowType type, core::BinaryReader& in, const std::optional<RowRef>& parent, bool on)
     {
         auto& d = document_;
         switch (type) {
@@ -1463,6 +1485,7 @@ private:
             auto& mesh = owner(d.meshes, parent, RowType::Mesh);
             auto node = readMeshMorph(in);
             claim(node.uid);
+            node.enabled = node.enabled && on;
             mesh.edit.morphParams.push_back(std::move(node));
             return {type, mesh.edit.morphParams.back().uid};
         }
@@ -1470,6 +1493,7 @@ private:
             auto& mesh = owner(d.meshes, parent, RowType::Mesh);
             auto node = readMeshSimplify(in);
             claim(node.uid);
+            node.enabled = node.enabled && on;
             mesh.edit.simplifies.push_back(std::move(node));
             return {type, mesh.edit.simplifies.back().uid};
         }
@@ -1477,6 +1501,7 @@ private:
             auto& mesh = owner(d.meshes, parent, RowType::Mesh);
             auto block = readEditBlock(in);
             claim(block.uid);
+            block.enabled = block.enabled && on;
             mesh.edit.editBlocks.push_back(std::move(block));
             return {type, mesh.edit.editBlocks.back().uid};
         }
@@ -1493,6 +1518,7 @@ private:
             if (!block || block->skeleton) throw Mismatch();
             auto op = readMeshOperationNode(in);
             claim(op.uid);
+            op.enabled = op.enabled && on;
             block->operations.push_back(std::move(op));
             return {type, block->operations.back().uid};
         }
@@ -1508,6 +1534,7 @@ private:
             if (!block || !block->skeleton) throw Mismatch();
             auto op = readSkeletonOperationNode(in);
             claim(op.uid);
+            op.enabled = op.enabled && on;
             op.ignoreSelectWarn = block->ignoreSelectWarn;
             block->skeletonOperations.push_back(std::move(op));
             return {type, block->skeletonOperations.back().uid};
@@ -1517,6 +1544,7 @@ private:
             auto& group = owner(d.groups, parent, RowType::ModelGroup);
             auto choice = readGroupChoice(in);
             claim(choice.uid);
+            choice.enabled = choice.enabled && on;
             group.choices.push_back(std::move(choice));
             return {type, group.choices.back().uid};
         }
@@ -1537,6 +1565,7 @@ private:
             auto& set = owner(d.hitboxSets, parent, RowType::HitboxSet);
             auto hitbox = readHitbox(in);
             claim(hitbox.uid);
+            hitbox.enabled = hitbox.enabled && on;
             set.boxes.push_back(std::move(hitbox));
             return {type, set.boxes.back().uid};
         }
@@ -1549,6 +1578,7 @@ private:
             if (prefab.kind != PrefabKind::Joints) throw Mismatch();
             auto rename = readHitboxRename(in);
             claim(rename.uid);
+            rename.enabled = rename.enabled && on;
             prefab.hitboxSetRenames.push_back(std::move(rename));
             return {type, prefab.hitboxSetRenames.back().uid};
         }
@@ -1559,7 +1589,9 @@ private:
             auto* procedural = std::get_if<ProceduralSettings>(&bone.value);
             if (!procedural || procedural->mode != ProceduralMode::Driver) throw Mismatch();
 
-            procedural->triggers.push_back(readTrigger(in));
+            auto trigger = readTrigger(in);
+            trigger.enabled = trigger.enabled && on;
+            procedural->triggers.push_back(std::move(trigger));
             return {type, 0};
         }
         case RowType::RetiredMaterialRename:
@@ -1573,25 +1605,6 @@ private:
     std::set<RowRef> rows_;
     std::set<Uid> owned_;
 };
-
-bool HoldsFolders(Band band)
-{
-    switch (band) {
-    case Band::Meshes:
-    case Band::ModelGroups:
-    case Band::TextureGroups:
-    case Band::Skeleton:
-    case Band::BoneMarkup:
-    case Band::ProceduralBones:
-    case Band::Jigglebones:
-    case Band::IkData:
-    case Band::Attachments:
-    case Band::Hitboxes:
-    case Band::PhysicsShapes:
-    case Band::Physics: return true;
-    default: return false;
-    }
-}
 
 Band MarkupBand(const BoneMarkupNode& node)
 {
@@ -1645,7 +1658,7 @@ bool BelongsIn(const Document& document, const RowRef& row, Band band)
         if (!node) return false;
         return node->kind == PrefabKind::Assembly ? BandScope(band).has_value() : band == Band::Prefabs;
     }
-    case RowType::Folder: return HoldsFolders(band);
+    case RowType::Folder: return true;
     default: return false;
     }
 }
@@ -1653,24 +1666,21 @@ bool BelongsIn(const Document& document, const RowRef& row, Band band)
 // A row sitting where its node type does not belong cannot compile.
 void RequireFit(const Document& document)
 {
-    VisitOutline(document, [&](const OutlineItem& item, Band band, const OutlineItem* parent) {
-        bool fits = BelongsIn(document, item.row, band);
-        if (parent && parent->row.type == RowType::JiggleChainOptimize)
-            fits = fits && (item.row.type == RowType::BoneMarkup || item.row.type == RowType::Folder);
-        else if (parent && parent->row.type != RowType::Folder)
-            fits = parent->row.type == RowType::BoneDefinition && item.row.type == RowType::BoneDefinition;
-        if (!fits) throw Mismatch();
-    });
-
-    // A Jigglebone Chain Optimize holds no other one, through folders either.
-    const auto nested = [&](const auto& self, const std::vector<OutlineItem>& items, bool inside) -> void {
+    // A folder goes anywhere, and what it holds has to fit the row it stands in for.
+    const auto fits = [&](const RowRef& row, Band band, const RowRef* owner) {
+        if (!owner) return BelongsIn(document, row, band);
+        if (owner->type == RowType::BoneDefinition) return row.type == RowType::BoneDefinition;
+        return owner->type == RowType::JiggleChainOptimize && row.type == RowType::BoneMarkup
+            && BelongsIn(document, row, band);
+    };
+    const auto check = [&](const auto& self, const std::vector<OutlineItem>& items, Band band, const RowRef* owner) -> void {
         for (const auto& item : items) {
-            const bool optimizer = item.row.type == RowType::JiggleChainOptimize;
-            if (optimizer && inside) throw Mismatch();
-            self(self, item.children, inside || optimizer);
+            const bool folder = item.row.type == RowType::Folder;
+            if (!folder && !fits(item.row, band, owner)) throw Mismatch();
+            self(self, item.children, band, folder ? owner : &item.row);
         }
     };
-    for (const auto& items : document.outline) nested(nested, items, false);
+    for (std::size_t band = 0; band < kBandCount; ++band) check(check, document.outline[band], Band(band), nullptr);
 }
 
 // The nodes of one graph, each Subgraph holding its own nodes and the links between them.
@@ -1845,16 +1855,23 @@ Document readDocument(core::ChunkReader& reader)
     const auto keepOwnSwitch = [](auto& nodes) {
         for (auto& node : nodes) node.userEnabled = node.enabled;
     };
+    keepOwnSwitch(document.definitionNodes);
     keepOwnSwitch(document.meshes);
     keepOwnSwitch(document.meshEdits);
     keepOwnSwitch(document.groups);
     keepOwnSwitch(document.textureGroups);
+    keepOwnSwitch(document.materials.directories);
+    keepOwnSwitch(document.materials.replaces);
+    keepOwnSwitch(document.lods);
     keepOwnSwitch(document.bones);
     keepOwnSwitch(document.realigns);
     keepOwnSwitch(document.setBindPoses);
     keepOwnSwitch(document.boneContents);
     keepOwnSwitch(document.boneFlags);
     keepOwnSwitch(document.attachments);
+    keepOwnSwitch(document.eyeballs);
+    keepOwnSwitch(document.eyelids);
+    keepOwnSwitch(document.setFlexes);
     keepOwnSwitch(document.hitboxSets);
     keepOwnSwitch(document.physicsNodes);
     keepOwnSwitch(document.boneMarkups);
@@ -2008,29 +2025,30 @@ void ApplyOutline(Document& document)
     struct Place
     {
         Band band = Band::Meshes;
-        std::optional<RowRef> parent;
+        std::optional<RowRef> owner; // the nearest row above that is no folder
         bool active = true; // every folder around the row is on
         Uid optimizer = 0;  // the Jigglebone Chain Optimize the row sits in
     };
     std::map<RowRef, std::size_t> order;
     std::map<RowRef, Place> places;
     const auto walk = [&](const auto& self, const std::vector<OutlineItem>& items, Band band,
-                          const OutlineItem* parent, bool active, Uid optimizer) -> void {
+                          const std::optional<RowRef>& owner, bool active, Uid optimizer) -> void {
         for (const auto& item : items) {
             order.emplace(item.row, order.size());
-            places.emplace(item.row, Place{band, parent ? std::optional(parent->row) : std::nullopt, active, optimizer});
+            places.emplace(item.row, Place{band, owner, active, optimizer});
 
             bool inside = active;
-            if (item.row.type == RowType::Folder) {
+            const bool isFolder = item.row.type == RowType::Folder;
+            if (isFolder) {
                 const auto* folder = document.findFolder(item.row.uid);
                 inside = active && (!folder || folder->enabled);
             }
             const Uid holder = item.row.type == RowType::JiggleChainOptimize ? item.row.uid : optimizer;
-            self(self, item.children, band, &item, inside, holder);
+            self(self, item.children, band, isFolder ? owner : std::optional(item.row), inside, holder);
         }
     };
     for (std::size_t band = 0; band < kBandCount; ++band)
-        walk(walk, document.outline[band], Band(band), nullptr, true, Uid{});
+        walk(walk, document.outline[band], Band(band), std::nullopt, true, Uid{});
 
     Reorder(document.definitionNodes, order, [](const DefinitionNodeEntry& node) {
         return RowRef{DefinitionRow(node.kind), node.uid};
@@ -2068,16 +2086,26 @@ void ApplyOutline(Document& document)
             node.enabled = node.userEnabled && (!place || place->active);
         }
     };
+    for (auto& node : document.definitionNodes) {
+        const auto* place = placeOf(DefinitionRow(node.kind), node.uid);
+        node.enabled = node.userEnabled && (!place || place->active);
+    }
     follow(document.meshes, RowType::Mesh);
     follow(document.meshEdits, RowType::MeshBandEdit);
     follow(document.groups, RowType::ModelGroup);
     follow(document.textureGroups, RowType::TextureGroup);
+    follow(document.materials.directories, RowType::MaterialPath);
+    follow(document.materials.replaces, RowType::MaterialReplace);
+    follow(document.lods, RowType::Lod);
     follow(document.bones, RowType::BoneDefinition);
     follow(document.realigns, RowType::Realign);
     follow(document.setBindPoses, RowType::SetBindPose);
     follow(document.boneContents, RowType::BoneContents);
     follow(document.boneFlags, RowType::BoneFlag);
     follow(document.attachments, RowType::Attachment);
+    follow(document.eyeballs, RowType::Eyeball);
+    follow(document.eyelids, RowType::Eyelid);
+    follow(document.setFlexes, RowType::SetFlex);
     follow(document.hitboxSets, RowType::HitboxSet);
     follow(document.physicsNodes, RowType::Physics);
     follow(document.boneMarkups, RowType::BoneMarkup);
@@ -2095,8 +2123,8 @@ void ApplyOutline(Document& document)
 
     for (auto& bone : document.bones) {
         const auto* place = placeOf(RowType::BoneDefinition, bone.uid);
-        const bool nested = place && place->parent && place->parent->type == RowType::BoneDefinition;
-        bone.owner = nested ? place->parent->uid : 0;
+        const bool nested = place && place->owner && place->owner->type == RowType::BoneDefinition;
+        bone.owner = nested ? place->owner->uid : 0;
     }
     for (auto& node : document.meshEdits)
         if (const auto* place = placeOf(RowType::MeshBandEdit, node.uid)) node.boneMarkup = place->band == Band::BoneMarkup;

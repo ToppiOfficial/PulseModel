@@ -776,14 +776,19 @@ void NestAdopted(Document& merged, std::size_t first)
             if ((list = ListHolding(band, row, index))) break;
         if (!list) continue;
 
-        const auto* parent = [&]() -> const OutlineItem* {
-            const OutlineItem* found = nullptr;
-            VisitOutline(merged, [&](const OutlineItem& item, Band, const OutlineItem* holder) {
-                if (item.row == row) found = holder;
-            });
+        // The nearest row above it that is no folder.
+        const auto holder = [&]() -> std::optional<RowRef> {
+            std::optional<RowRef> found;
+            const auto walk = [&](const auto& self, const std::vector<OutlineItem>& items, const RowRef* above) -> void {
+                for (const auto& item : items) {
+                    if (item.row == row && above) found = *above;
+                    self(self, item.children, item.row.type == RowType::Folder ? above : &item.row);
+                }
+            };
+            for (const auto& items : merged.outline) walk(walk, items, nullptr);
             return found;
         }();
-        if (parent && parent->row == RowRef{RowType::BoneDefinition, owner}) continue;
+        if (holder == RowRef{RowType::BoneDefinition, owner}) continue;
 
         auto item = std::move((*list)[index]);
         list->erase(list->begin() + std::ptrdiff_t(index));
