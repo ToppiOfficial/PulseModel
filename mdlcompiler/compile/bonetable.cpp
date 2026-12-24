@@ -759,11 +759,8 @@ bool BuildGlobalBonetable(Ctx& ctx, std::string* err) {
     return true;
 }
 
-// ---------------------------------------------------------------------------
-// CollapseBones: default path collapses bones with no animation and no
-// special use. BoneHasAnimation: global root bones always count as
-// animated; others by frame-vs-frame comparison in every $animation.
-// ---------------------------------------------------------------------------
+// CollapseBones: by default, folds away bones with no animation and no special use.
+// Roots always count as animated; others when a clip moves, turns or scales them.
 static bool BoneHasAnimation(Ctx& ctx, const char* pName) {
     CompiledModel& m = *ctx.out;
     if (m.anims.empty())
@@ -791,6 +788,8 @@ static bool BoneHasAnimation(Ctx& ctx, const char* pName) {
         int n = a.startframe - pSourceAnim->startframe;
         for (int j = 0; j < a.numframes; j++) {
             const src::SrcBonePose& f = pSourceAnim->frames[j + n][boneIndex];
+            if (IsBoneScaled(f.scale))
+                return true;
             if (first) {
                 pos = f.pos;
                 rot = f.rot;

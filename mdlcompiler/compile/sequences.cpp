@@ -239,6 +239,26 @@ void CalcBoneTransforms(Ctx& ctx, Anim& panim, int frame, std::vector<matrix3x4>
     CalcBoneTransforms(ctx, panim, base, frame, boneToWorld);
 }
 
+void ApplyBoneScale(const CompiledModel& m, const Anim& panim, int frame,
+                    std::vector<matrix3x4>& boneToWorld) {
+    if ((panim.flags & STUDIO_LOOPING) && panim.numframes > 1)
+        frame %= panim.numframes - 1;
+
+    const std::vector<matrix3x4> unscaled = boneToWorld;
+    for (size_t k = 0; k < m.bones.size(); k++) {
+        const int parent = m.bones[k].parent;
+        matrix3x4 local = parent == -1 ? unscaled[k]
+                                       : pm::ConcatTransforms(pm::MatrixInvert(unscaled[parent]),
+                                                              unscaled[k]);
+        const Vector3& scale = panim.sanim[frame][k].scale;
+        for (int row = 0; row < 3; row++)
+            for (int axis = 0; axis < 3; axis++)
+                local.m[row][axis] *= (&scale.x)[axis];
+
+        boneToWorld[k] = parent == -1 ? local : pm::ConcatTransforms(boneToWorld[parent], local);
+    }
+}
+
 static void FindAnimQuaternionAlignment(const Anim& anim, int bone, Quaternion& qBase,
                                  Quaternion& qMin, Quaternion& qMax) {
     pm::AngleQuaternion(anim.sanim[0][bone].rot, qBase);
@@ -602,6 +622,8 @@ void CalcSequenceBoundingBoxes(Ctx& ctx) {
         std::vector<matrix3x4> posetransform(legacy ? m.bones.size() : 0);
         for (int j = 0; j < panim.numframes; j++) {
             CalcBoneTransforms(ctx, panim, j, bonetransform);
+            if (panim.flags & STUDIO_BONESCALE)
+                ApplyBoneScale(m, panim, j, bonetransform);
             if (legacy) {
                 for (size_t k = 0; k < m.bones.size(); k++)
                     posetransform[k] = pm::ConcatTransforms(bonetransform[k], poseToBone[k]);

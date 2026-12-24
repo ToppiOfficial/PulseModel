@@ -29,6 +29,27 @@ static bool CheckedInt16Offset(ptrdiff_t diff, const char* kind, const std::stri
     return true;
 }
 
+// Writes the three RLE streams from `first` and points `ptrs` at them; an empty stream gets offset 0.
+static bool WriteValueStreams(const cm::AnimChannels& channels, int first,
+                              fmt::mstudioanim_valueptr_t* ptrs, uint16_t*& cursor,
+                              const char* kind, const std::string& animName, std::string* err) {
+    for (int k = 0; k < 3; k++) {
+        const int channel = first + k;
+        if (channels.num[channel] == 0) {
+            ptrs->offset[k] = 0;
+            continue;
+        }
+
+        if (!CheckedInt16Offset(
+                reinterpret_cast<uint8_t*>(cursor) - reinterpret_cast<uint8_t*>(ptrs), kind,
+                animName, err, ptrs->offset[k]))
+            return false;
+        for (int n = 0; n < channels.num[channel]; n++)
+            *cursor++ = channels.data[channel][n];
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // WriteRLEAnimationData
 // ---------------------------------------------------------------------------
@@ -45,18 +66,12 @@ static bool WriteRLEAnimationData(cm::CompiledModel& m, cm::Anim& srcanim, Buf& 
         destanim->flags = 0;
         cm::AnimChannels& psrcdata = srcanim.anim[w][j];
 
-        if (psrcdata.num[0] + psrcdata.num[1] + psrcdata.num[2] + psrcdata.num[3] +
-                psrcdata.num[4] + psrcdata.num[5] == 0) {
-            continue; // no animation, skip
-        }
+        const bool hasScale =
+            psrcdata.num[6] != 0 || psrcdata.num[7] != 0 || psrcdata.num[8] != 0;
 
-        if (j >= 255) {
-            if (err)
-                *err = "animation \"" + srcanim.name +
-                       "\": RLE animation cannot encode bone index " + std::to_string(j) +
-                       " (255 is the end-of-list sentinel) - reduce bones to <= 255 or use "
-                       "$animblocksize with highres";
-            return false;
+        if (psrcdata.num[0] + psrcdata.num[1] + psrcdata.num[2] + psrcdata.num[3] +
+                psrcdata.num[4] + psrcdata.num[5] == 0 && !hasScale) {
+            continue; // no animation, skip
         }
 
         destanim->bone = static_cast<uint8_t>(j);
@@ -66,7 +81,8 @@ static bool WriteRLEAnimationData(cm::CompiledModel& m, cm::Anim& srcanim, Buf& 
 
         if ((srcanim.numframes == 1) ||
             (psrcdata.num[0] <= 2 && psrcdata.num[1] <= 2 && psrcdata.num[2] <= 2 &&
-             psrcdata.num[3] <= 2 && psrcdata.num[4] <= 2 && psrcdata.num[5] <= 2)) {
+             psrcdata.num[3] <= 2 && psrcdata.num[4] <= 2 && psrcdata.num[5] <= 2 &&
+             psrcdata.num[6] <= 2 && psrcdata.num[7] <= 2 && psrcdata.num[8] <= 2)) {
             // constant over the section: raw values
             int iFrame = w * srcanim.sectionframes;
             if (iFrame > srcanim.numframes - 1)
@@ -87,47 +103,43 @@ static bool WriteRLEAnimationData(cm::CompiledModel& m, cm::Anim& srcanim, Buf& 
                 buf.pos += sizeof(v48);
                 destanim->flags |= fmt::STUDIO_ANIM_RAWPOS;
             }
+            if (hasScale) {
+                pm::Vector48 v48;
+                v48.Set(srcanim.sanim[iFrame][j].scale);
+                memcpy(buf.p(), &v48, sizeof(v48));
+                buf.pos += sizeof(v48);
+                destanim->flags |= fmt::STUDIO_ANIM_RAWSCALE;
+            }
         } else {
             // valueptr blocks: rot valueptr always first
             fmt::mstudioanim_valueptr_t* rotvptr = buf.Reserve<fmt::mstudioanim_valueptr_t>();
             fmt::mstudioanim_valueptr_t* posvptr = nullptr;
             if (psrcdata.num[0] != 0 || psrcdata.num[1] != 0 || psrcdata.num[2] != 0)
                 posvptr = buf.Reserve<fmt::mstudioanim_valueptr_t>();
+            fmt::mstudioanim_valueptr_t* scalevptr = nullptr;
+            if (hasScale)
+                scalevptr = buf.Reserve<fmt::mstudioanim_valueptr_t>();
 
             uint16_t* destanimvalue = reinterpret_cast<uint16_t*>(buf.p());
             uint16_t* cursor = destanimvalue;
 
-            // rotation
-            for (int k = 3; k < 6; k++) {
-                if (psrcdata.num[k] == 0) {
-                    rotvptr->offset[k - 3] = 0;
-                } else {
-                    if (!CheckedInt16Offset(
-                            reinterpret_cast<uint8_t*>(cursor) -
-                                reinterpret_cast<uint8_t*>(rotvptr),
-                            "rotation valueptr", srcanim.name, err, rotvptr->offset[k - 3]))
-                        return false;
-                    for (int n = 0; n < psrcdata.num[k]; n++)
-                        *cursor++ = psrcdata.data[k][n];
-                }
-            }
+            if (!WriteValueStreams(psrcdata, 3, rotvptr, cursor, "rotation valueptr", srcanim.name,
+                                   err))
+                return false;
             destanim->flags |= fmt::STUDIO_ANIM_ANIMROT;
 
             if (posvptr) {
-                for (int k = 0; k < 3; k++) {
-                    if (psrcdata.num[k] == 0) {
-                        posvptr->offset[k] = 0;
-                    } else {
-                        if (!CheckedInt16Offset(
-                                reinterpret_cast<uint8_t*>(cursor) -
-                                    reinterpret_cast<uint8_t*>(posvptr),
-                                "position valueptr", srcanim.name, err, posvptr->offset[k]))
-                            return false;
-                        for (int n = 0; n < psrcdata.num[k]; n++)
-                            *cursor++ = psrcdata.data[k][n];
-                    }
-                }
+                if (!WriteValueStreams(psrcdata, 0, posvptr, cursor, "position valueptr",
+                                       srcanim.name, err))
+                    return false;
                 destanim->flags |= fmt::STUDIO_ANIM_ANIMPOS;
+            }
+
+            if (scalevptr) {
+                if (!WriteValueStreams(psrcdata, 6, scalevptr, cursor, "scale valueptr",
+                                       srcanim.name, err))
+                    return false;
+                destanim->flags |= fmt::STUDIO_ANIM_ANIMSCALE;
             }
             buf.pos += (cursor - destanimvalue) * sizeof(uint16_t);
         }
@@ -411,8 +423,8 @@ static bool WriteAnimationData(cm::CompiledModel& m, cm::Anim& srcanim,
         const size_t startSection = pBuf->pos;
 
         // with `highres` a demand-loaded model uses the frame-major encoding
-        // throughout - including the clips that stayed local
-        if (ext && m.animblockHighRes) {
+        // throughout - including the clips that stayed local. It has no room for bone scale.
+        if (ext && m.animblockHighRes && !(srcanim.flags & fmt::STUDIO_BONESCALE)) {
             srcanim.flags |= fmt::STUDIO_FRAMEANIM;
             destanimdesc->flags |= fmt::STUDIO_FRAMEANIM;
         }

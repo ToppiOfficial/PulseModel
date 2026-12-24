@@ -1272,29 +1272,47 @@ bool Compile(CompileInput& input, CompiledModel& out, std::string* err) {
     // $texturegroup skin families, resolved before the row width is taken: a
     // replacement the model does not already use appends a texture, and that
     // texture has to be a material to be nameable in the skin table at all.
+    auto findBaseTexture = [&](const std::string& name) {
+        for (size_t i = 0; i < input.mats.textures.size(); ++i)
+            if (input.mats.textures[i].material >= 0 &&
+                MaterialNameMatches(input.mats.textures[i].name, name))
+                return static_cast<int>(i);
+        return -1;
+    };
+
+    // Base materials no mesh uses are registered ahead of every replacement, the order studiomdl
+    // gives them. Their bare names resolve through $cdmaterials.
+    if (input.keepUnusedSkinMaterials)
+        for (const auto& family : input.skinFamilies)
+            for (const CompileInput::SkinReplace& r : family) {
+                if (findBaseTexture(r.from) >= 0) continue;
+
+                const int tex = input.mats.LookupTexture(r.from.c_str(), false);
+                if (input.mats.textures[tex].material < 0)
+                    pulse::diag::Warnf("$texturegroup: no mesh uses material \"%s\", it only stays "
+                                       "in the skin table\n", r.from.c_str());
+                input.mats.UseTextureAsMaterial(tex);
+            }
+
     std::vector<std::vector<std::pair<int, int>>> families; // material -> material
     for (size_t f = 0; f < input.skinFamilies.size(); ++f) {
         std::vector<std::pair<int, int>> pairs;
         for (const CompileInput::SkinReplace& r : input.skinFamilies[f]) {
-            int from = -1;
-            bool relative = true;
-            for (const auto& tex : input.mats.textures) {
-                if (tex.material >= 0 && MaterialNameMatches(tex.name, r.from)) {
-                    from = tex.material;
-                    relative = tex.relative;
-                    break;
-                }
-            }
-            if (from < 0) {
+            int base = findBaseTexture(r.from);
+            if (base < 0 && input.keepUnusedSkinMaterials)
+                base = input.mats.LookupTexture(r.from.c_str(), false);
+            if (base < 0) {
                 if (err)
                     *err = "$texturegroup: set " + std::to_string(f + 1) +
                            " replaces \"" + r.from + "\", which is not a material of "
                            "this model";
                 return false;
             }
+
             // the replacement inherits the relative-path flag of what it
             // replaces, so both resolve against the same cdmaterials rule
-            const int tex = input.mats.LookupTexture(r.to.c_str(), relative);
+            const int from = input.mats.textures[base].material;
+            const int tex = input.mats.LookupTexture(r.to.c_str(), input.mats.textures[base].relative);
             pairs.emplace_back(from, input.mats.UseTextureAsMaterial(tex));
         }
         families.push_back(std::move(pairs));

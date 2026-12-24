@@ -81,7 +81,7 @@ void ApplyDeclareAttachment(ScriptState& c, std::string name) {
 // Appends one $definebone. Shared by both loaders.
 bool ApplyDefineBone(ScriptState& c, int line, cm::ImportBone ib) {
     c.in.importbones.push_back(std::move(ib));
-    if (c.in.importbones.size() > static_cast<size_t>(pulse::limits::kMaxBones))
+    if (c.in.importbones.size() > static_cast<size_t>(pulse::limits::kMaxScriptBones))
         return c.Fail(line, "too many $definebone entries");
     return true;
 }

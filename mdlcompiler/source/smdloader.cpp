@@ -136,12 +136,8 @@ bool GrabNodes(LineReader& r, Source& out, std::string* err) {
     return true;
 }
 
-// ---------------------------------------------------------------------------
-// skeleton: `time N` blocks, each a set of `boneindex px py pz rx ry rz` lines. Positions are
-// scaled; rotations are stored as the raw authored radian Euler. A `time` block need only list
-// changed bones; missing ones inherit the previous frame. Build_Reference then folds the frame-0
-// poses into boneToPose.
-// ---------------------------------------------------------------------------
+// skeleton: `time N` blocks of `boneindex px py pz rx ry rz [sx sy sz]` lines, rotations in radians.
+// A bone missing from a block keeps its previous frame's pose; missing scale numbers mean 1.
 bool GrabAnimation(LineReader& r, float scale, Source& out, std::string* err) {
     const int numbones = out.numbones;
 
@@ -160,8 +156,11 @@ bool GrabAnimation(LineReader& r, float scale, Source& out, std::string* err) {
 
         int index = 0;
         float p0, p1, p2, e0, e1, e2;
-        if (std::sscanf(line->c_str(), "%d %f %f %f %f %f %f", &index, &p0, &p1, &p2, &e0, &e1,
-                        &e2) == 7) {
+        pm::Vector3 boneScale;
+        const int fields = std::sscanf(line->c_str(), "%d %f %f %f %f %f %f %f %f %f", &index, &p0,
+                                       &p1, &p2, &e0, &e1, &e2, &boneScale.x, &boneScale.y,
+                                       &boneScale.z);
+        if (fields >= 7) {
             if (startframe < 0) {
                 if (err) *err = "bone data before the first `time` in skeleton block";
                 return false;
@@ -173,6 +172,7 @@ bool GrabAnimation(LineReader& r, float scale, Source& out, std::string* err) {
             SrcBonePose& pose = frames[curT][index];
             pose.pos = pm::Vector3{p0 * scale, p1 * scale, p2 * scale};
             pose.rot = pm::RadianEuler{e0, e1, e2};
+            pose.scale = fields == 10 ? boneScale : pm::Vector3{1.0f, 1.0f, 1.0f};
             continue;
         }
 

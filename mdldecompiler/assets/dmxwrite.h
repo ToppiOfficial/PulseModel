@@ -27,6 +27,8 @@ struct LodInfo {
     bool usesFacial = false;
     // old material -> replacement, both bare names ($lod replacematerial)
     std::vector<std::pair<std::string, std::string>> materialReplacements;
+    // aliases of the models with no geometry in this LOD ($lod removemodel)
+    std::vector<std::string> removedModels;
 };
 
 // One <name>.dmx in `dir`/meshes per non-blank model, named by the $rendermesh
@@ -43,6 +45,9 @@ std::vector<LodInfo> WriteRenderMeshes(const Mdl& m, const std::string& mdlPath,
 struct AnimPose {
     pm::Vector3 pos{};
     pm::RadianEuler rot{};
+    pm::Vector3 scale{1.0f, 1.0f, 1.0f};
+
+    bool IsScaled() const { return scale.x != 1.0f || scale.y != 1.0f || scale.z != 1.0f; }
 };
 
 // One flex controller's raw value per frame in min..max. Written as SFM keys it: a

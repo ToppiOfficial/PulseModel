@@ -120,6 +120,26 @@ void WriteEyes(Qc& q, const Mdl& m, const std::string& faceMesh) {
         // dmxwrite wrote. It creates its own flexdescs (upper_left, ...), so a
         // model whose lid descs are named otherwise loses the rules fetching them.
         if (g_studiomdl) {
+            std::vector<const EyeballRef*> lidded;
+            for (const EyeballRef& r : eyes)
+                if (slotsOf(lidDesc(r))) lidded.push_back(&r);
+
+            // Mono lids on a single eye: the pair form would give a second eye these lids too.
+            // Stock dmxeyelid has no form for it, `eyeball` is mdlcompiler's.
+            if (!lidStereo && lidded.size() == 1 && !faceMesh.empty()) {
+                const EyeballRef& r = *lidded[0];
+                const float* target = upper ? r.e->uppertarget : r.e->lowertarget;
+                std::string body;
+                for (int i = 0; i < 3; ++i)
+                    body += std::string(" ") + kLidSlot[i] + " \"" + LidDeltaName(type, i) + "\" " +
+                            F(target[i]);
+                blank();
+                q.Line("// one-eyed lid: mdlcompiler only, stock dmxeyelid needs a right and a left eye");
+                q.Line("dmxeyelid " + type + " \"" + faceMesh + "\"" + body + " flexdesc \"" +
+                       pick(descs, lidDesc(r)) + "\" eyeball \"" + r.name + "\"");
+                continue;
+            }
+
             const EyeballRef* side[2] = {nullptr, nullptr}; // [0] left, [1] right
             for (const EyeballRef& r : eyes)
                 if (const int s = r.origin.x < 0.0f ? 1 : 0; !side[s])

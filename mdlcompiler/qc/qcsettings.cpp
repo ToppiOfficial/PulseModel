@@ -160,8 +160,8 @@ bool CmdVtxFormat(QcReader& c, const Token& cmd) {
 bool CmdDx80(QcReader& c, const Token&) { c.in.dx80 = true; return true; }
 
 // $modelbudget { bones <n> materials <n> } - set the compile ceilings for this
-// model. Braces are optional for a single field. The pulselimits.h value is the
-// cap; bones default to 255 and must be raised here to go past it.
+// model. Braces are optional for a single field. The pulselimits.h values are both
+// the defaults and the caps, so a budget only ever lowers a ceiling.
 bool CmdModelBudget(QcReader& c, const Token& cmd) {
     const bool braced = !c.Eof() && !c.Cur().quoted && c.Cur().text == "{";
     if (braced)

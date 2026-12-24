@@ -233,6 +233,7 @@ bool RemoveBones(Source& src, const std::vector<char>& keep, std::string* failed
                 const pm::matrix3x4 local =
                     anc >= 0 ? pm::ConcatTransforms(pm::MatrixInvert(global[anc]), global[i]) : global[i];
                 pm::MatrixAngles(local, out.rot, out.pos);
+                out.scale = frame[i].scale;
             }
             frame = rebuilt;
         }

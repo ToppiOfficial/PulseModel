@@ -42,6 +42,34 @@ static void ConvertAnimation(Ctx& ctx, const src::Source* psource, src::SourceAn
         pm::MatrixAngles(bonematrix, dest[k].rot, dest[k].pos);
         ClipRotations(dest[k].rot);
     }
+
+    const std::vector<src::SrcBonePose>& raw =
+        pSourceAnim->frames[std::clamp(frame, 0, pSourceAnim->numframes - 1)];
+    for (size_t k = 0; k < m.bones.size(); k++) {
+        const int local = psource->boneGlobalToLocal[k];
+        if (local != -1)
+            dest[k].scale = raw[local].scale;
+    }
+}
+
+// Scale lives on the bone itself, so a bone that is not in the model takes its scale with it.
+static void WarnDroppedBoneScale(const Anim& panim, const src::Source& source,
+                                 const src::SourceAnim& clip, int firstFrame) {
+    for (int b = 0; b < source.numbones; b++) {
+        const int global = source.boneLocalToGlobal[b];
+        if (global >= 0 && source.boneGlobalToLocal[global] == b)
+            continue;
+
+        for (int j = 0; j < panim.numframes; j++) {
+            const int frame = std::clamp(firstFrame + j, 0, clip.numframes - 1);
+            if (!IsBoneScaled(clip.frames[frame][b].scale))
+                continue;
+            pulse::diag::Warnf("animation \"%s\": bone \"%s\" is scaled but was collapsed, "
+                               "so its scale is ignored\n",
+                               panim.name.c_str(), source.localBone[b].name.c_str());
+            break;
+        }
+    }
 }
 
 // The compile's own bind pose, in `panim`'s space - what $bindposeanimation
@@ -120,6 +148,7 @@ bool RemapAnimations(Ctx& ctx, std::string* err) {
                              panim.ignorescale ? panim.scale / ctx.in->scale : panim.scale,
                              panim.adjust, panim.rotation, panim.sanim[j]);
         }
+        WarnDroppedBoneScale(panim, *psource, *pSourceAnim, n);
 
         if (overrode)
             PopAnimSrcRealignOverride(ctx, savedRealign);
@@ -206,6 +235,16 @@ static void SetAnimationWeight(Ctx& ctx, const std::vector<WeightList>& lists, A
     }
 }
 
+// The scale that turns `base` into `scale` when multiplied on top of it.
+static Vector3 ScaleRatio(const Vector3& scale, const Vector3& base) {
+    return {base.x != 0.0f ? scale.x / base.x : 1.0f, base.y != 0.0f ? scale.y / base.y : 1.0f,
+            base.z != 0.0f ? scale.z / base.z : 1.0f};
+}
+
+static Vector3 LerpScale(const Vector3& a, const Vector3& b, float s) {
+    return {a.x + (b.x - a.x) * s, a.y + (b.y - a.y) * s, a.z + (b.z - a.z) * s};
+}
+
 // subtractBaseAnimations: create delta animations.
 static bool SubtractBaseAnimations(Ctx& ctx, const Anim& psrc, Anim& pdest, int srcframe,
                             int flags, std::string* err) {
@@ -240,6 +279,7 @@ static bool SubtractBaseAnimations(Ctx& ctx, const Anim& psrc, Anim& pdest, int 
                                              src[k].pos.y - pdest.sanim[j][k].pos.y,
                                              src[k].pos.z - pdest.sanim[j][k].pos.z};
                 }
+                pdest.sanim[j][k].scale = ScaleRatio(pdest.sanim[j][k].scale, src[k].scale);
             }
         }
     }
@@ -639,6 +679,7 @@ bool ProcessAnimations(Ctx& ctx, const std::vector<WeightList>& weightlists, std
                 panim.sanim[j][k].pos = {last.x + scale * delta.x, last.y + scale * delta.y,
                                          last.z + scale * delta.z};
                 panim.sanim[j][k].rot = panim.sanim[0][k].rot;
+                panim.sanim[j][k].scale = panim.sanim[0][k].scale;
             }
             panim.numframes = j + 1;
         }
@@ -797,6 +838,8 @@ bool ProcessAnimations(Ctx& ctx, const std::vector<WeightList>& weightlists, std
                         pm::AngleQuaternion(panim.sanim[j][k].rot, qcur);
                         pm::QuaternionSMAngles(-1.0f, qs, qcur, panim.sanim[j][k].rot);
                         panim.sanim[j][k].pos = VecSub(panim.sanim[j][k].pos, basePos);
+                        panim.sanim[j][k].scale = ScaleRatio(
+                            panim.sanim[j][k].scale, LerpScale(s0[k].scale, s1[k].scale, s));
                     }
                 }
                 break;
@@ -1212,6 +1255,9 @@ bool ProcessAnimations(Ctx& ctx, const std::vector<WeightList>& weightlists, std
                             }
                         }
 
+                        // scale belongs to the whole pose, so a rotation- or position-only copy leaves it
+                        dst.scale = LerpScale(dst.scale, pose[k].scale, std::min(wrot, wpos));
+
                         matrix3x4 bonematrix;
                         pm::AngleMatrix(dst.rot, dst.pos, bonematrix);
                         dstWorld[k] =
@@ -1577,6 +1623,7 @@ bool ProcessAnimations(Ctx& ctx, const std::vector<WeightList>& weightlists, std
             for (size_t k = 0; k < m.bones.size(); k++) {
                 panim.sanim[mm][k].pos = panim.sanim[nn][k].pos;
                 panim.sanim[mm][k].rot = panim.sanim[nn][k].rot;
+                panim.sanim[mm][k].scale = panim.sanim[nn][k].scale;
             }
         }
 

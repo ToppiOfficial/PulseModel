@@ -1396,6 +1396,18 @@ bool WriteAnimationDmx(const Mdl& m, const std::string& path, const std::string&
         idLayer.push_back(q.NewId());
     }
 
+    // scaled bones: one more channel/log/layer triple each
+    std::vector<int> scaledBones;
+    for (int j = 0; j < s.numbones; ++j)
+        if (std::any_of(frames.begin(), frames.end(),
+                        [j](const std::vector<AnimPose>& fr) { return fr[j].IsScaled(); }))
+            scaledBones.push_back(j);
+    for (size_t i = 0; i < scaledBones.size(); ++i) {
+        idChan.push_back(q.NewId());
+        idLog.push_back(q.NewId());
+        idLayer.push_back(q.NewId());
+    }
+
     std::vector<float> times;
     std::vector<int> legacyTimes;
     FrameTimes(frames.size(), fps, times, legacyTimes);
@@ -1477,6 +1489,38 @@ bool WriteAnimationDmx(const Mdl& m, const std::string& path, const std::string&
                 q.QuatArray("values", rot);
             q.End();
         }
+    }
+
+    for (size_t i = 0; i < scaledBones.size(); ++i) {
+        const int bone = scaledBones[i];
+        std::vector<pm::Vector3> values;
+        for (const std::vector<AnimPose>& fr : frames)
+            values.push_back(fr[bone].scale);
+
+        const size_t n = static_cast<size_t>(s.numbones) * 2 + numFlex + i;
+        q.Begin("DmeChannel", idChan[n], boneNames[bone] + "_s");
+        q.Ref("fromElement", Guid{});
+        q.Str("fromAttribute", "");
+        q.Int("fromIndex", 0);
+        q.Ref("toElement", s.idJointXform[bone]);
+        q.Str("toAttribute", "scale");
+        q.Int("toIndex", 0);
+        q.Int("mode", g_formatModel == 1 ? 1 : 3);
+        q.Ref("log", idLog[n]);
+        q.End();
+
+        q.Begin("DmeVector3Log", idLog[n], "log");
+        q.RefArray("layers", {idLayer[n]});
+        q.Bool("usedefaultvalue", false);
+        q.End();
+
+        q.Begin("DmeVector3LogLayer", idLayer[n], "log");
+        if (g_formatModel == 1)
+            q.IntArray("times", legacyTimes);
+        else
+            q.TimeArray("times", times);
+        q.V3Array("values", values);
+        q.End();
     }
 
     for (size_t i = 0; i < numFlex; ++i) {
@@ -2023,6 +2067,10 @@ std::vector<LodInfo> WriteRenderMeshes(const Mdl& m, const std::string& mdlPath,
             for (int j = 0; models && j < parts[i].nummodels; ++j) {
                 if (static_cast<size_t>(j) >= names[i].size() || names[i][j].empty())
                     continue; // blank body
+                if (layout[i][j].count == 0) {
+                    info.removedModels.push_back(names[i][j]);
+                    continue;
+                }
                 const ModelTris& mt = (static_cast<size_t>(i) < tris.size() &&
                                        static_cast<size_t>(j) < tris[i].size())
                                           ? tris[i][j]

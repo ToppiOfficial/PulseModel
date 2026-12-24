@@ -3,6 +3,7 @@
 #include "compile/stages.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -26,6 +27,18 @@ void ResolveAnimBlockPolicy(Ctx& ctx) {
         if (a.numNostallFrames == 0.0f)
             a.numNostallFrames = a.fps * in.preloadTime;
     }
+}
+
+bool IsBoneScaled(const Vector3& scale) {
+    constexpr float kMinDifference = 0.001f;
+    return std::fabs(scale.x - 1.0f) >= kMinDifference ||
+           std::fabs(scale.y - 1.0f) >= kMinDifference ||
+           std::fabs(scale.z - 1.0f) >= kMinDifference;
+}
+
+static int16_t QuantizeScale(float scale) {
+    const float steps = std::round((scale - 1.0f) / STUDIO_ANIM_SCALE_STEP);
+    return static_cast<int16_t>(std::clamp(steps, -32768.0f, 32767.0f));
 }
 
 // ---------------------------------------------------------------------------
@@ -101,6 +114,12 @@ void CompressAnimations(Ctx& ctx) {
 
         panim.anim.assign(panim.numsections, std::vector<AnimChannels>(numbones));
 
+        std::vector<char> scaled(numbones, 0);
+        for (int n = 0; n < panim.numframes; n++)
+            for (int j = 0; j < numbones; j++)
+                if (IsBoneScaled(panim.sanim[n][j].scale))
+                    scaled[j] = 1;
+
         for (int w = 0; w < panim.numsections; w++) {
             int iStartFrame = w * iSectionFrames;
             int iEndFrame = (w + 1) * iSectionFrames;
@@ -119,7 +138,10 @@ void CompressAnimations(Ctx& ctx) {
                 if (panim.weight[j] < 0.001f)
                     continue;
 
-                for (int k = 0; k < 6; k++) {
+                if (scaled[j])
+                    panim.flags |= STUDIO_BONESCALE;
+
+                for (int k = 0; k < (scaled[j] ? 9 : 6); k++) {
                     std::vector<int16_t> value(iEndFrame - iStartFrame + 1);
                     int n;
                     for (n = 0; n <= iEndFrame - iStartFrame; n++) {
@@ -138,6 +160,8 @@ void CompressAnimations(Ctx& ctx) {
                             } else {
                                 value[n] = static_cast<int16_t>((pos[k] - bpos[k]) / pscale[k]);
                             }
+                        } else if (k >= 6) {
+                            value[n] = QuantizeScale((&srcdata.scale.x)[k - 6]);
                         } else {
                             float v;
                             if (panim.flags & STUDIO_DELTA)
@@ -205,6 +229,11 @@ void CompressAnimations(Ctx& ctx) {
         if (panim.numsections == 1)
             panim.sectionframes = 0;
     }
+
+    for (Sequence& seq : m.sequences)
+        for (int a : seq.animIndices)
+            if (a >= 0)
+                seq.flags |= m.anims[a].flags & STUDIO_BONESCALE;
 }
 
 // ---------------------------------------------------------------------------

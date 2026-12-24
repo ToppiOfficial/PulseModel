@@ -261,10 +261,13 @@ int FindKey(const std::vector<int>& times, int t) {
 }
 
 struct SampledChannel {
+    enum class Kind { Position, Orientation, Scale };
+
     int bone = -1;
-    bool isPos = false;
+    Kind kind = Kind::Position;
     std::vector<int> times;
-    const std::vector<dmx::Vector3>* vpos = nullptr;
+    const std::vector<dmx::Vector3>* vpos = nullptr; // position or per-axis scale
+    const std::vector<float>* vuniform = nullptr;    // one scale for all three axes
     const std::vector<dmx::Quaternion>* vrot = nullptr;
 
     // no exact-key early-out - a key hit interpolates with t=0. Interpolate<T>: Vector is `t*b +
@@ -280,6 +283,20 @@ struct SampledChannel {
         pm::Vector3 b = ToV3((*vpos)[k + 1]);
         return {frac * b.x + (1.0f - frac) * a.x, frac * b.y + (1.0f - frac) * a.y,
                 frac * b.z + (1.0f - frac) * a.z};
+    }
+    pm::Vector3 SampleScale(int t, const pm::Vector3& def) const {
+        if (!vuniform) return SamplePos(t, def);
+        if (vuniform->empty()) return def;
+
+        const int k = std::max(FindKey(times, t), 0);
+        float s = (*vuniform)[std::min(k, static_cast<int>(vuniform->size()) - 1)];
+        if (k + 1 < static_cast<int>(vuniform->size()) && k + 1 < static_cast<int>(times.size()) &&
+            t > times[k]) {
+            const float frac =
+                static_cast<float>(t - times[k]) / static_cast<float>(times[k + 1] - times[k]);
+            s = frac * (*vuniform)[k + 1] + (1.0f - frac) * s;
+        }
+        return {s, s, s};
     }
     pm::Quaternion SampleRot(int t, const pm::Quaternion& def) const {
         if (!vrot || vrot->empty()) return def;
@@ -366,13 +383,18 @@ void LoadAnimations(const dmx::Element* animationList, float flScale,
                 ch.bone = it->second;
                 ch.times = ReadTimesTicks(layer);
                 if (*attr == "position") {
-                    ch.isPos = true;
+                    ch.kind = SampledChannel::Kind::Position;
                     ch.vpos = layer->GetVector3Array("values");
                     if (!ch.vpos) continue;
                 } else if (*attr == "orientation") {
-                    ch.isPos = false;
+                    ch.kind = SampledChannel::Kind::Orientation;
                     ch.vrot = DmxQuatArray(layer, "values");
                     if (!ch.vrot) continue;
+                } else if (*attr == "scale") {
+                    ch.kind = SampledChannel::Kind::Scale;
+                    ch.vpos = layer->GetVector3Array("values");
+                    ch.vuniform = layer->GetFloatArray("values");
+                    if (!ch.vpos && !ch.vuniform) continue;
                 } else {
                     continue;
                 }
@@ -383,10 +405,15 @@ void LoadAnimations(const dmx::Element* animationList, float flScale,
         // static defaults from each bone's transform element
         std::vector<pm::Vector3> defPos(boneMap.transforms.size());
         std::vector<pm::Quaternion> defRot(boneMap.transforms.size());
+        std::vector<pm::Vector3> defScale(boneMap.transforms.size());
         for (size_t i = 0; i < boneMap.transforms.size(); ++i) {
             if (auto p = DmxVec3(boneMap.transforms[i], "position")) defPos[i] = ToV3(*p);
             if (auto q = DmxQuat(boneMap.transforms[i], "orientation"))
                 defRot[i] = {q->x, q->y, q->z, q->w};
+
+            const float uniform = boneMap.transforms[i]->GetFloat("scale", 1.0f);
+            defScale[i] = {uniform, uniform, uniform};
+            if (auto s = DmxVec3(boneMap.transforms[i], "scale")) defScale[i] = ToV3(*s);
         }
 
         anim.frames.resize(anim.numframes);
@@ -403,11 +430,19 @@ void LoadAnimations(const dmx::Element* animationList, float flScale,
             // current pose = static values overridden by channel samples
             std::vector<pm::Vector3> pos = defPos;
             std::vector<pm::Quaternion> rot = defRot;
+            std::vector<pm::Vector3> boneScale = defScale;
             for (const SampledChannel& ch : chans) {
-                if (ch.isPos)
+                switch (ch.kind) {
+                case SampledChannel::Kind::Position:
                     pos[ch.bone] = ch.SamplePos(childT, defPos[ch.bone]);
-                else
+                    break;
+                case SampledChannel::Kind::Orientation:
                     rot[ch.bone] = ch.SampleRot(childT, defRot[ch.bone]);
+                    break;
+                case SampledChannel::Kind::Scale:
+                    boneScale[ch.bone] = ch.SampleScale(childT, defScale[ch.bone]);
+                    break;
+                }
             }
 
             anim.frames[frame].resize(out.numbones); // zero-init, defaultRoot stays 0
@@ -418,6 +453,7 @@ void LoadAnimations(const dmx::Element* animationList, float flScale,
                 p.pos.x *= flScale;
                 p.pos.y *= flScale;
                 p.pos.z *= flScale;
+                p.scale = boneScale[i];
             }
         }
 

@@ -262,12 +262,19 @@ int DecompileOne(const std::string& in, const std::string& root, const char* out
         } else {
             q.Line("$lod " + F(lods[l].switchPoint) + " {");
         }
+        const std::vector<std::string>& removed = lods[l].removedModels;
         for (const std::vector<std::string>& part : meshNames)
-            for (const std::string& name : part)
-                if (!name.empty())
-                    // stock matches the source by filename, not by model name
-                    q.Line("    replacemodel \"" + (g_studiomdl ? MeshFile(name) : name) + "\" \"" +
+            for (const std::string& name : part) {
+                if (name.empty()) continue;
+
+                // stock matches the source by filename, not by model name
+                const std::string model = g_studiomdl ? MeshFile(name) : name;
+                if (std::find(removed.begin(), removed.end(), name) != removed.end())
+                    q.Line("    removemodel \"" + model + "\"");
+                else
+                    q.Line("    replacemodel \"" + model + "\" \"" +
                            MeshFile(name + "_lod" + std::to_string(l)) + "\"");
+            }
         for (const auto& r : lods[l].materialReplacements)
             q.Line("    replacematerial \"" + r.first + "\" \"" + r.second + "\"");
 

@@ -318,8 +318,8 @@ struct Bone {
 
 // per-channel RLE data for one bone in one section
 struct AnimChannels {
-    int num[6] = {};
-    std::vector<uint16_t> data[6]; // raw mstudioanimvalue_t words
+    int num[9] = {};               // position, rotation, scale; 3 axes each
+    std::vector<uint16_t> data[9]; // raw mstudioanimvalue_t words
 };
 
 // $weightlist. Entries as authored; the resolved per-global-bone arrays are built by
@@ -1084,9 +1084,8 @@ struct CompileInput {
     bool skipBoneInBBox = false;
 
     // $modelbudget: per-model ceilings, capped at the pulselimits.h values (a
-    // budget above those is rejected at parse time). Bones default to 255 - the
-    // last bone a uint8 weight/RLE index can reach - not the 1024 hard cap.
-    int budgetBones = 255;
+    // budget above those is rejected at parse time).
+    int budgetBones = lim::kMaxBones;
     int budgetMaterials = lim::kMaxSkins;
 
     // $bbox / $cbox, raw script values - no scale or rotation is applied. Unset leaves the writer's
@@ -1276,6 +1275,8 @@ struct CompileInput {
         std::string to;   // its replacement in this family
     };
     std::vector<std::vector<SkinReplace>> skinFamilies;
+    // .qc: a $texturegroup base material no mesh uses stays in the skin table, as in studiomdl
+    bool keepUnusedSkinMaterials = false;
 
     std::vector<std::unique_ptr<source::Source>> sources; // all loaded DMX
     source::MaterialTable mats;

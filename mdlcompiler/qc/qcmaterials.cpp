@@ -370,6 +370,7 @@ bool CmdTextureGroup(QcReader& c, const Token& cmd) {
     if (!WantOpenBrace(c, cmd, cmd.text))
         return false;
 
+    c.in.keepUnusedSkinMaterials = true;
     const bool legacy = !c.Eof() && !c.Cur().quoted && c.Cur().text == "{";
     std::vector<std::string> base;
     bool haveBase = false;

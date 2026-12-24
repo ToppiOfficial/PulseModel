@@ -63,6 +63,7 @@ struct LocalBone {
 struct SrcBonePose {
     Vector3 pos;     // pre-scaled
     RadianEuler rot;
+    Vector3 scale{1.0f, 1.0f, 1.0f};
 };
 
 // "BindPose" (frame 0 = bind transforms) plus one entry per DmeChannelsClip.

@@ -118,6 +118,15 @@ void DecodeRle(const Block& blk, const char* sect, const fm::mstudiobone_t* bone
             d += sizeof(pm::Vector48);
         } else if (e->flags & fm::STUDIO_ANIM_ANIMPOS) {
             posv = blk.At<fm::mstudioanim_valueptr_t>(d, 0);
+            d += sizeof(fm::mstudioanim_valueptr_t);
+        }
+
+        const fm::mstudioanim_valueptr_t* scalev = nullptr;
+        if (e->flags & fm::STUDIO_ANIM_RAWSCALE) {
+            if (const auto* v = blk.At<pm::Vector48>(d, 0))
+                o.scale = v->Get();
+        } else if (e->flags & fm::STUDIO_ANIM_ANIMSCALE) {
+            scalev = blk.At<fm::mstudioanim_valueptr_t>(d, 0);
         }
 
         // A stream value is an offset from the bone's STORED pos/rot in scale
@@ -143,6 +152,13 @@ void DecodeRle(const Block& blk, const char* sect, const fm::mstudiobone_t* bone
                 continue;
             (&o.pos.x)[k] = (delta ? 0.0f : (&b.pos.x)[k]) +
                             ExtractAnimValue(blk, s, local) * (&b.posscale.x)[k];
+        }
+        for (int k = 0; k < 3 && scalev; ++k) {
+            if (!scalev->offset[k])
+                continue;
+            if (const auto* s = blk.At<fm::mstudioanimvalue_t>(scalev, scalev->offset[k]))
+                (&o.scale.x)[k] =
+                    1.0f + ExtractAnimValue(blk, s, local) * fm::STUDIO_ANIM_SCALE_STEP;
         }
 
         if (e->nextoffset == 0)
@@ -599,6 +615,9 @@ struct ClipSource {
                     pm::QuaternionSMAngles(1.0f, qbase, qd, fr[j].rot);
                     fr[j].pos = {fr[j].pos.x + subBase[j].pos.x, fr[j].pos.y + subBase[j].pos.y,
                                  fr[j].pos.z + subBase[j].pos.z};
+                    fr[j].scale = {fr[j].scale.x * subBase[j].scale.x,
+                                   fr[j].scale.y * subBase[j].scale.y,
+                                   fr[j].scale.z * subBase[j].scale.z};
                 }
             }
         }
@@ -675,9 +694,13 @@ void WriteAnimationFiles(const Mdl& m, const std::string& mdlPath, const std::st
             std::fprintf(f, "time %d\n", static_cast<int>(fr));
             for (int j = 0; j < h.numbones; ++j) {
                 const Pose& p = frames[fr][j];
-                std::fprintf(f, "%d %s %s %s %s %s %s\n", j, F(p.pos.x).c_str(), F(p.pos.y).c_str(),
+                std::fprintf(f, "%d %s %s %s %s %s %s", j, F(p.pos.x).c_str(), F(p.pos.y).c_str(),
                              F(p.pos.z).c_str(), F(p.rot.x).c_str(), F(p.rot.y).c_str(),
                              F(p.rot.z).c_str());
+                if (p.IsScaled())
+                    std::fprintf(f, " %s %s %s", F(p.scale.x).c_str(), F(p.scale.y).c_str(),
+                                 F(p.scale.z).c_str());
+                std::fprintf(f, "\n");
             }
         }
         std::fprintf(f, "end\n");
