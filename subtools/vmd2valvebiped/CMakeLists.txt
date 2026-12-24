@@ -2,7 +2,8 @@
 
 # Reads the .mdl and writes the DMX through the decompiler's own code.
 set(DECOMP_DIR "${CMAKE_SOURCE_DIR}/mdldecompiler")
-add_executable(vmd2valvebiped main.cpp "${DECOMP_DIR}/dmxwrite.cpp" "${DECOMP_DIR}/flexrig.cpp")
+add_executable(vmd2valvebiped main.cpp "${DECOMP_DIR}/animwrite.cpp" "${DECOMP_DIR}/dmxwrite.cpp"
+                              "${DECOMP_DIR}/flexrig.cpp")
 target_include_directories(vmd2valvebiped PRIVATE "${DECOMP_DIR}")
 set(SUBTOOLS_DIR "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/subtools")
 set_target_properties(vmd2valvebiped PROPERTIES

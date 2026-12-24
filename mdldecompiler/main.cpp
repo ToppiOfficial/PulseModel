@@ -13,6 +13,7 @@
 // beside the input (its parent), or under -outdir, mirroring a folder's subtree.
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -323,7 +324,7 @@ void WriteHeader(Qc& q, const Mdl& m) {
             m.buf.data(), h.localattachmentindex, h.numlocalattachments)[illumAtt];
         pm::RadianEuler rot;
         pm::Vector3 pos;
-        pm::MatrixAngles(a.local, rot, pos);
+        pm::MatrixAngles(pm::ConcatTransforms(StaticPropUnturn(m), a.local), rot, pos);
         const std::vector<std::string> names = BoneNames(m);
         const std::string bone =
             (a.localbone >= 0 && static_cast<size_t>(a.localbone) < names.size())
@@ -1431,7 +1432,7 @@ void WriteAttachments(Qc& q, const Mdl& m) {
         // file; the baked matrix reproduces the same result without them.
         pm::RadianEuler rot;
         pm::Vector3 pos;
-        pm::MatrixAngles(atts[i].local, rot, pos);
+        pm::MatrixAngles(pm::ConcatTransforms(StaticPropUnturn(m), atts[i].local), rot, pos);
         const std::string bone =
             (atts[i].localbone >= 0 && static_cast<size_t>(atts[i].localbone) < names.size())
                 ? names[atts[i].localbone]
@@ -2170,6 +2171,7 @@ void WriteKeyValues(Qc& q, const Mdl& m) {
 struct WeightLists {
     std::vector<std::pair<std::string, std::vector<float>>> lists;
     bool sawPlain = false; // some sequence kept the untouched all-ones default
+    std::vector<std::string> animLists; // per local animation, "" when it needs none
 
     // "" when the array is that plain default, which needs no command
     std::string NameFor(const std::vector<float>& v) const {
@@ -2199,6 +2201,7 @@ struct WeightLists {
 WeightLists GatherWeightLists(const Mdl& m) {
     WeightLists out;
     const fm::studiohdr_t& h = *m.hdr;
+    out.animLists.resize(static_cast<size_t>(std::max(h.numlocalanim, 0)));
     const fm::mstudioseqdesc_t* seqs =
         m.At<fm::mstudioseqdesc_t>(m.buf.data(), h.localseqindex, h.numlocalseq);
     if (!seqs || std::strcmp(Archetype(m), "general") != 0)
@@ -2226,6 +2229,43 @@ WeightLists GatherWeightLists(const Mdl& m) {
         for (int n = 2; out.HasName(name); ++n)
             name = base + "_" + std::to_string(n);
         out.lists.emplace_back(std::move(name), std::move(v));
+    }
+
+    // A sequence stores the highest weight of its animations, so an animation's own weights are the
+    // lowest of the sequences that play it.
+    if (out.DefaultApplies())
+        return out;
+    std::vector<std::vector<float>> animWeights(out.animLists.size());
+    for (int i = 0; i < h.numlocalseq; ++i) {
+        const int count = std::max(seqs[i].groupsize[0], 1) * std::max(seqs[i].groupsize[1], 1);
+        const int16_t* grid = m.At<int16_t>(&seqs[i], seqs[i].animindexindex, count);
+        const float* w = m.At<float>(&seqs[i], seqs[i].weightlistindex, h.numbones);
+        if ((seqs[i].flags & fm::STUDIO_OVERRIDE) || !grid || !w)
+            continue;
+
+        for (int k = 0; k < count; ++k) {
+            if (grid[k] < 0 || grid[k] >= h.numlocalanim)
+                continue;
+            std::vector<float>& own = animWeights[grid[k]];
+            if (own.empty())
+                own.assign(w, w + h.numbones);
+            for (int b = 0; b < h.numbones; ++b)
+                own[b] = std::min(own[b], w[b]);
+        }
+    }
+    for (size_t i = 0; i < animWeights.size(); ++i) {
+        std::vector<float>& own = animWeights[i];
+        if (std::all_of(own.begin(), own.end(), [](float f) { return f == 1.0f; }))
+            continue;
+
+        out.animLists[i] = out.NameFor(own);
+        if (!out.animLists[i].empty())
+            continue;
+        std::string name = "weights_anim_" + std::to_string(i);
+        while (out.HasName(name))
+            name += "_";
+        out.animLists[i] = name;
+        out.lists.emplace_back(std::move(name), std::move(own));
     }
     return out;
 }
@@ -2491,6 +2531,7 @@ void WriteAnimations(Qc& q, const Mdl& m) {
         return;
     const std::vector<AnimRef> refs = AnimRefs(m);
     const int base = SubtractBase(m, refs);
+    const WeightLists weights = GatherWeightLists(m);
 
     std::vector<std::string> lines;
     bool prevBlock = false; // a { } body gets a blank line either side
@@ -2511,7 +2552,9 @@ void WriteAnimations(Qc& q, const Mdl& m) {
             "$animation \"" + refs[i].name + "\" \"" + AnimFile(refs[i].name) + "\" ";
         const std::string frames = "  // " + std::to_string(a[i].numframes) + " frames";
         // more than one option takes the { } body - one per line, editable
-        const std::vector<std::string> opts = AnimOptions(m, a[i], SubtractNameFor(refs, base, i));
+        std::vector<std::string> opts = AnimOptions(m, a[i], SubtractNameFor(refs, base, i));
+        if (!weights.animLists[i].empty())
+            opts.push_back("weightlist \"" + weights.animLists[i] + "\"");
         const bool block = opts.size() > 1;
         if (!lines.empty() && (block || prevBlock))
             lines.push_back("");
@@ -2641,9 +2684,8 @@ void WriteSequences(Qc& q, const Mdl& m) {
             for (const std::string& o :
                  AnimOptions(m, anims[anim0], SubtractNameFor(animRefs, subBase, anim0)))
                 opt(o);
-        const float lastframe = (anims && anim0 >= 0 && anim0 < h.numlocalanim)
-                                    ? static_cast<float>(anims[anim0].numframes - 1)
-                                    : 0.0f;
+        const int numframes =
+            (anims && anim0 >= 0 && anim0 < h.numlocalanim) ? anims[anim0].numframes : 1;
 
         const char* act = m.Str(&s, s.szactivitynameindex);
         if (*act)
@@ -2705,17 +2747,15 @@ void WriteSequences(Qc& q, const Mdl& m) {
             if (al[k].flags & fm::STUDIO_AL_POSE)
                 tail += " poseparameter \"" + pick(poses, al[k].iPose) + "\"";
             const std::string target = "\"" + pick(labels, al[k].iSequence) + "\"";
-            const bool ramp = al[k].start || al[k].peak || al[k].tail || al[k].end;
+            const std::array<float, 4> range = LayerRange(al[k], numframes);
+            const bool ramp = range[0] || range[1] || range[2] || range[3];
             // addlayer is the no-ramp form and takes nothing but `local`
             if (!ramp && (al[k].flags & ~fm::STUDIO_AL_LOCAL) == 0) {
                 opt("addlayer " + target + tail);
                 continue;
             }
-            // a pose-driven layer keeps raw pose units; everything else is a
-            // cycle fraction of this sequence's first animation
-            const float sc = (al[k].flags & fm::STUDIO_AL_POSE) ? 1.0f : lastframe;
-            opt("blendlayer " + target + " " + F(al[k].start * sc) + " " + F(al[k].peak * sc) +
-                " " + F(al[k].tail * sc) + " " + F(al[k].end * sc) + tail);
+            opt("blendlayer " + target + " " + F(range[0]) + " " + F(range[1]) + " " +
+                F(range[2]) + " " + F(range[3]) + tail);
         }
 
         const fm::mstudioiklock_t* locks =
@@ -2731,7 +2771,7 @@ void WriteSequences(Qc& q, const Mdl& m) {
                     ? "\"" + std::string(m.Str(&ev[k], ev[k].szeventindex)) + "\""
                     : std::to_string(ev[k].event);
             std::string line = "event " + id + " " +
-                               std::to_string(std::lround(ev[k].cycle * lastframe));
+                               std::to_string(CycleFrame(ev[k].cycle, numframes));
             const std::string o(ev[k].options, strnlen(ev[k].options, sizeof ev[k].options));
             if (!o.empty())
                 line += " \"" + o + "\"";
@@ -2767,14 +2807,10 @@ void WriteSequences(Qc& q, const Mdl& m) {
                     "\" \"" + to + "\"");
         }
 
-        // a weightlist rides on blend animation 0, which is where the sequence's
-        // own array came from
-        const float* w = m.At<float>(&s, s.weightlistindex, h.numbones);
-        if (w && !weights.DefaultApplies()) {
-            const std::string wl = weights.NameFor(std::vector<float>(w, w + h.numbones));
-            if (!wl.empty())
-                opt("weightlist \"" + wl + "\"");
-        }
+        // a named animation carries its own weightlist; here it would only reach blend animation 0
+        if (anim0 >= 0 && anim0 < h.numlocalanim && animRefs[anim0].implied &&
+            !weights.animLists[anim0].empty())
+            opt("weightlist \"" + weights.animLists[anim0] + "\"");
 
         q.Line("}");
     }

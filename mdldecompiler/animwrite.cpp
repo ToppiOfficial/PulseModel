@@ -556,13 +556,62 @@ struct ClipSource {
             std::vector<std::vector<Pose>> f;
             if (DecodeAnim(m, descs[baseIndex], bones, h.numbones, local, ext, blocks,
                            h.numanimblocks, f) &&
-                !f.empty())
+                !f.empty()) {
+                YawUndrivenRoots(baseIndex, f);
                 realBase = f[0];
+            }
         }
     }
 
     bool Valid() const {
         return descs && bones && m.hdr->numlocalanim > 0 && m.hdr->numbones > 0;
+    }
+
+    // A root bone at weight 0 in every sequence that plays the clip has no data in the file, so it
+    // decodes to the bind pose without the compile yaw. Its source stood in the yawed rest pose.
+    void YawUndrivenRoots(int clip, std::vector<std::vector<Pose>>& frames) const {
+        const fm::studiohdr_t& h = *m.hdr;
+        if ((descs[clip].flags & fm::STUDIO_DELTA) || (h.flags & fm::STUDIOHDR_FLAGS_STATIC_PROP))
+            return;
+
+        std::vector<char> driven(static_cast<size_t>(h.numbones), 0);
+        bool played = false;
+        const auto* seqs = m.At<fm::mstudioseqdesc_t>(m.buf.data(), h.localseqindex, h.numlocalseq);
+        for (int i = 0; seqs && i < h.numlocalseq; ++i) {
+            const int count = std::max(seqs[i].groupsize[0], 1) * std::max(seqs[i].groupsize[1], 1);
+            const int16_t* grid = m.At<int16_t>(&seqs[i], seqs[i].animindexindex, count);
+            const float* weight = m.At<float>(&seqs[i], seqs[i].weightlistindex, h.numbones);
+            if ((seqs[i].flags & fm::STUDIO_OVERRIDE) || !grid || !weight ||
+                std::find(grid, grid + count, clip) == grid + count)
+                continue;
+
+            played = true;
+            for (int j = 0; j < h.numbones; ++j)
+                if (weight[j] > 0.0f)
+                    driven[j] = 1;
+        }
+        if (!played)
+            return;
+
+        const pm::matrix3x4 yaw = pm::MatrixInvert(unrotate);
+        for (int j = 0; j < h.numbones; ++j) {
+            const pm::Vector3& pos = bones[j].pos;
+            const pm::RadianEuler& rot = bones[j].rot;
+            const bool atBind = std::all_of(frames.begin(), frames.end(), [&](const auto& fr) {
+                const Pose& p = fr[j];
+                return p.pos.x == pos.x && p.pos.y == pos.y && p.pos.z == pos.z &&
+                       p.rot.x == rot.x && p.rot.y == rot.y && p.rot.z == rot.z;
+            });
+            if (bones[j].parent >= 0 || driven[j] || !atBind)
+                continue;
+
+            pm::matrix3x4 rest;
+            pm::AngleMatrix(rot, pos, rest);
+            Pose yawed;
+            pm::MatrixAngles(pm::ConcatTransforms(yaw, rest), yawed.rot, yawed.pos);
+            for (std::vector<Pose>& fr : frames)
+                fr[j] = yawed;
+        }
     }
 
     void UnyawRoots(std::vector<Pose>& fr) const {
@@ -581,6 +630,7 @@ struct ClipSource {
         const fm::mstudioanimdesc_t& a = descs[i];
         if (!DecodeAnim(m, a, bones, h.numbones, local, ext, blocks, h.numanimblocks, frames))
             return false;
+        YawUndrivenRoots(i, frames);
 
         // Undo SubtractBaseAnimations. The script writes `subtract`, which the
         // compiler runs with STUDIO_POST - so the delta is base^-1 * pose and
@@ -664,6 +714,7 @@ bool FirstClipPose(const Mdl& m, const std::string& mdlPath, std::vector<AnimPos
                         h.numanimblocks, frames) ||
             frames.empty())
             return false;
+        src.YawUndrivenRoots(i, frames);
         pose = frames[0];
         return true;
     }

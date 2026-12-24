@@ -4,6 +4,7 @@
 #define MDLDECOMPILER_MDLFILE_H
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -122,6 +123,33 @@ inline std::string F(float v) {
             s.pop_back();
     }
     return (s == "-0") ? "0" : s;
+}
+
+// The frame behind a stored cycle fraction. A one-frame clip only has frame 0, which stock
+// studiomdl stores as NaN (0 / 0).
+inline long CycleFrame(float cycle, int numframes) {
+    return numframes > 1 ? std::lround(cycle * static_cast<float>(numframes - 1)) : 0;
+}
+
+// One ramp frame of a layer. mdlcompiler stores a one-frame clip over a span of 1. Stock
+// studiomdl divides by 0 there: frame 0 is NaN, and any other frame is infinite with its
+// number lost, so it reads back as 1.
+inline float LayerFrame(float cycle, int numframes) {
+    if (std::isnan(cycle))
+        return 0.0f;
+    if (std::isinf(cycle))
+        return cycle > 0.0f ? 1.0f : -1.0f;
+    return cycle * static_cast<float>(std::max(numframes - 1, 1));
+}
+
+// A layer's start, peak, tail and end as a script writes them: raw pose units when a pose
+// parameter drives it, else frames of the sequence's first animation.
+inline std::array<float, 4> LayerRange(const fm::mstudioautolayer_t& layer, int numframes) {
+    std::array<float, 4> range{layer.start, layer.peak, layer.tail, layer.end};
+    if (!(layer.flags & fm::STUDIO_AL_POSE))
+        for (float& value : range)
+            value = LayerFrame(value, numframes);
+    return range;
 }
 
 inline std::string V3(const pm::Vector3& v) {
@@ -397,7 +425,6 @@ inline std::vector<std::string> IkRules(const Mdl& m, const fm::mstudioanimdesc_
         return {};
     const std::vector<std::string> chains = IkChainNames(m);
     const std::vector<std::string> boneNames = BoneNames(m);
-    const float lastframe = static_cast<float>(a.numframes - 1);
     auto pick = [](const std::vector<std::string>& v, int i) {
         return (i >= 0 && static_cast<size_t>(i) < v.size()) ? v[i] : std::string();
     };
@@ -423,11 +450,11 @@ inline std::vector<std::string> IkRules(const Mdl& m, const fm::mstudioanimdesc_
         // -1 is the "never set" the parser starts from; it survives as a
         // negative cycle
         if (r.contact >= 0.0f)
-            line += " contact " + std::to_string(std::lround(r.contact * lastframe));
-        line += " range " + std::to_string(std::lround(r.start * lastframe)) + " " +
-                std::to_string(std::lround(r.peak * lastframe)) + " " +
-                std::to_string(std::lround(r.tail * lastframe)) + " " +
-                std::to_string(std::lround(r.end * lastframe));
+            line += " contact " + std::to_string(CycleFrame(r.contact, a.numframes));
+        line += " range " + std::to_string(CycleFrame(r.start, a.numframes)) + " " +
+                std::to_string(CycleFrame(r.peak, a.numframes)) + " " +
+                std::to_string(CycleFrame(r.tail, a.numframes)) + " " +
+                std::to_string(CycleFrame(r.end, a.numframes));
         // A delta clip's touch error re-bakes against anims[0], so it round-trips
         // only when that base holds the grip pose. RecoverIkBase finds it and
         // ships it as a_bindpose (see Mdl::ikRecovered); the rule itself stays a
@@ -588,6 +615,19 @@ inline std::set<int> LidDescs(const Mdl& m) {
         }
     }
     return lids;
+}
+
+// The compiler bakes its 90 degree yaw into a $staticprop's vertices, attachments and hull instead of
+// its animation. This takes the baked data back to the source's space; identity for other models.
+inline pm::matrix3x4 StaticPropUnturn(const Mdl& m) {
+    pm::matrix3x4 unturn;
+    if (m.hdr->flags & fm::STUDIOHDR_FLAGS_STATIC_PROP) {
+        unturn.m[0][0] = 0.0f;
+        unturn.m[0][1] = 1.0f;
+        unturn.m[1][0] = -1.0f;
+        unturn.m[1][1] = 0.0f;
+    }
+    return unturn;
 }
 
 // $upaxis Y detection: the compiler bakes eyeball->up through g_defaultrotation
