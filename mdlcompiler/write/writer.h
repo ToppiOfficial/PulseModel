@@ -16,7 +16,7 @@
 namespace pulse::writer {
 
 // Deferred console report lines for the .vtx (the .mdl/.vvd equivalents stay
-// private to writemdl.cpp). BuildVtx fills this while it lays the file out;
+// private to mdlbuffer.h). BuildVtx fills this while it lays the file out;
 // WriteModelFiles prints it under the "writing <path>:" header, because the
 // output path is not resolved until save time.
 extern std::vector<std::string> g_vtxReport;

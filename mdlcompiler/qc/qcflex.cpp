@@ -463,7 +463,7 @@ bool CmdRenameMorph(QcReader& c, const Token& cmd) {
 
 // $flexcullmethod <name> - how hard the flex tables are pruned once everything
 // is registered. Replaces studiomdl's -cullmorphs and -cullflex launch options,
-// which are both folded into "aggressive". See CullFlex() in compile.cpp.
+// which are both folded into "aggressive". See CullFlex() in flex.cpp.
 bool CmdFlexCullMethod(QcReader& c, const Token& cmd) {
     std::string m;
     if (!c.WantOption("a cull method name", cmd, m))

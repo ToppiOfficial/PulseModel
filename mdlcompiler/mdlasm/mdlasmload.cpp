@@ -191,7 +191,7 @@ std::string WithoutExtension(const std::string& path) {
     return path;
 }
 
-// As compile.cpp MaterialNameMatches: the stored name's base name against `name` without its extension.
+// As attachments.cpp MaterialNameMatches: the stored name's base name against `name` without its extension.
 bool MaterialBaseMatches(const std::string& stored, const std::string& name) {
     const size_t slash = stored.find_last_of("/\\");
     const std::string base = slash == std::string::npos ? stored : stored.substr(slash + 1);
@@ -784,7 +784,7 @@ bool Face(Load& l) {
     return true;
 }
 
-// `$setflex` in list order; the bake itself is the .qc one (compile.cpp ApplyBindPoseBake).
+// `$setflex` in list order; the bake itself is the .qc one (bindpose.cpp ApplyBindPoseBake).
 bool SetFlexes(Load& l) {
     ScriptState& c = l.c;
     for (const md::SetFlexNode& node : l.d.setFlexes) {
@@ -832,7 +832,7 @@ std::unique_ptr<source::Source> PosedSource(const md::SetBindPoseNode& node, flo
     return pose;
 }
 
-// `$setbindpose`; the bake itself is the .qc one (compile.cpp ApplyBindPoseBake). A hand pose is held apart from
+// `$setbindpose`; the bake itself is the .qc one (bindpose.cpp ApplyBindPoseBake). A hand pose is held apart from
 // the loaded sources, so no other pass reads it.
 bool SetBindPoses(Load& l) {
     ScriptState& c = l.c;

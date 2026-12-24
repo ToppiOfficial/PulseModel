@@ -496,7 +496,7 @@ struct LinearMove {
 
 // $animationcullmethod: which $animations are dropped before the pipeline runs. Replaces stock
 // studiomdl's -cullanims launch option, whose cull is what Aggressive does. See CullAnimations in
-// compile.cpp.
+// sequences.cpp.
 //
 // Only animations are ever removed - a cull never drops a sequence, and a
 // sequence whose animations all survive is bit-identical to an unculled build.
@@ -599,7 +599,7 @@ struct Sequence {
 
 // $flexcullmethod: how hard the flex tables are pruned after registration. Replaces stock
 // studiomdl's -cullmorphs / -cullflex launch options, which are both folded into Aggressive. See
-// CullFlex in compile.cpp.
+// CullFlex in flex.cpp.
 //
 // Aggressive is reachability-based, and a morph is only reachable through a
 // flex rule: a model whose delta states carry no rig (no $datamodelflexes, no

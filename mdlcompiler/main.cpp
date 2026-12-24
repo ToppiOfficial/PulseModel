@@ -1,7 +1,7 @@
 // mdlcompiler - Source engine model compiler (.mdl/.vvd/.vtx/.phy).
 //
 // Usage:
-//   mdlcompiler <file.pulseqc> [-game <dir>] [-pause]
+//   mdlcompiler <file.qc|file.mdlasm> [-game <dir>] [-pause]
 //   mdlcompiler -renamemdl <file.mdl> <new $modelname> [-game <dir>] [-move]
 
 #include <cctype>
@@ -199,7 +199,7 @@ static int RunCompile(int argc, char** argv, const ApiCall* api = nullptr) {
                 return Fail("bad option", "-modelname needs a model path");
             modelname = argv[++i];
         } else if (std::strcmp(argv[i], "-defvar") == 0) {
-            // a .pulseqc $definevariable, set from the launch line and pinned
+            // a .qc $definevariable, set from the launch line and pinned
             if (i + 2 >= argc)
                 return Fail("bad option", "-defvar needs two arguments: <name> <value>");
             defvars.emplace_back(argv[i + 1], argv[i + 2]);

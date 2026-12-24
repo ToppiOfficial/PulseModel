@@ -13,7 +13,7 @@ namespace mdldecompiler {
 // -smdanimation writes the clips as SMD instead of DMX.
 void SetAnimFormat(bool smd);
 
-// ".dmx" or ".smd" - what the .pulseqc has to name.
+// ".dmx" or ".smd" - what the .qc has to name.
 const char* AnimExt();
 
 // Detect and store the IK base-pose recovery (see Mdl::ikRecovered). Call once
@@ -21,7 +21,7 @@ const char* AnimExt();
 void ComputeIkBaseRecovery(Mdl& m, const std::string& mdlPath);
 
 // One anims/<name>.<ext> per local animation that carries data, named by the
-// AnimRefs() alias the .pulseqc writes. `mdlPath` locates a sibling .ani for
+// AnimRefs() alias the .qc writes. `mdlPath` locates a sibling .ani for
 // demand-loaded clips. Reports what it wrote and never fails the decompile.
 void WriteAnimationFiles(const Mdl& m, const std::string& mdlPath, const std::string& dir);
 

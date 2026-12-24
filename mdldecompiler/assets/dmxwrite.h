@@ -33,7 +33,7 @@ struct LodInfo {
 // alias WriteBodyParts handed out - names[bodypart][model], "" for a blank body.
 // Lower LODs land beside it as <name>_lod<n>.dmx. `mdlPath` locates the sibling
 // .vvd/.vtx. Returns one entry per LOD (empty when the meshes could not be
-// read); never fails the decompile - the .pulseqc stands on its own.
+// read); never fails the decompile - the .qc stands on its own.
 std::vector<LodInfo> WriteRenderMeshes(const Mdl& m, const std::string& mdlPath,
                                        const std::string& dir,
                                        const std::vector<std::vector<std::string>>& names,
@@ -73,7 +73,7 @@ struct PhysicsMeshInfo {
 
 // `dir`/meshes/<name>.dmx: every convex hull in the sibling .phy, back in model
 // space and rigged to the bone it drives, so a perjoint reimport rebuilds the
-// same bodies. Never fails the decompile - the .pulseqc stands on its own.
+// same bodies. Never fails the decompile - the .qc stands on its own.
 PhysicsMeshInfo WritePhysicsMesh(const Mdl& m, const std::string& mdlPath,
                                  const std::string& dir, const std::string& name);
 

@@ -69,7 +69,7 @@ static bool RotationFromXZ(const pm::Vector3& x, const pm::Vector3& z, pm::matri
 //
 // The three selector clauses repeat and replace stock studiomdl's separate $attachmentbyverts: they
 // average the position of every vertex they match, origin becomes an offset from that average, and
-// a bone-less attachment takes the bone those vertices weight to most (compile.cpp,
+// a bone-less attachment takes the bone those vertices weight to most (attachments.cpp,
 // GenerateVertexAveragedAttachments).
 bool CmdAttachment(QcReader& c, const Token& cmd) {
     QcReader::PendingAttachment a;

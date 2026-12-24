@@ -27,7 +27,7 @@ add_executable(mdlcompiler
 target_include_directories(mdlcompiler PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 # Each tool owns its own version; there is no project-wide one.
-set(TOOL_VERSION 1.89.6)
+set(TOOL_VERSION 1.89.7)
 string(REPLACE "." "," TOOL_VERSION_COMMA "${TOOL_VERSION}")
 target_compile_definitions(mdlcompiler PRIVATE PULSEMODEL_VERSION="${TOOL_VERSION}")
 

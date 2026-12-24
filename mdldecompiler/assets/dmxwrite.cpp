@@ -45,7 +45,7 @@ using pulse::dmx::Guid;
 using pulse::dmx::IsNull;
 
 // %.9g round-trips a float exactly, so recompiling what we write reproduces the
-// vertex bit for bit. F()'s %.6f is for a human reading a .pulseqc, not for this.
+// vertex bit for bit. F()'s %.6f is for a human reading a .qc, not for this.
 std::string G(float v) {
     char b[32];
     std::snprintf(b, sizeof b, "%.9g", v);
@@ -622,7 +622,7 @@ void WriteSkel(Dmx& q, const Mdl& m, const Skel& s, const std::string& name,
     }
 
     // Joints go out in the space the .mdl stores them in, unrotated: the bind
-    // pose the compiler ends up with is the $definebone the .pulseqc carries,
+    // pose the compiler ends up with is the $definebone the .qc carries,
     // and vertices are already in that same model space. Pre-applying an
     // inverse g_defaultrotation here only tips the whole model 90 degrees.
     for (int i = 0; i < s.numbones; ++i) {
@@ -965,7 +965,7 @@ void WriteOne(const Mdl& m, const std::string& path, const std::string& meshName
     }
     // Stock QC never embeds the rig: the DMX carries only the per-delta controls
     // that trigger the stereo split, and every controller/rule is written in the
-    // script. Only .pulseqc embeds the full rig for the combination operator.
+    // script. Only -newcommands embeds the full rig for the combination operator.
     const bool embedRig = !rig.empty() && !g_studiomdl;
     const size_t numControl = embedRig ? rig.controls.size() : deltaOrder.size();
     std::vector<Guid> idDelta, idControl, idDom;

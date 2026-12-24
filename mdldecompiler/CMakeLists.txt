@@ -11,7 +11,7 @@ target_link_libraries(pulse_decompile PUBLIC pulse_libs pulse_math pulse_dmx)
 add_executable(mdldecompiler main.cpp apianimation.cpp goldsrc.cpp
     qc/qcwritemodel.cpp qc/qcwritebones.cpp qc/qcwritephysics.cpp qc/qcwriteflex.cpp qc/qcwriteanim.cpp)
 # Each tool owns its own version; there is no project-wide one.
-set(TOOL_VERSION 0.22.5)
+set(TOOL_VERSION 0.22.6)
 string(REPLACE "." "," TOOL_VERSION_COMMA "${TOOL_VERSION}")
 target_compile_definitions(mdldecompiler PRIVATE PULSEMODEL_VERSION="${TOOL_VERSION}")
 

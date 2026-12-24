@@ -1,6 +1,6 @@
 // mdlasmdoc.h - the decoded contents of an .mdlasm model assembly.
 //
-// Mirrors what the Model Assembler saves (Studio libs/modeleditor/document.h). Only compiler-facing
+// Mirrors what the Model Assembler saves (Studio modeleditor/document.h). Only compiler-facing
 // fields are kept; editor-only values are read and dropped. Values are in the space the .qc commands
 // read them in, except where a field says otherwise.
 
@@ -119,7 +119,7 @@ struct SourceFile
 };
 
 // Auto follows the DMX up axis (rotationSet false in the compiler). Angles is `$transformmodel angles`
-// and the rest are `$upaxis`; z and -z are the same rotation, so only one exists (qcloader.cpp:5007-5092).
+// and the rest are `$upaxis`; z and -z are the same rotation, so only one exists (qcsettings.cpp CmdUpAxis).
 enum class RotationMode : std::uint32_t { Auto, Angles, UpX, UpNegX, UpY, UpNegY, UpZ };
 
 enum class ModelRenderPass : std::uint32_t { None, Opaque, MostlyOpaque };

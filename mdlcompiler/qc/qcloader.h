@@ -1,7 +1,6 @@
 // qcloader.h - PulseMDL
 //
-// keyvalues1 compile-script front end, and the only one. Reads `.pulseqc` (and
-// `.qc`, which is accepted as the same format) into compile::CompileInput.
+// The .qc front end: reads a keyvalues1 compile script into compile::CompileInput.
 //
 // Commands are removed, renamed and changed from stock QC; the supported set
 // is the kCommands table in qcloader.cpp. An unrecognized `$command` is a

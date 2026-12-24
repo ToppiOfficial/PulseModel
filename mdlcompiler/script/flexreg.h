@@ -5,7 +5,7 @@
 //
 //   1. every body's source contributes its delta states (morphs -> flexkeys),
 //      plus the imported flex rig - a render mesh carries morphs only, and the
-//      rig behind them comes from `.pulseqc`'s $datamodelflexes;
+//      rig behind them comes from the `.qc`'s $datamodelflexes;
 //   2. the script-authored ManualFlex block from $flexcontroller /
 //      $flexlocalvar / $flexrule / $flexcorrective.
 //

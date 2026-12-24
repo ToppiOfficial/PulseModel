@@ -264,7 +264,7 @@ struct Source {
     int keyStartIndex = 0;              // first global flexkey of this source
     bool combinationRegistered = false; // AddCombination equivalent ran once
 
-    // ---- filled by the compile stage (compile.cpp) ----
+    // ---- filled by the compile stage (compile/) ----
     bool isActiveModel = false; // referenced by a bodygroup (has render mesh)
     std::vector<int> boneflags; // per local bone
     std::vector<int> boneref;   // per local bone (flags unioned up the parents)

@@ -538,7 +538,7 @@ struct ClipSource {
         if (!Valid())
             return;
 
-        // A delta clip is stored already subtracted, but the .pulseqc rebuilds it
+        // A delta clip is stored already subtracted, but the .qc rebuilds it
         // with `subtract "<base>" 0` - so the SMD has to carry the pose BEFORE the
         // subtraction or the compiler takes it out twice. Decode the base once up
         // front to put it back; where the file has no clip that can serve, the bind
@@ -692,7 +692,7 @@ void WriteAnimationFiles(const Mdl& m, const std::string& mdlPath, const std::st
     if (NeedsBindPoseAnim(m, src.baseIndex)) {
         std::vector<std::vector<Pose>> one{src.bindPose};
         src.UnyawRoots(one[0]);
-        if (emit(BindPoseName(refs), one, 30)) // the fps the .pulseqc writes for it
+        if (emit(BindPoseName(refs), one, 30)) // the fps the .qc writes for it
             ++written;
     }
     for (int i = 0; i < h.numlocalanim; ++i) {

@@ -187,7 +187,7 @@ struct Expr {
 // RPN op stream -> the infix text a flex rule takes. For stock QC (allowCombo) the
 // combination ops are expanded to the min/max arithmetic the engine evaluates them
 // to: COMBO as a product, DOMINATE as * (1 - product), 2-way/n-way/eyelid to their
-// remap. Off for .pulseqc, where they import via the DMX rig ($datamodelflexes).
+// remap. Off for -newcommands, where they import via the DMX rig ($datamodelflexes).
 static bool RebuildExpr(const fm::mstudioflexop_t* ops, int n, const std::vector<std::string>& ctrls,
                  const std::vector<std::string>& descs, std::string& out, bool allowCombo,
                  const fm::mstudioflexcontroller_t* fc, int nfc) {
@@ -350,7 +350,7 @@ void WriteFlexes(Qc& q, const Mdl& m, const FlexRig& rig, const std::string& fac
     // rules it rebuilds are imported rather than written out again here.
     // Stock QC never imports the DMX combination operator: it writes noautodmxrules
     // plus explicit controllers/rules (eyelid and 2-way spelled as min/max). Only
-    // .pulseqc imports via $datamodelflexes.
+    // -newcommands imports via $datamodelflexes.
     const bool importRig = !rig.empty() && !faceMesh.empty() && !g_studiomdl;
     if (importRig) {
         q.Blank();

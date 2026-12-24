@@ -17,7 +17,7 @@ namespace pulse::loader::detail {
 // ---------------------------------------------------------------------------
 // $animation / $sequence
 //
-// Unlike the rest of .pulseqc, these two keep studiomdl's exact authoring
+// Unlike the other commands, these two keep studiomdl's exact authoring
 // shape: $animation declares a named clip, $sequence
 // references clips by name - or names a file inline, loaded as an implied
 // "@<seq>" animation - and carries the playback options. Every option that maps
@@ -1182,7 +1182,7 @@ bool CmdCalcTransitions(QcReader& c, const Token&) {
 
 // $animationcullmethod <name> - which $animations survive to the .mdl. Replaces
 // studiomdl's -cullanims launch option, whose cull is "aggressive". Never
-// removes anything but an animation. See CullAnimations() in compile.cpp.
+// removes anything but an animation. See CullAnimations() in sequences.cpp.
 bool CmdAnimationCullMethod(QcReader& c, const Token& cmd) {
     std::string m;
     if (!c.WantOption("a cull method name", cmd, m))

@@ -1,6 +1,6 @@
 // mdlasmprefab.h - Assembly prefabs: the nodes of other .mdlasm / .mdlasm_prefab files merged into a document.
 //
-// Mirrors Studio's libs/modeleditor/src/assembly.cpp, so the compiled model is what the Model Assembler previews:
+// Mirrors Studio's modeleditor/src/assembly.cpp, so the compiled model is what the Model Assembler previews:
 // - Enabled Assembly prefabs merge in Outliner order; a prefab in a band imports only that band's category, one in the
 //   Prefabs band imports every category.
 // - A band prefab's nodes take its row's spot among the local nodes. A Prefabs band one puts its nodes before or after

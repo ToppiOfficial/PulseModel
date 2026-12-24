@@ -1,5 +1,5 @@
 // mdlasmanim.cpp - the Animation Graph of a model assembly, turned into animations, sequences, weight lists and
-// pose parameters. A copy of Studio's libs/modeleditor/src/animgraph.cpp emit (the Studio preview runs the same
+// pose parameters. A copy of Studio's modeleditor/src/animgraph.cpp emit (the Studio preview runs the same
 // code), so the graph means the same thing in the editor and here.
 
 #include "mdlasm/mdlasmanim.h"
@@ -15,7 +15,7 @@ namespace pulse::mdlasm {
 namespace {
 
 
-// Animation and sequence flags as the compiler reads them (qcloader.cpp:46-71).
+// Animation and sequence flags as the compiler reads them (studioflags.h).
 constexpr int kLooping = 0x0001;
 constexpr int kSnap = 0x0002;
 constexpr int kDelta = 0x0004;
