@@ -17,7 +17,7 @@
 namespace pulse::loader::detail {
 
 // Sets the output name, extension stripped. Shared by both loaders.
-bool ApplyModelName(Ctx& c, int line, const std::string& name) {
+bool ApplyModelName(ScriptState& c, int line, const std::string& name) {
     c.in.outname = StripExtension(name);
     if (c.in.outname.empty())
         return c.Fail(line, "$modelname is empty");
@@ -26,7 +26,7 @@ bool ApplyModelName(Ctx& c, int line, const std::string& name) {
 
 // Loads the source and runs the edits of one $rendermesh. `startLine` is the command's line.
 // Shared by the .qc and .mdlasm loaders.
-bool ApplyRenderMesh(Ctx& c, int startLine, const std::string& name, const std::string& file,
+bool ApplyRenderMesh(ScriptState& c, int startLine, const std::string& name, const std::string& file,
                      MeshEdit& edit) {
     // Always passes the edit, even an empty one: that is what marks the load as a
     // render mesh, and a render mesh always gets its own Source. $nomorph is the
@@ -116,7 +116,7 @@ bool ApplyRenderMesh(Ctx& c, int startLine, const std::string& name, const std::
 
 // Fuse the render meshes one `mesh` line names into a single drawable Source,
 // registered like any other so the LOD commands can name it by `studio`.
-static source::Source* MergeRenderMeshes(Ctx& c, const std::vector<source::Source*>& refs,
+static source::Source* MergeRenderMeshes(ScriptState& c, const std::vector<source::Source*>& refs,
                                   const std::string& studio, int line) {
     auto merged = std::make_unique<source::Source>();
     merged->filename = studio;
@@ -131,7 +131,7 @@ static source::Source* MergeRenderMeshes(Ctx& c, const std::vector<source::Sourc
 
 // One choice of a $modelgroup: the render meshes it draws (fused when several) under `studio`, or
 // a name derived from `defName` / the mesh names. Shared by the .qc and .mdlasm loaders.
-bool ApplyModelChoice(Ctx& c, int line, const std::string& where,
+bool ApplyModelChoice(ScriptState& c, int line, const std::string& where,
                       const std::vector<source::Source*>& refs,
                       const std::vector<std::string>& refNames,
                       const std::vector<std::string>& defName, bool named,
@@ -167,7 +167,7 @@ bool ApplyModelChoice(Ctx& c, int line, const std::string& where,
 }
 
 // The position as written, plus the bone it follows (empty = static). Shared by both loaders.
-bool ApplyIllumPosition(Ctx& c, int line, const pm::Vector3& pos, const std::string& bone) {
+bool ApplyIllumPosition(ScriptState& c, int line, const pm::Vector3& pos, const std::string& bone) {
     if (c.in.illumpositionSet)
         return c.Fail(line, "duplicate $illumposition");
 
@@ -179,7 +179,7 @@ bool ApplyIllumPosition(Ctx& c, int line, const pm::Vector3& pos, const std::str
         return true;
     }
 
-    Ctx::PendingAttachment a;
+    ScriptState::PendingAttachment a;
     a.name = "__illumPosition";
     a.bone = bone;
     a.origin = pos;
@@ -191,7 +191,7 @@ bool ApplyIllumPosition(Ctx& c, int line, const pm::Vector3& pos, const std::str
 }
 
 // Rewrites the texture named `from`, exact match first, then a substring. Shared by both loaders.
-bool ApplyRenameMaterial(Ctx& c, int line, const std::string& from, std::string to) {
+bool ApplyRenameMaterial(ScriptState& c, int line, const std::string& from, std::string to) {
     to = StripExtension(to); // names are stored extension-stripped
     for (auto& tex : c.in.mats.textures) {
         if (_stricmp(tex.name.c_str(), from.c_str()) == 0) {
@@ -211,7 +211,7 @@ bool ApplyRenameMaterial(Ctx& c, int line, const std::string& from, std::string 
 }
 
 // Merges `from` into `to` for every face that loads afterwards. Shared by both loaders.
-bool ApplyCollapseMaterial(Ctx& c, int line, std::string from, std::string to) {
+bool ApplyCollapseMaterial(ScriptState& c, int line, std::string from, std::string to) {
     from = StripExtension(from);
     to = StripExtension(to);
     if (_stricmp(from.c_str(), to.c_str()) == 0)
@@ -237,7 +237,7 @@ static std::string ModelBaseName(const std::string& s) {
 
 // Resolve a model name written in replacemodel/decimatemodel to the source it
 // names: a $rendermesh alias first, then any loaded source's base filename.
-source::Source* FindModelSource(Ctx& c, const std::string& name) {
+source::Source* FindModelSource(ScriptState& c, const std::string& name) {
     auto it = c.rendermeshes.find(name);
     if (it != c.rendermeshes.end())
         return it->second;
@@ -253,7 +253,7 @@ source::Source* FindModelSource(Ctx& c, const std::string& name) {
 }
 
 // Appends one $lod / $shadowlod block; the shadow LOD must stay last. Shared by both loaders.
-bool ApplyLod(Ctx& c, int line, cm::ScriptLod lod) {
+bool ApplyLod(ScriptState& c, int line, cm::ScriptLod lod) {
     for (const cm::ScriptLod& prev : c.in.scriptLods)
         if (prev.IsShadow())
             return c.Fail(line, "$shadowlod must be the last LOD and there can be only one");

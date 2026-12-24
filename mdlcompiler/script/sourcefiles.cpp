@@ -34,7 +34,7 @@ static std::string LookedIn(const std::vector<fs::path>& tried) {
 
 // Under keepGoing every missing file is reported and listed as a dependency,
 // at its first candidate path, since each one is independent of the others.
-bool FailMissing(Ctx& c, int line, const std::string& what, const std::vector<fs::path>& tried,
+bool FailMissing(ScriptState& c, int line, const std::string& what, const std::vector<fs::path>& tried,
                  pulse::dependencies::Kind kind) {
     c.Fail(line, what + " - looked in:" + LookedIn(tried));
     if (!c.keepGoing)
@@ -49,7 +49,7 @@ bool FailMissing(Ctx& c, int line, const std::string& what, const std::vector<fs
 // Where a source file (.dmx/.smd/.vrd) actually is: the current $pushd
 // directory first, then each $addsearchdir dir in registration order.
 // Empty return = nowhere, and `tried` then holds every candidate.
-fs::path FindSourceFile(const Ctx& c, const std::string& filename,
+fs::path FindSourceFile(const ScriptState& c, const std::string& filename,
                         std::vector<fs::path>* tried) {
     if (c.memorySources.count(filename))
         return pulse::FilePath(filename);
@@ -103,7 +103,7 @@ std::string WithDmxExtension(const std::string& s) {
 // probing the search dirs in preference order - .dmx wins over a .smd or .fbx
 // of the same name. Nothing found falls back to .dmx so the not-found error
 // names the primary format.
-std::string WithSourceExtension(const Ctx& c, const std::string& s) {
+std::string WithSourceExtension(const ScriptState& c, const std::string& s) {
     if (HasExtension(s))
         return s;
     for (const char* ext : {".dmx", ".smd", ".fbx"})
@@ -135,7 +135,7 @@ bool IsFbxPath(const std::string& s) {
 // the store only ever raises a key's kind.
 // Parse a DMX once per file. The document is immutable input - the Source each
 // caller builds from it is still built fresh and stays private.
-static std::shared_ptr<pulse::dmx::Datamodel> LoadDmxCached(Ctx& c, const fs::path& full,
+static std::shared_ptr<pulse::dmx::Datamodel> LoadDmxCached(ScriptState& c, const fs::path& full,
                                                      std::string* err) {
     const auto embedded = c.memorySources.find(full.string());
     if (embedded == c.memorySources.end())
@@ -170,7 +170,7 @@ static std::shared_ptr<pulse::dmx::Datamodel> LoadDmxCached(Ctx& c, const fs::pa
     return dm;
 }
 
-source::Source* LoadSource(Ctx& c, const std::string& filename, int line,
+source::Source* LoadSource(ScriptState& c, const std::string& filename, int line,
                            bool morphSource, MeshEdit* edit, source::LoadKind kind) {
     const bool priv = edit != nullptr;
     const bool animOnly = kind == source::LoadKind::Animation;
@@ -403,26 +403,26 @@ source::Source* LoadSource(Ctx& c, const std::string& filename, int line,
 
 // Locate a rig file for a $datamodel* command. Empty = not found (already
 // reported).
-static fs::path FindRigFile(Ctx& c, const Token& cmd, const std::string& filename) {
+static fs::path FindRigFile(ScriptState& c, int line, const std::string& filename) {
     std::vector<fs::path> tried;
     const fs::path full = FindSourceFile(c, filename, &tried);
     if (full.empty())
-        FailMissing(c, cmd.line, "cannot find \"" + filename + "\"", tried);
+        FailMissing(c, line, "cannot find \"" + filename + "\"", tried);
     return full;
 }
 
 // Open a DMX for its rig alone. It never becomes a Source, so nothing in it
 // reaches the skeleton, the bodygroups or the material table.
-std::shared_ptr<pulse::dmx::Datamodel> LoadRigDmx(Ctx& c, const Token& cmd,
+std::shared_ptr<pulse::dmx::Datamodel> LoadRigDmx(ScriptState& c, int line,
                                                  const std::string& filename,
                                                  const std::string& what) {
-    const fs::path full = FindRigFile(c, cmd, filename);
+    const fs::path full = FindRigFile(c, line, filename);
     if (full.empty())
         return nullptr;
     std::string loadErr;
     auto dm = LoadDmxCached(c, full, &loadErr);
     if (!dm) {
-        c.Fail(cmd.line, "cannot load \"" + full.string() + "\": " + loadErr);
+        c.Fail(line, "cannot load \"" + full.string() + "\": " + loadErr);
         return nullptr;
     }
     std::printf("loading %s: %s (%s %d, %s %d)\n", what.c_str(), pulse::FilePath(full.string()).filename().string().c_str(),
@@ -432,7 +432,7 @@ std::shared_ptr<pulse::dmx::Datamodel> LoadRigDmx(Ctx& c, const Token& cmd,
 }
 
 // The animation a `$animation`-style source name loads as: the virtual name of an embedded file or a path.
-source::Source* LoadAnimationSource(Ctx& c, int line, const std::string& file) {
+source::Source* LoadAnimationSource(ScriptState& c, int line, const std::string& file) {
     return LoadSource(c, WithSourceExtension(c, file), line, /*morphSource=*/false, /*edit=*/nullptr,
                       source::LoadKind::Animation);
 }

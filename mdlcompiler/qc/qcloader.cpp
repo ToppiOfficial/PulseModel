@@ -7,7 +7,7 @@
 #include "qc/qcloader.h"
 #include "common/api.h"
 #include "common/diagnostic.h"
-#include "script/scriptctx.h"
+#include "qc/qcreader.h"
 #include "script/scriptapply.h"
 #include "script/sourcefiles.h"
 #include "script/studioflags.h"
@@ -191,7 +191,7 @@ std::string UnsavedKey(const fs::path& path) {
 }
 
 // The caller's unsaved text for `path`, or null to read the saved file.
-const std::string* UnsavedText(const Ctx& c, const fs::path& path) {
+const std::string* UnsavedText(const QcReader& c, const fs::path& path) {
     if (!c.unsaved) return nullptr;
 
     const std::string key = UnsavedKey(path);
@@ -223,7 +223,7 @@ int SplitStreamChannel(std::string& name) {
     return static_cast<int>(channel);
 }
 
-bool ParseEditMesh(Ctx& c, const Token& cmd, MeshEdit& edit) {
+bool ParseEditMesh(QcReader& c, const Token& cmd, MeshEdit& edit) {
     bool ignoreSelectWarn = false;
     if (!c.Eof() && !c.Cur().quoted && c.Cur().line == cmd.line &&
         Lower(c.Cur().text) == "ignoreselectwarn") {
@@ -493,7 +493,7 @@ bool ParseEditMesh(Ctx& c, const Token& cmd, MeshEdit& edit) {
     return true;
 }
 
-bool ParseEditSkeleton(Ctx& c, const Token& cmd, MeshEdit& edit) {
+bool ParseEditSkeleton(QcReader& c, const Token& cmd, MeshEdit& edit) {
     bool ignoreSelectWarn = false;
     if (!c.Eof() && !c.Cur().quoted && c.Cur().line == cmd.line &&
         Lower(c.Cur().text) == "ignoreselectwarn") {
@@ -647,7 +647,7 @@ bool ParseEditSkeleton(Ctx& c, const Token& cmd, MeshEdit& edit) {
 // Commands
 // ---------------------------------------------------------------------------
 
-bool CmdModelName(Ctx& c, const Token& cmd) {
+bool CmdModelName(QcReader& c, const Token& cmd) {
     std::string name;
     if (!c.Want("a model name", cmd, name))
         return false;
@@ -657,7 +657,7 @@ bool CmdModelName(Ctx& c, const Token& cmd) {
 // $wrinklescale <morph> <scale> - bake wrinkle onto that morph wherever it
 // appears. Applied once every source is loaded, so it is position-free and a
 // mesh that does not have the morph is skipped.
-bool CmdWrinkleScale(Ctx& c, const Token& cmd) {
+bool CmdWrinkleScale(QcReader& c, const Token& cmd) {
     source::WrinkleScaleOption w;
     w.line = cmd.line;
     if (!c.Want("a morph name", cmd, w.shape) || !c.WantFloat("a wrinkle scale", cmd, w.scale))
@@ -673,7 +673,7 @@ bool CmdWrinkleScale(Ctx& c, const Token& cmd) {
 // The optional body edits what comes out of the file, as if the model had been
 // re-exported for this one entry (meshedit.h). Every $rendermesh loads its own
 // Source whether or not it has a body - see LoadSource.
-bool CmdRenderMesh(Ctx& c, const Token& cmd) {
+bool CmdRenderMesh(QcReader& c, const Token& cmd) {
     std::string name, file;
     if (!c.Want("a name", cmd, name) || !c.Want("a source filename", cmd, file))
         return false;
@@ -873,7 +873,7 @@ bool CmdRenderMesh(Ctx& c, const Token& cmd) {
 // $modelgroup/$model <name> <refs...> or { mesh <refs...> | blank ... }.
 // Refs are render-mesh aliases or explicit .dmx/.smd/.fbx files.
 // Use `name <display>` to disambiguate display names from refs.
-bool CmdModelGroup(Ctx& c, const Token& cmd) {
+bool CmdModelGroup(QcReader& c, const Token& cmd) {
     std::string name;
     if (!c.Want("a name", cmd, name))
         return false;
@@ -991,7 +991,7 @@ bool CmdModelGroup(Ctx& c, const Token& cmd) {
 //
 // A named body value the engine can switch to. The group names are resolved in Compile, not here,
 // so the presets may sit above the $modelgroup blocks they name.
-bool CmdModelGroupPreset(Ctx& c, const Token& cmd) {
+bool CmdModelGroupPreset(QcReader& c, const Token& cmd) {
     cm::CompileInput::InBodyGroupPreset preset;
     if (!c.Want("a name", cmd, preset.name))
         return false;
@@ -1029,7 +1029,7 @@ bool CmdModelGroupPreset(Ctx& c, const Token& cmd) {
 
 // $datamodeljoints <file> [jigglebones] [proceduralbones] [hitboxes]
 //                        [attachments]
-bool CmdDataModelJoints(Ctx& c, const Token& cmd) {
+bool CmdDataModelJoints(QcReader& c, const Token& cmd) {
     std::string file;
     if (!c.Want("a source filename", cmd, file))
         return false;
@@ -1130,7 +1130,7 @@ void MergeFlexRig(source::FlexRig& dst, const source::FlexRig& src, bool control
 
 // $datamodelflexes <file> [flexcontroller] [flexcorrective] [flexdominator]
 //                        [flexrule]
-bool CmdDataModelFlexes(Ctx& c, const Token& cmd) {
+bool CmdDataModelFlexes(QcReader& c, const Token& cmd) {
     std::string file;
     if (!c.Want("a source filename", cmd, file))
         return false;
@@ -1171,7 +1171,7 @@ bool CmdDataModelFlexes(Ctx& c, const Token& cmd) {
                                                          {rules, "flexrule"}}) + ")";
     source::FlexRig rig;
     std::string err;
-    auto dm = LoadRigDmx(c, cmd, resolved, what);
+    auto dm = LoadRigDmx(c, cmd.line, resolved, what);
     if (!dm)
         return false;
     if (!source::LoadDmxFlexRig(*dm, rig, &err))
@@ -1184,7 +1184,7 @@ bool CmdDataModelFlexes(Ctx& c, const Token& cmd) {
 // DMX it auto-imports the joints, and the flex rig too unless suppressed
 // (legacy noautodmxrules) - the morph deltas stay on the Source either way.
 // `file` must already be extension-resolved. null return = failure (reported).
-source::Source* LoadStudioSource(Ctx& c, const Token& entry, const std::string& file,
+source::Source* LoadStudioSource(QcReader& c, const Token& entry, const std::string& file,
                                  bool flip, float importScale, bool importFlexRig) {
     MeshEdit edit;
     edit.name = file;
@@ -1197,7 +1197,7 @@ source::Source* LoadStudioSource(Ctx& c, const Token& entry, const std::string& 
     if (flip)
         source::FlipNormals(*src);
     if (!IsSmdPath(file) && !IsFbxPath(file)) {
-        auto dm = LoadRigDmx(c, entry, file, "studio rig");
+        auto dm = LoadRigDmx(c, entry.line, file, "studio rig");
         if (!dm)
             return nullptr;
         source::FlexRig rig;
@@ -1220,7 +1220,7 @@ struct StudioOptions {
 
 // The options after a studio filename: reverse, scale <f>, faces <a> <b>, bias <x>, subd. The last
 // three are read and ignored. 1 = consumed, 0 = not a studio option, -1 = parse error.
-int ParseStudioOption(Ctx& c, const std::string& where, const Token& option, StudioOptions& out) {
+int ParseStudioOption(QcReader& c, const std::string& where, const Token& option, StudioOptions& out) {
     if (option.quoted)
         return 0;
 
@@ -1247,7 +1247,7 @@ int ParseStudioOption(Ctx& c, const std::string& where, const Token& option, Stu
 }
 
 // $body and $bodygroup load private, file-only choices with automatic DMX rig imports.
-bool CmdLegacyBody(Ctx& c, const Token& cmd) {
+bool CmdLegacyBody(QcReader& c, const Token& cmd) {
     cm::CompileInput::InBodyPart part;
     if (!c.Want("a name", cmd, part.name))
         return false;
@@ -1331,7 +1331,7 @@ bool CmdLegacyBody(Ctx& c, const Token& cmd) {
 // GLOBAL, as in stock studiomdl - it can reach other bodies' flexes, the
 // accepted trade. VTA options (flexfile/flex/flexpair/defaultflex/vcafile and the
 // frame-addressed eyelid) are SMD-only; a DMX carries its own delta states.
-bool CmdModel(Ctx& c, const Token& cmd) {
+bool CmdModel(QcReader& c, const Token& cmd) {
     cm::CompileInput::InBodyPart part;
     if (!c.Want("a name", cmd, part.name))
         return false;
@@ -1813,11 +1813,11 @@ const char* UnsupportedAnimOption(const std::string& o) {
 }
 
 int LookupControl(const std::string& s); // defined below, used by the align family
-bool ParseIkRule(Ctx& c, const Token& cmd, std::vector<cm::CompileInput::InIkRule>& out);
+bool ParseIkRule(QcReader& c, const Token& cmd, std::vector<cm::CompileInput::InIkRule>& out);
 
 // Reads the x/y/z tokens after an origin/angles word as STUDIO_X|Y|Z bits (1, 2, 4).
 // Tokens may be combined (xy) or separate; all three when none are written.
-int ReadAxisBits(Ctx& c) {
+int ReadAxisBits(QcReader& c) {
     int bits = 0;
     while (!c.AtCommand() && !c.Cur().quoted) {
         int word = 0;
@@ -1847,7 +1847,7 @@ int ReadAxisBits(Ctx& c) {
 //    1 - consumed as an option
 //    0 - not an animation option (caller treats it as a filename / seq ref)
 //   -1 - error, c.err set (includes a known-but-unsupported option)
-int ApplyAnimOption(Ctx& c, const Token& t, cm::CompileInput::InAnim& a) {
+int ApplyAnimOption(QcReader& c, const Token& t, cm::CompileInput::InAnim& a) {
     if (t.quoted)
         return 0; // a quoted token is always a filename
     const std::string& o = t.text;
@@ -2626,7 +2626,7 @@ int ApplyAnimOption(Ctx& c, const Token& t, cm::CompileInput::InAnim& a) {
 
 // $cmdlist <name> { <animation options> ... }. The body is kept as raw tokens, not parsed here -
 // `cmdlist <name>` splices it into an $animation / $sequence option stream verbatim.
-bool CmdCmdList(Ctx& c, const Token& cmd) {
+bool CmdCmdList(QcReader& c, const Token& cmd) {
     std::string name;
     if (!c.Want("a name", cmd, name))
         return false;
@@ -2671,7 +2671,7 @@ bool CmdCmdList(Ctx& c, const Token& cmd) {
 // The option body of an $animation: a { } block, or options inline until the
 // next $command. Shared with $append / $prepend / $continue, which re-open a
 // finished clip and run more options into it (studiomdl ParseAnimation).
-bool ParseAnimBody(Ctx& c, const Token& cmd, const std::string& name,
+bool ParseAnimBody(QcReader& c, const Token& cmd, const std::string& name,
                    cm::CompileInput::InAnim& a) {
     bool braced = false;
     if (!c.Eof() && !c.Cur().quoted && c.Cur().text == "{") {
@@ -2701,7 +2701,7 @@ bool ParseAnimBody(Ctx& c, const Token& cmd, const std::string& name,
 // $animation <name> <file> [options] $bindposeanimation <name> [options]: the same command without
 // the file - the clip is the compile's own bind pose (loaded skeletons + $definebone), one frame
 // unless `numframes` asks for more.
-bool CmdAnimationCommon(Ctx& c, const Token& cmd, bool bindpose) {
+bool CmdAnimationCommon(QcReader& c, const Token& cmd, bool bindpose) {
     std::string name, file;
     if (!c.Want("a name", cmd, name))
         return false;
@@ -2730,12 +2730,12 @@ bool CmdAnimationCommon(Ctx& c, const Token& cmd, bool bindpose) {
     return ApplyAnimation(c, cmd.line, std::move(a));
 }
 
-bool CmdAnimation(Ctx& c, const Token& cmd) { return CmdAnimationCommon(c, cmd, false); }
-bool CmdBindPoseAnimation(Ctx& c, const Token& cmd) { return CmdAnimationCommon(c, cmd, true); }
+bool CmdAnimation(QcReader& c, const Token& cmd) { return CmdAnimationCommon(c, cmd, false); }
+bool CmdBindPoseAnimation(QcReader& c, const Token& cmd) { return CmdAnimationCommon(c, cmd, true); }
 
 // $declareanimation <name>: an empty STUDIO_OVERRIDE slot, filled in later by an $includemodel's
 // animation. Must appear before anything that references it, matching stock file order.
-bool CmdDeclareAnimation(Ctx& c, const Token& cmd) {
+bool CmdDeclareAnimation(QcReader& c, const Token& cmd) {
     std::string name;
     if (!c.Want("a name", cmd, name))
         return false;
@@ -2750,7 +2750,7 @@ bool CmdDeclareAnimation(Ctx& c, const Token& cmd) {
     return true;
 }
 
-bool CmdDeclareSequence(Ctx& c, const Token& cmd) {
+bool CmdDeclareSequence(QcReader& c, const Token& cmd) {
     std::string name;
     if (!c.Want("a name", cmd, name))
         return false;
@@ -2758,7 +2758,7 @@ bool CmdDeclareSequence(Ctx& c, const Token& cmd) {
     return true;
 }
 
-bool CmdIncludeModel(Ctx& c, const Token& cmd) {
+bool CmdIncludeModel(QcReader& c, const Token& cmd) {
     std::string name;
     if (!c.Want("a compiled .mdl path", cmd, name))
         return false;
@@ -2767,7 +2767,7 @@ bool CmdIncludeModel(Ctx& c, const Token& cmd) {
 
 // ikrule <chain> <type> [type-args] [options]. Fills InIkRule, whose chain/type are resolved later
 // in the compile stage.
-bool ParseIkRule(Ctx& c, const Token& cmd, std::vector<cm::CompileInput::InIkRule>& out) {
+bool ParseIkRule(QcReader& c, const Token& cmd, std::vector<cm::CompileInput::InIkRule>& out) {
     cm::CompileInput::InIkRule rule;
     // stock leaves the ramp frames at calloc's 0 (only `range` or autosteps move them) and sets
     // contact to -1. Override the struct's -1 frame defaults so an unspecified range matches stock
@@ -2881,7 +2881,7 @@ bool ParseIkRule(Ctx& c, const Token& cmd, std::vector<cm::CompileInput::InIkRul
 
 // event <name> <frame> [options]. `<name>` is either a numeric id or an event name; `[options]` is
 // the free-form string the game reads (a sound name, a particle name, ...).
-bool ParseEvent(Ctx& c, const Token& cmd, cm::CompileInput::InSequence& seq) {
+bool ParseEvent(QcReader& c, const Token& cmd, cm::CompileInput::InSequence& seq) {
     cm::SeqEvent ev;
     if (!c.Want("an event name or id", cmd, ev.name) ||
         !c.WantInt("an event frame", cmd, ev.frame))
@@ -2924,7 +2924,7 @@ int LookupControl(const std::string& s) {
 
 // studiomdl LookupXNode: transition node ids are 1-based and an unknown name
 // silently declares a new node.
-int LookupXNode(Ctx& c, const std::string& name) {
+int LookupXNode(QcReader& c, const std::string& name) {
     for (size_t i = 0; i < c.in.xnodes.size(); i++)
         if (_stricmp(c.in.xnodes[i].c_str(), name.c_str()) == 0)
             return static_cast<int>(i) + 1;
@@ -2934,7 +2934,7 @@ int LookupXNode(Ctx& c, const std::string& name) {
 
 // $skiptransition <node> <node> [<node> ...]: every ordered pair of the named nodes gets a direct
 // route, so the graph does not route them through an intermediate node.
-bool CmdSkipTransition(Ctx& c, const Token& cmd) {
+bool CmdSkipTransition(QcReader& c, const Token& cmd) {
     std::vector<int> list;
     while (!c.AtCommand())
         list.push_back(LookupXNode(c, c.toks[c.pos++].text));
@@ -2948,7 +2948,7 @@ bool CmdSkipTransition(Ctx& c, const Token& cmd) {
 }
 
 // $calctransitions: fill in multi-stage routes between nodes that have no direct transition.
-bool CmdCalcTransitions(Ctx& c, const Token&) {
+bool CmdCalcTransitions(QcReader& c, const Token&) {
     c.in.multistageGraph = true;
     return true;
 }
@@ -2956,7 +2956,7 @@ bool CmdCalcTransitions(Ctx& c, const Token&) {
 // keyvalues { ... }, shared by the $keyvalues command and the $sequence option. The block between
 // braces is re-emitted as text and copied into the .mdl unchanged; nesting is preserved and tokens
 // inside a nested block come back out quoted, exactly like stock studiomdl.
-bool ParseKeyValues(Ctx& c, const Token& cmd, std::string& out,
+bool ParseKeyValues(QcReader& c, const Token& cmd, std::string& out,
                     bool normalizeModelPaths = false) {
     const Token* brace = c.Next();
     if (!brace || brace->quoted || brace->text != "{")
@@ -3014,7 +3014,7 @@ bool ParseKeyValues(Ctx& c, const Token& cmd, std::string& out,
 // $boneflexdriver <bone> <tx|ty|tz> <flexcontroller> <min> <max>: a bone's translation along one
 // axis drives a flex controller. Both the bone and the controller are find-or-create, so repeating
 // the command for the same bone adds another control rather than replacing it.
-bool CmdBoneFlexDriver(Ctx& c, const Token& cmd) {
+bool CmdBoneFlexDriver(QcReader& c, const Token& cmd) {
     std::string bone, component, controller;
     if (!c.Want("a bone name", cmd, bone) ||
         !c.Want("a bone component (tx/ty/tz)", cmd, component) ||
@@ -3060,23 +3060,23 @@ bool CmdBoneFlexDriver(Ctx& c, const Token& cmd) {
 }
 
 // $keyvalues { ... }: the model-level block.
-bool CmdKeyValues(Ctx& c, const Token& cmd) {
+bool CmdKeyValues(QcReader& c, const Token& cmd) {
     return ParseKeyValues(c, cmd, c.in.keyvalues);
 }
 
-bool CmdCollisionText(Ctx& c, const Token& cmd) {
+bool CmdCollisionText(QcReader& c, const Token& cmd) {
     return ParseKeyValues(c, cmd, c.in.physCollisionText, true);
 }
 
 // ---------------------------------------------------------------------------
 // Flex / morph commands are global. Only meshes used by bodygroups contribute.
-// Ctx::manual is registered after parsing, in finished bodygroup order.
+// QcReader::manual is registered after parsing, in finished bodygroup order.
 // ---------------------------------------------------------------------------
 
 // $flexcontroller <group> [range <min> <max>] <name> [<name>...]. `range` applies to every name
 // AFTER it, so one line can mix ranges. Redefining an existing controller warns and keeps the
 // first.
-bool CmdFlexController(Ctx& c, const Token& cmd) {
+bool CmdFlexController(QcReader& c, const Token& cmd) {
     std::string group;
     if (!c.Want("a controller group", cmd, group))
         return false;
@@ -3111,7 +3111,7 @@ bool CmdFlexController(Ctx& c, const Token& cmd) {
 // $flexnway <group> [range <min> <max>] <controller> <morph> <morph> <morph> [<morph>...]
 // One slider driving existing morph targets: 2WAY splits it into a negative and a positive morph,
 // NWAY sweeps a window across the morphs in order. Range defaults to -1..1 (2way) and 0..1 (nway).
-bool ParseFlexRemap(Ctx& c, const Token& cmd, bool nway) {
+bool ParseFlexRemap(QcReader& c, const Token& cmd, bool nway) {
     ManualFlex::Remap remap;
     remap.nway = nway;
     remap.min = nway ? 0.0f : -1.0f;
@@ -3158,12 +3158,12 @@ bool ParseFlexRemap(Ctx& c, const Token& cmd, bool nway) {
     return true;
 }
 
-bool CmdFlex2Way(Ctx& c, const Token& cmd) { return ParseFlexRemap(c, cmd, false); }
-bool CmdFlexNWay(Ctx& c, const Token& cmd) { return ParseFlexRemap(c, cmd, true); }
+bool CmdFlex2Way(QcReader& c, const Token& cmd) { return ParseFlexRemap(c, cmd, false); }
+bool CmdFlexNWay(QcReader& c, const Token& cmd) { return ParseFlexRemap(c, cmd, true); }
 
 // $flexlocalvar <name> [<name>...]  (the `localvar` model option): reserves a
 // flexdesc that drives no geometry, so $flexrule can share intermediate values.
-bool CmdFlexLocalVar(Ctx& c, const Token& cmd) {
+bool CmdFlexLocalVar(QcReader& c, const Token& cmd) {
     int names = 0;
     while (!c.AtCommand()) {
         ManualFlex::Rule rule;
@@ -3180,7 +3180,7 @@ bool CmdFlexLocalVar(Ctx& c, const Token& cmd) {
 // $flexrule <result> = <expression> The expression runs to the next $command. It is re-joined into
 // one string and handed to the shunting-yard parser, which does its own tokenizing - so "(1 - %x)"
 // and "(1-%x)" parse the same however this file's lexer split them.
-bool CmdFlexRule(Ctx& c, const Token& cmd) {
+bool CmdFlexRule(QcReader& c, const Token& cmd) {
     std::string name;
     if (!c.Want("a morph name", cmd, name))
         return false;
@@ -3229,7 +3229,7 @@ bool CmdFlexRule(Ctx& c, const Token& cmd) {
 // `material`; matching no body at all is a hard error, same as stock. `center` puts the eyeball at
 // the bbox center of the material's verts and makes `origin` an offset from it, in final
 // (post-$translatemodel, post-90-Z) axes - so it is optional there.
-bool CmdEyeball(Ctx& c, const Token& cmd) {
+bool CmdEyeball(QcReader& c, const Token& cmd) {
     FaceMarkup::Entry entry;
     entry.kind = FaceMarkup::Kind::Eyeball;
     if (!c.Want("an eyeball name", cmd, entry.eyeball.name))
@@ -3279,7 +3279,7 @@ bool CmdEyeball(Ctx& c, const Token& cmd) {
 
 // $mouth <controller> <bone> <forward x y z>. The index is implicit - declaration order. The
 // controller registers a flexdesc and the bone is force-kept, because the mouth shader reads it.
-bool CmdMouth(Ctx& c, const Token& cmd) {
+bool CmdMouth(QcReader& c, const Token& cmd) {
     FaceMarkup::Entry entry;
     entry.kind = FaceMarkup::Kind::Mouth;
     if (!c.Want("a flex controller name", cmd, entry.mouth.controller) ||
@@ -3306,7 +3306,7 @@ bool CmdMouth(Ctx& c, const Token& cmd) {
 // righteyeball/lefteyeball form covers both eyes with one desc pair; `eyeball`
 // with `flexdesc` is the per-eye form, one line per eye. Both need the $eyeball
 // lines they name to come first.
-bool CmdEyelid(Ctx& c, const Token& cmd) {
+bool CmdEyelid(QcReader& c, const Token& cmd) {
     FaceMarkup::Entry entry;
     entry.kind = FaceMarkup::Kind::Eyelid;
 
@@ -3390,7 +3390,7 @@ bool CmdEyelid(Ctx& c, const Token& cmd) {
 // fires only when every listed control is up. Bare name = a flex controller,
 // %name = another morph. Compiles to one fetch per control, then COMBO n - the
 // same op shape AddBodyFlexRuleForKey builds.
-bool CmdFlexCorrective(Ctx& c, const Token& cmd) {
+bool CmdFlexCorrective(QcReader& c, const Token& cmd) {
     ManualFlex::Rule rule;
     if (!c.Want("a morph name", cmd, rule.name))
         return false;
@@ -3412,7 +3412,7 @@ bool CmdFlexCorrective(Ctx& c, const Token& cmd) {
 // the morph as they rise. Bare name = a flex controller, %name = another morph.
 // Appended to the morph's rule after every rule exists (ApplyDominations), so it
 // needs the morph to already have one - a $flexcorrective or $flexrule.
-bool CmdFlexDominate(Ctx& c, const Token& cmd) {
+bool CmdFlexDominate(QcReader& c, const Token& cmd) {
     ManualFlex::Domination dom;
     if (!c.Want("a morph name", cmd, dom.name))
         return false;
@@ -3439,7 +3439,7 @@ bool CmdFlexDominate(Ctx& c, const Token& cmd) {
 // applies to every name AFTER it, so one line can mix factors. 0 is the default
 // and means "no synthesis" - pass it explicitly to go back to the mesh's own
 // balance for the names that follow.
-bool CmdMorphSplitStereo(Ctx& c, const Token& cmd) {
+bool CmdMorphSplitStereo(QcReader& c, const Token& cmd) {
     float factor = 0.0f;
     int names = 0;
     while (!c.AtCommand()) {
@@ -3461,8 +3461,8 @@ bool CmdMorphSplitStereo(Ctx& c, const Token& cmd) {
 // $renamemorph <morph> <newname> - rename a source delta state. Held until the
 // script is parsed (ApplyMorphRenames), so it may sit anywhere: every morph
 // reference in the script is rewritten with it, before or after.
-bool CmdRenameMorph(Ctx& c, const Token& cmd) {
-    Ctx::MorphRename rn;
+bool CmdRenameMorph(QcReader& c, const Token& cmd) {
+    QcReader::MorphRename rn;
     rn.line = cmd.line;
     if (!c.Want("a morph name", cmd, rn.from) || !c.Want("a new morph name", cmd, rn.to))
         return false;
@@ -3474,7 +3474,7 @@ bool CmdRenameMorph(Ctx& c, const Token& cmd) {
 // $flexcullmethod <name> - how hard the flex tables are pruned once everything
 // is registered. Replaces studiomdl's -cullmorphs and -cullflex launch options,
 // which are both folded into "aggressive". See CullFlex() in compile.cpp.
-bool CmdFlexCullMethod(Ctx& c, const Token& cmd) {
+bool CmdFlexCullMethod(QcReader& c, const Token& cmd) {
     std::string m;
     if (!c.WantOption("a cull method name", cmd, m))
         return false;
@@ -3495,7 +3495,7 @@ bool CmdFlexCullMethod(Ctx& c, const Token& cmd) {
 // $animationcullmethod <name> - which $animations survive to the .mdl. Replaces
 // studiomdl's -cullanims launch option, whose cull is "aggressive". Never
 // removes anything but an animation. See CullAnimations() in compile.cpp.
-bool CmdAnimationCullMethod(Ctx& c, const Token& cmd) {
+bool CmdAnimationCullMethod(QcReader& c, const Token& cmd) {
     std::string m;
     if (!c.WantOption("a cull method name", cmd, m))
         return false;
@@ -3525,7 +3525,7 @@ const char* UnsupportedSeqOption(const std::string& o) {
 // an error, not a file to load. `blends` collects discovered animation indices for the caller's
 // post-processing. `isAppend` ($append/$prepend/$continue reopening a finished sequence) still
 // applies options but adds no further blend animation.
-bool ParseSeqBody(Ctx& c, const Token& cmd, cm::CompileInput::InSequence& seq,
+bool ParseSeqBody(QcReader& c, const Token& cmd, cm::CompileInput::InSequence& seq,
                   std::vector<int>& blends, bool bindpose, bool isAppend) {
     bool braced = false;
     if (!c.Eof() && !c.Cur().quoted && c.Cur().text == "{") {
@@ -3872,7 +3872,7 @@ bool ParseSeqBody(Ctx& c, const Token& cmd, cm::CompileInput::InSequence& seq,
     return true;
 }
 
-bool CmdSequenceCommon(Ctx& c, const Token& cmd, bool bindpose) {
+bool CmdSequenceCommon(QcReader& c, const Token& cmd, bool bindpose) {
     cm::CompileInput::InSequence seq;
     seq.fadeintime = c.defaultFadeIn;
     seq.fadeouttime = c.defaultFadeOut;
@@ -3914,8 +3914,8 @@ bool CmdSequenceCommon(Ctx& c, const Token& cmd, bool bindpose) {
     return ApplySequence(c, cmd.line, std::move(seq), std::move(blends), /*inherit=*/true);
 }
 
-bool CmdSequence(Ctx& c, const Token& cmd) { return CmdSequenceCommon(c, cmd, false); }
-bool CmdBindPoseSequence(Ctx& c, const Token& cmd) { return CmdSequenceCommon(c, cmd, true); }
+bool CmdSequence(QcReader& c, const Token& cmd) { return CmdSequenceCommon(c, cmd, false); }
+bool CmdBindPoseSequence(QcReader& c, const Token& cmd) { return CmdSequenceCommon(c, cmd, true); }
 
 // $append / $prepend / $continue <name> [options]. Re-opens a $sequence or $animation - sequence
 // looked up first, so a name shared between the two resolves to the sequence. $append puts new
@@ -3924,7 +3924,7 @@ bool CmdBindPoseSequence(Ctx& c, const Token& cmd) { return CmdSequenceCommon(c,
 // fixed at close).
 enum class AppendMode { Append, Prepend, Continue };
 
-bool CmdAppendCommon(Ctx& c, const Token& cmd, AppendMode mode) {
+bool CmdAppendCommon(QcReader& c, const Token& cmd, AppendMode mode) {
     std::string name;
     if (!c.Want("a $sequence or $animation name", cmd, name))
         return false;
@@ -3972,12 +3972,12 @@ bool CmdAppendCommon(Ctx& c, const Token& cmd, AppendMode mode) {
     return rotateForPrepend(a, before);
 }
 
-bool CmdAppend(Ctx& c, const Token& cmd) { return CmdAppendCommon(c, cmd, AppendMode::Append); }
-bool CmdPrepend(Ctx& c, const Token& cmd) { return CmdAppendCommon(c, cmd, AppendMode::Prepend); }
-bool CmdContinue(Ctx& c, const Token& cmd) { return CmdAppendCommon(c, cmd, AppendMode::Continue); }
+bool CmdAppend(QcReader& c, const Token& cmd) { return CmdAppendCommon(c, cmd, AppendMode::Append); }
+bool CmdPrepend(QcReader& c, const Token& cmd) { return CmdAppendCommon(c, cmd, AppendMode::Prepend); }
+bool CmdContinue(QcReader& c, const Token& cmd) { return CmdAppendCommon(c, cmd, AppendMode::Continue); }
 
 // $modelarchetype <name> - replaces QC's $staticprop / $simpleprop flags.
-bool CmdModelArchetype(Ctx& c, const Token& cmd) {
+bool CmdModelArchetype(QcReader& c, const Token& cmd) {
     std::string a;
     if (!c.WantOption("an archetype name", cmd, a))
         return false;
@@ -3994,12 +3994,12 @@ bool CmdModelArchetype(Ctx& c, const Token& cmd) {
 }
 
 // Legacy bare flags replaced by $modelarchetype; last one wins.
-bool CmdStaticProp(Ctx& c, const Token&) { c.in.archetype = cm::Archetype::Static; return true; }
-bool CmdSimpleProp(Ctx& c, const Token&) { c.in.archetype = cm::Archetype::Simple; return true; }
-bool CmdAutoCenter(Ctx& c, const Token&) { c.in.autoCenter = true; return true; }
-bool CmdForceWriteVertexData(Ctx& c, const Token&) { c.in.forceWriteVertexData = true; return true; }
+bool CmdStaticProp(QcReader& c, const Token&) { c.in.archetype = cm::Archetype::Static; return true; }
+bool CmdSimpleProp(QcReader& c, const Token&) { c.in.archetype = cm::Archetype::Simple; return true; }
+bool CmdAutoCenter(QcReader& c, const Token&) { c.in.autoCenter = true; return true; }
+bool CmdForceWriteVertexData(QcReader& c, const Token&) { c.in.forceWriteVertexData = true; return true; }
 // $fitboneweights [poses] - 0 turns the fit off
-bool CmdFitBoneWeights(Ctx& c, const Token& cmd) {
+bool CmdFitBoneWeights(QcReader& c, const Token& cmd) {
     int poses = lim::kWeightFitPoses;
     if (c.NextIsInt() && !c.WantInt("a pose count", cmd, poses))
         return false;
@@ -4011,7 +4011,7 @@ bool CmdFitBoneWeights(Ctx& c, const Token& cmd) {
 }
 
 // $flexoptimize auto|on|off
-bool CmdFlexOptimize(Ctx& c, const Token& cmd) {
+bool CmdFlexOptimize(QcReader& c, const Token& cmd) {
     std::string mode;
     if (!c.WantOption("auto, on or off", cmd, mode))
         return false;
@@ -4029,7 +4029,7 @@ bool CmdFlexOptimize(Ctx& c, const Token& cmd) {
 // $vtxformat <int> - which .vtx strip/stripgroup layout to write. 0 = legacy
 // 27/25-byte headers (TF2/L4D2/GMod/HL2), 1 = full 35/33-byte headers with the
 // topology fields (SFM/CS:GO/ASW+). The -vtxformat launch switch overrides it.
-bool CmdVtxFormat(Ctx& c, const Token& cmd) {
+bool CmdVtxFormat(QcReader& c, const Token& cmd) {
     if (!c.WantInt("a vtx format (0 or 1)", cmd, c.in.vtxArchetype))
         return false;
     if (c.in.vtxArchetype != 0 && c.in.vtxArchetype != 1)
@@ -4039,12 +4039,12 @@ bool CmdVtxFormat(Ctx& c, const Token& cmd) {
 
 // $dx80 - also write the DirectX 8 .dx80.vtx. Only honored at $vtxformat 0;
 // archetype 1 (Alien Swarm+) never emits dx80. -dx80 forces this on too.
-bool CmdDx80(Ctx& c, const Token&) { c.in.dx80 = true; return true; }
+bool CmdDx80(QcReader& c, const Token&) { c.in.dx80 = true; return true; }
 
 // $modelbudget { bones <n> materials <n> } - set the compile ceilings for this
 // model. Braces are optional for a single field. The pulselimits.h value is the
 // cap; bones default to 255 and must be raised here to go past it.
-bool CmdModelBudget(Ctx& c, const Token& cmd) {
+bool CmdModelBudget(QcReader& c, const Token& cmd) {
     const bool braced = !c.Eof() && !c.Cur().quoted && c.Cur().text == "{";
     if (braced)
         c.pos++;
@@ -4085,7 +4085,7 @@ bool CmdModelBudget(Ctx& c, const Token& cmd) {
 
 // $renderpass <name> selects the model's render pass.
 // "none" makes the no-flag default authorable.
-bool CmdRenderPass(Ctx& c, const Token& cmd) {
+bool CmdRenderPass(QcReader& c, const Token& cmd) {
     std::string p;
     if (!c.WantOption("a render pass name", cmd, p))
         return false;
@@ -4102,12 +4102,12 @@ bool CmdRenderPass(Ctx& c, const Token& cmd) {
 }
 
 // Legacy bare flags replaced by $renderpass; last one wins.
-bool CmdOpaque(Ctx& c, const Token&) { c.in.renderPass = 1; return true; }
-bool CmdMostlyOpaque(Ctx& c, const Token&) { c.in.renderPass = 2; return true; }
+bool CmdOpaque(QcReader& c, const Token&) { c.in.renderPass = 1; return true; }
+bool CmdMostlyOpaque(QcReader& c, const Token&) { c.in.renderPass = 2; return true; }
 
 // $setbindpose <file> <frame> [meshonly] [blockname <clip>] - bake the rest mesh
 // and skeleton. The pose file contributes no geometry or materials.
-bool CmdSetBindPose(Ctx& c, const Token& cmd) {
+bool CmdSetBindPose(QcReader& c, const Token& cmd) {
     std::string file;
     if (!c.Want("a pose source filename", cmd, file))
         return false;
@@ -4142,7 +4142,7 @@ bool CmdSetBindPose(Ctx& c, const Token& cmd) {
 }
 
 // $setflex <morph> <strength> - bake a fixed morph amount into the rest mesh.
-bool CmdSetFlex(Ctx& c, const Token& cmd) {
+bool CmdSetFlex(QcReader& c, const Token& cmd) {
     cm::CompileInput::FixedFlex fx;
     if (!c.Want("a morph name", cmd, fx.name))
         return false;
@@ -4156,13 +4156,13 @@ bool CmdSetFlex(Ctx& c, const Token& cmd) {
     return true;
 }
 
-bool CmdSurfaceProp(Ctx& c, const Token& cmd) {
+bool CmdSurfaceProp(QcReader& c, const Token& cmd) {
     return c.Want("a surface property name", cmd, c.in.surfaceprop);
 }
 
 // The token list shared by $contents and $jointcontents. Each token adds bits and may clear others;
 // a bare number (decimal or 0x hex) sets raw bits. At least one token is required.
-bool ParseContentsTokens(Ctx& c, const Token& cmd, int& add, int& remove) {
+bool ParseContentsTokens(QcReader& c, const Token& cmd, int& add, int& remove) {
     std::string tok;
     if (!c.Want("a contents value", cmd, tok))
         return false;
@@ -4200,7 +4200,7 @@ bool ParseContentsTokens(Ctx& c, const Token& cmd, int& add, int& remove) {
 // $contents <token>... - what the model counts as for traces. The word starts
 // at CONTENTS_SOLID, so "grate" (which removes solid) yields grate alone.
 // Repeating the command accumulates onto the running word.
-bool CmdContents(Ctx& c, const Token& cmd) {
+bool CmdContents(QcReader& c, const Token& cmd) {
     int add = 0, remove = 0;
     if (!ParseContentsTokens(c, cmd, add, remove))
         return false;
@@ -4211,7 +4211,7 @@ bool CmdContents(Ctx& c, const Token& cmd) {
 // $jointcontents <bone> <token>... - the same word for one bone and, through the parent walk in
 // ApplyJointContents, its descendants. Unlike $contents each command starts fresh from
 // CONTENTS_SOLID, and a second command for the same bone REPLACES the word.
-bool CmdJointContents(Ctx& c, const Token& cmd) {
+bool CmdJointContents(QcReader& c, const Token& cmd) {
     std::string bone;
     if (!c.Want("a bone name", cmd, bone))
         return false;
@@ -4232,7 +4232,7 @@ bool CmdJointContents(Ctx& c, const Token& cmd) {
 // $jointsurfaceprop <bone> <surfaceprop> - the property for one bone and, via
 // the parent walk in ApplyJointSurfaceProps, its descendants. Replaces any
 // existing entry for the same bone.
-bool CmdJointSurfaceProp(Ctx& c, const Token& cmd) {
+bool CmdJointSurfaceProp(QcReader& c, const Token& cmd) {
     std::string bone, prop;
     if (!c.Want("a bone name", cmd, bone))
         return false;
@@ -4253,7 +4253,7 @@ bool CmdJointSurfaceProp(Ctx& c, const Token& cmd) {
 // The whole modelmodifierlist transform in one command: translatemodel,
 // rotatemodel and scale. Every clause is optional and they may appear in any
 // order, so `$transformmodel origin 0 0 32` is complete on its own.
-bool CmdTransformModel(Ctx& c, const Token& cmd) {
+bool CmdTransformModel(QcReader& c, const Token& cmd) {
     bool any = false;
     while (!c.AtCommand()) {
         const Token& t = c.toks[c.pos++];
@@ -4300,7 +4300,7 @@ bool CmdTransformModel(Ctx& c, const Token& cmd) {
 // $origin <x> <y> <z> [z rotation] Old-QC alias writing the same slots as $transformmodel
 // origin/angles; last of the two in the script wins. The optional 4th value is a yaw in degrees,
 // composed with the built-in +90 like $transformmodel angles.
-bool CmdOrigin(Ctx& c, const Token& cmd) {
+bool CmdOrigin(QcReader& c, const Token& cmd) {
     float x = 0, y = 0, z = 0;
     if (!c.WantFloat("an X offset", cmd, x) || !c.WantFloat("a Y offset", cmd, y) ||
         !c.WantFloat("a Z offset", cmd, z))
@@ -4319,7 +4319,7 @@ bool CmdOrigin(Ctx& c, const Token& cmd) {
 // $scale <float> Old-QC alias for $transformmodel scale. Scale is baked as each source loads, so
 // sources placed before this keep the previous scale (legacy g_currentscale per-file behavior) -
 // warn, but do not stop; last write wins for later ones.
-bool CmdScale(Ctx& c, const Token& cmd) {
+bool CmdScale(QcReader& c, const Token& cmd) {
     if (!c.WantFloat("a scale", cmd, c.in.scale))
         return false;
     if (!c.in.sources.empty())
@@ -4333,7 +4333,7 @@ bool CmdScale(Ctx& c, const Token& cmd) {
 // $upaxis <x|-x|y|-y|z|-z>: names the up direction of the art space so the compiler can rotate it
 // into Source's Z-up space. It writes the same slot as $transformmodel angles, so whichever comes
 // last wins. -x/-y are untested upstream, and z/-z both just leave the built-in +90 yaw.
-bool CmdUpAxis(Ctx& c, const Token& cmd) {
+bool CmdUpAxis(QcReader& c, const Token& cmd) {
     std::string axis;
     if (!c.WantOption("an axis", cmd, axis))
         return false;
@@ -4376,7 +4376,7 @@ bool CmdUpAxis(Ctx& c, const Token& cmd) {
 // average the position of every vertex they match, origin becomes an offset from that average, and
 // a bone-less attachment takes the bone those vertices weight to most (compile.cpp,
 // GenerateVertexAveragedAttachments).
-bool WantVec3(Ctx& c, const Token& cmd, pm::Vector3& v);
+bool WantVec3(QcReader& c, const Token& cmd, pm::Vector3& v);
 
 // The rotation whose X points along `x` and whose Z is as close to `z` as a right angle to X allows.
 // False when an axis is zero or the two are parallel.
@@ -4406,8 +4406,8 @@ bool RotationFromXZ(const pm::Vector3& x, const pm::Vector3& z, pm::matrix3x4& o
     return true;
 }
 
-bool CmdAttachment(Ctx& c, const Token& cmd) {
-    Ctx::PendingAttachment a;
+bool CmdAttachment(QcReader& c, const Token& cmd) {
+    QcReader::PendingAttachment a;
     if (!c.Want("a name", cmd, a.name))
         return false;
 
@@ -4451,7 +4451,7 @@ bool CmdAttachment(Ctx& c, const Token& cmd) {
             if (!c.Want("an attachment name", sub, src))
                 return false;
             auto it = std::find_if(c.attachments.begin(), c.attachments.end(),
-                                   [&](const Ctx::PendingAttachment& p) {
+                                   [&](const QcReader::PendingAttachment& p) {
                                        return p.filled &&
                                               _stricmp(p.name.c_str(), src.c_str()) == 0;
                                    });
@@ -4466,7 +4466,7 @@ bool CmdAttachment(Ctx& c, const Token& cmd) {
                 if (source == c.in.attachments.end())
                     return c.Fail(t.line, "$attachment \"" + keep +
                                           "\": inherit source \"" + src + "\" not defined above");
-                a = Ctx::PendingAttachment{};
+                a = QcReader::PendingAttachment{};
                 a.bone = source->bonename;
                 a.type = source->type & ~(cm::kAttachIsFromSource | cm::kAttachIsDeclared);
                 a.flags = source->flags;
@@ -4552,7 +4552,7 @@ bool CmdAttachment(Ctx& c, const Token& cmd) {
 // attachment imported by $datamodeljoints, fills the slot in place - that is the only way to sit a
 // DMX attachment between two scripted ones. Useful when a game or mod addresses attachments by
 // index instead of by name. A slot nothing ever fills is dropped with a warning.
-bool CmdDeclareAttachment(Ctx& c, const Token& cmd) {
+bool CmdDeclareAttachment(QcReader& c, const Token& cmd) {
     std::string name;
     if (!c.Want("a name", cmd, name))
         return false;
@@ -4567,7 +4567,7 @@ bool CmdDeclareAttachment(Ctx& c, const Token& cmd) {
 // $bonecullmethod <name> - bone_cull_type; replaces QC's $nocollapsebones (= none).
 // "skinned" is aggressive that also keeps every vertex-weighted bone.
 // $alwayscollapse overrules "none" and "skinned" per bone.
-bool CmdBoneCullMethod(Ctx& c, const Token& cmd) {
+bool CmdBoneCullMethod(QcReader& c, const Token& cmd) {
     std::string m;
     if (!c.WantOption("a cull method name", cmd, m))
         return false;
@@ -4587,14 +4587,14 @@ bool CmdBoneCullMethod(Ctx& c, const Token& cmd) {
 
 // $collapsebones: accepted for stock QCs. Bone collapse is on by default and $bonecullmethod
 // is what changes it, so this does nothing.
-bool CmdCollapseBones(Ctx&, const Token&) { return true; }
+bool CmdCollapseBones(QcReader&, const Token&) { return true; }
 
 // $skinnedLODs: accepted for stock QCs. A LOD mesh always keeps its own weights here.
-bool CmdSkinnedLods(Ctx&, const Token&) { return true; }
+bool CmdSkinnedLods(QcReader&, const Token&) { return true; }
 
 // $realignbones: realign every single-child bone chain so each bone points at its child. Skips
 // $definebone bones given a realign pair.
-bool CmdRealignBones(Ctx& c, const Token&) {
+bool CmdRealignBones(QcReader& c, const Token&) {
     c.in.realignBones = true;
     return true;
 }
@@ -4602,14 +4602,14 @@ bool CmdRealignBones(Ctx& c, const Token&) {
 // $lockbonelengths: stop source animation from stretching bones - every frame gets the bind-pose
 // local translation back, and each ik chain is re-solved so its end bone stays where the animation
 // put it.
-bool CmdLockBoneLengths(Ctx& c, const Token&) {
+bool CmdLockBoneLengths(QcReader& c, const Token&) {
     c.in.lockBoneLengths = true;
     return true;
 }
 
 // $limitrotation <bone> [sequence names...]: stock studiomdl accepts the sequence names but
 // calculates the alignment from every eligible animation.
-bool CmdLimitRotation(Ctx& c, const Token& cmd) {
+bool CmdLimitRotation(QcReader& c, const Token& cmd) {
     std::string bone;
     if (!c.Want("a bone name", cmd, bone))
         return false;
@@ -4621,13 +4621,13 @@ bool CmdLimitRotation(Ctx& c, const Token& cmd) {
 
 // $root <bone>: the bone motion extraction, $alignto and $angle work from. Resolved after the bone
 // table exists; unknown falls back to bone 0.
-bool CmdRoot(Ctx& c, const Token& cmd) {
+bool CmdRoot(QcReader& c, const Token& cmd) {
     return c.Want("a bone name", cmd, c.in.primaryRootBone);
 }
 
 // $unlockdefinebones: flips the default lock state for every $definebone after it. An unlocked bone
 // is appended AFTER the source union instead of replacing a source bone's bind pose.
-bool CmdUnlockDefineBones(Ctx& c, const Token&) {
+bool CmdUnlockDefineBones(QcReader& c, const Token&) {
     c.unlockDefineBones = true;
     return true;
 }
@@ -4635,7 +4635,7 @@ bool CmdUnlockDefineBones(Ctx& c, const Token&) {
 // $definebone <name> <parent> [locked|unlocked] <x y z> <p y r> [<x y z> <p y r>] The optional
 // second sextet is the realign transform; supplying it marks the bone pre-aligned, so RealignBones
 // leaves it alone.
-bool CmdDefineBone(Ctx& c, const Token& cmd) {
+bool CmdDefineBone(QcReader& c, const Token& cmd) {
     cm::ImportBone ib;
     if (!c.Want("a bone name", cmd, ib.name) ||
         !c.Want("a parent name (\"\" for a root bone)", cmd, ib.parent))
@@ -4684,7 +4684,7 @@ bool CmdDefineBone(Ctx& c, const Token& cmd) {
 
 // One or more bone names on the command line - the tagging commands all take a
 // list so the same command need not be repeated per bone.
-bool WantBoneNames(Ctx& c, const Token& cmd, std::vector<std::string>& names) {
+bool WantBoneNames(QcReader& c, const Token& cmd, std::vector<std::string>& names) {
     std::string first;
     if (!c.Want("a bone name", cmd, first))
         return false;
@@ -4696,7 +4696,7 @@ bool WantBoneNames(Ctx& c, const Token& cmd, std::vector<std::string>& names) {
 
 // $bonemerge <bone>...: tag BONE_USED_BY_BONE_MERGE so the bone survives the cull and a bonemerged
 // child model can find it.
-bool CmdBoneMerge(Ctx& c, const Token& cmd) {
+bool CmdBoneMerge(QcReader& c, const Token& cmd) {
     std::vector<std::string> names;
     if (!WantBoneNames(c, cmd, names))
         return false;
@@ -4706,7 +4706,7 @@ bool CmdBoneMerge(Ctx& c, const Token& cmd) {
 }
 
 // $donotcollapse <bone>...: force-keep the bones. Beats $alwayscollapse.
-bool CmdDoNotCollapse(Ctx& c, const Token& cmd) {
+bool CmdDoNotCollapse(QcReader& c, const Token& cmd) {
     std::vector<std::string> names;
     if (!WantBoneNames(c, cmd, names))
         return false;
@@ -4715,7 +4715,7 @@ bool CmdDoNotCollapse(Ctx& c, const Token& cmd) {
     return true;
 }
 
-bool CmdRealignBone(Ctx& c, const Token& cmd) {
+bool CmdRealignBone(QcReader& c, const Token& cmd) {
     std::string name;
     if (!c.Want("a bone name", cmd, name)) return false;
 
@@ -4754,7 +4754,7 @@ bool CmdRealignBone(Ctx& c, const Token& cmd) {
     return ApplyRealignBone(c, cmd.line, name, edit);
 }
 
-bool CmdNoRealign(Ctx& c, const Token& cmd) {
+bool CmdNoRealign(QcReader& c, const Token& cmd) {
     std::vector<std::string> names;
     if (!WantBoneNames(c, cmd, names))
         return false;
@@ -4769,7 +4769,7 @@ bool CmdNoRealign(Ctx& c, const Token& cmd) {
 
 // $renamebone <bone> <new name>: rename a bone in the finished output. Applied
 // after every other pass, so the rest of the script keeps naming the source bone.
-bool CmdRenameBone(Ctx& c, const Token& cmd) {
+bool CmdRenameBone(QcReader& c, const Token& cmd) {
     std::string from, to;
     if (!c.Want("a bone name", cmd, from) ||
         !c.Want("a replacement bone name", cmd, to))
@@ -4779,7 +4779,7 @@ bool CmdRenameBone(Ctx& c, const Token& cmd) {
 }
 
 // $alwayscollapse <bone>...: force-collapse the bones even when something would normally keep them.
-bool CmdAlwaysCollapse(Ctx& c, const Token& cmd) {
+bool CmdAlwaysCollapse(QcReader& c, const Token& cmd) {
     std::vector<std::string> names;
     if (!WantBoneNames(c, cmd, names))
         return false;
@@ -4791,7 +4791,7 @@ bool CmdAlwaysCollapse(Ctx& c, const Token& cmd) {
 // $hierarchy <child> <parent>: reparent a bone. Applied once the global bone table exists, so it
 // can join two source skeletons that were exported apart. A quoted empty parent makes the child a
 // root bone.
-bool CmdHierarchy(Ctx& c, const Token& cmd) {
+bool CmdHierarchy(QcReader& c, const Token& cmd) {
     cm::CompileInput::ForcedHierarchy fh;
     if (!c.Want("a bone name", cmd, fh.child) ||
         !c.Want("a parent bone name", cmd, fh.parent))
@@ -4807,14 +4807,14 @@ bool CmdHierarchy(Ctx& c, const Token& cmd) {
 // animation data.
 // ---------------------------------------------------------------------------
 
-bool WantOpenBrace(Ctx& c, const Token& cmd, const std::string& what) {
+bool WantOpenBrace(QcReader& c, const Token& cmd, const std::string& what) {
     if (c.AtCommand() || c.Cur().quoted || c.Cur().text != "{")
         return c.Fail(cmd.line, what + ": missing '{'");
     c.pos++;
     return true;
 }
 
-bool WantDegrees(Ctx& c, const Token& cmd, float& outRad) {
+bool WantDegrees(QcReader& c, const Token& cmd, float& outRad) {
     float deg = 0.0f;
     if (!c.WantFloat("an angle in degrees", cmd, deg))
         return false;
@@ -4824,7 +4824,7 @@ bool WantDegrees(Ctx& c, const Token& cmd, float& outRad) {
 
 // stiffness AND damping both clamp to [0,1000] (ParseJiggleDamping's tighter range is never
 // actually called)
-bool WantStiffness(Ctx& c, const Token& cmd, float& out) {
+bool WantStiffness(QcReader& c, const Token& cmd, float& out) {
     float v = 0.0f;
     if (!c.WantFloat("a stiffness value", cmd, v))
         return false;
@@ -4834,7 +4834,7 @@ bool WantStiffness(Ctx& c, const Token& cmd, float& out) {
 
 // ParseCommonJiggle - the options every subsection but `is_boing` accepts.
 // 1 = consumed, 0 = not a common option, -1 = parse error.
-int ParseCommonJiggle(Ctx& c, const Token& cmd, const std::string& o, cm::JiggleBone& jb) {
+int ParseCommonJiggle(QcReader& c, const Token& cmd, const std::string& o, cm::JiggleBone& jb) {
     auto num = [&](const char* what, float& dst) { return c.WantFloat(what, cmd, dst) ? 1 : -1; };
     if (o == "tip_mass") return num("a tip mass", jb.tipMass);
     if (o == "length") return num("a length", jb.length);
@@ -4859,7 +4859,7 @@ int ParseCommonJiggle(Ctx& c, const Token& cmd, const std::string& o, cm::Jiggle
 
 // one is_flexible / is_rigid / has_base_spring / is_boing block. The flags the
 // section itself implies are set by the caller, before the '{'.
-bool ParseJiggleSection(Ctx& c, const Token& cmd, const std::string& sect, cm::JiggleBone& jb) {
+bool ParseJiggleSection(QcReader& c, const Token& cmd, const std::string& sect, cm::JiggleBone& jb) {
     const std::string where = "$jigglebone:" + sect;
     if (!WantOpenBrace(c, cmd, where))
         return false;
@@ -4936,7 +4936,7 @@ bool ParseJiggleSection(Ctx& c, const Token& cmd, const std::string& sect, cm::J
 
 // $jigglebone <bone> { is_flexible|is_rigid|has_base_spring|is_boing { ... } }. Re-declaring a bone
 // overwrites its definition in place.
-bool CmdJiggleBone(Ctx& c, const Token& cmd) {
+bool CmdJiggleBone(QcReader& c, const Token& cmd) {
     cm::JiggleBone jb;
     if (!c.Want("a bone name", cmd, jb.bonename))
         return false;
@@ -5004,7 +5004,7 @@ bool CmdJiggleBone(Ctx& c, const Token& cmd) {
 // reads the driver's and the helper's local pose from that frame. A frame is
 // parent-relative in full, so a `posetrigger` is always absolute no matter the
 // block mode - one block can mix local `trigger`s with sampled ones.
-bool CmdDriverBone(Ctx& c, const Token& cmd) {
+bool CmdDriverBone(QcReader& c, const Token& cmd) {
     cm::ProceduralBone pb;
     if (!c.Want("a helper bone name", cmd, pb.helpername) ||
         !c.Want("a driver bone name", cmd, pb.drivername))
@@ -5169,7 +5169,7 @@ bool CmdDriverBone(Ctx& c, const Token& cmd) {
                               basepos.z + r.pos.z};
         // posetrigger samples a full parent-relative frame, so it is absolute
         // regardless of the block mode
-        if (!AddTrigger(c, r.at, pb, r.tol, r.driverRot, r.helperRot, pos,
+        if (!AddTrigger(c, r.at.line, pb, r.tol, r.driverRot, r.helperRot, pos,
                         blockAbsolute || r.frame >= 0))
             return false;
     }
@@ -5182,7 +5182,7 @@ bool CmdDriverBone(Ctx& c, const Token& cmd) {
 // attachment name if one matches and otherwise a bone name. The inline form of
 // a VRD <aimconstraint>; the parent and the base position both come from the
 // skeleton, so neither is asked for.
-bool CmdDriverAimAt(Ctx& c, const Token& cmd) {
+bool CmdDriverAimAt(QcReader& c, const Token& cmd) {
     cm::AimAtBone ab;
     ab.autobasepos = true;
     if (!c.Want("a bone name", cmd, ab.bonename) ||
@@ -5224,7 +5224,7 @@ bool CmdDriverAimAt(Ctx& c, const Token& cmd) {
 //   <aimconstraint> <bone> <parent> <aimname>
 //   <aimvector> / <upvector>  x y z    (normalized on read)
 //   <basepos>   x y z
-bool CmdProceduralBones(Ctx& c, const Token& cmd) {
+bool CmdProceduralBones(QcReader& c, const Token& cmd) {
     std::string filename;
     if (!c.Want("a .vrd file name", cmd, filename))
         return false;
@@ -5361,7 +5361,7 @@ bool CmdProceduralBones(Ctx& c, const Token& cmd) {
             // basepos is added before the scale, like stock studiomdl's `(basepos + pos) *
             // g_currentscale`
             pos = {basepos.x + pos.x, basepos.y + pos.y, basepos.z + pos.z};
-            if (!AddTrigger(c, at, *cur, tol, driverRot, helperRot, pos, true))
+            if (!AddTrigger(c, at.line, *cur, tol, driverRot, helperRot, pos, true))
                 return false;
 
             // rotateaxis pre-rotates the helper pose, jointorient post-rotates it
@@ -5391,38 +5391,38 @@ bool CmdProceduralBones(Ctx& c, const Token& cmd) {
     return true;
 }
 
-bool CmdAmbientBoost(Ctx& c, const Token&) {
+bool CmdAmbientBoost(QcReader& c, const Token&) {
     c.in.ambientBoost = true;
     return true;
 }
 
 // $donotcastshadows: sets STUDIOHDR_FLAGS_DO_NOT_CAST_SHADOWS, no arguments.
-bool CmdDoNotCastShadows(Ctx& c, const Token&) {
+bool CmdDoNotCastShadows(QcReader& c, const Token&) {
     c.in.doNotCastShadows = true;
     return true;
 }
 
 // $forcephonemecrossfade: sets STUDIOHDR_FLAGS_FORCE_PHONEME_CROSSFADE so the viseme check always
 // spans two phonemes. No arguments.
-bool CmdForcePhonemeCrossfade(Ctx& c, const Token&) {
+bool CmdForcePhonemeCrossfade(QcReader& c, const Token&) {
     c.in.forcePhonemeCrossfade = true;
     return true;
 }
 
 // $noforcedfade: model never fades out from level/fallback distance settings.
-bool CmdNoForcedFade(Ctx& c, const Token&) {
+bool CmdNoForcedFade(QcReader& c, const Token&) {
     c.in.noForcedFade = true;
     return true;
 }
 
 // $casttextureshadows: static prop casts alpha-channel texture shadows in VRAD.
-bool CmdCastTextureShadows(Ctx& c, const Token&) {
+bool CmdCastTextureShadows(QcReader& c, const Token&) {
     c.in.castTextureShadows = true;
     return true;
 }
 
 // $constantdirectionallight <scale>: light dot stored as a 0-255 byte.
-bool CmdConstantDirectionalLight(Ctx& c, const Token& cmd) {
+bool CmdConstantDirectionalLight(QcReader& c, const Token& cmd) {
     float scale = 0.0f;
     if (!c.WantFloat("a scale", cmd, scale))
         return false;
@@ -5434,14 +5434,14 @@ bool CmdConstantDirectionalLight(Ctx& c, const Token& cmd) {
 // $skipboneinbbox: clears useBoneInBBox, so the auto-generated hitboxes (and the sequence boxes
 // derived from them) grow from the bone's vertices alone instead of always containing the bone
 // origin. No arguments, no effect when $hboxset is authored.
-bool CmdSkipBoneInBBox(Ctx& c, const Token&) {
+bool CmdSkipBoneInBBox(QcReader& c, const Token&) {
     c.in.skipBoneInBBox = true;
     return true;
 }
 
 // $bbox accepts six raw coordinates or declared render mesh names.
 // Mesh bounds are calculated in model space during compilation.
-bool CmdBBox(Ctx& c, const Token& cmd) {
+bool CmdBBox(QcReader& c, const Token& cmd) {
     c.in.bboxMeshes.clear();
     if (!c.AtCommand()) {
         char* end = nullptr;
@@ -5475,7 +5475,7 @@ bool CmdBBox(Ctx& c, const Token& cmd) {
 
 // $cbox <minx miny minz> <maxx maxy maxz>: the view clipping box. Zero unless given, which is what
 // every stock model ships.
-bool CmdCBox(Ctx& c, const Token& cmd) {
+bool CmdCBox(QcReader& c, const Token& cmd) {
     if (!c.WantFloat("a min x", cmd, c.in.cbox[0].x) ||
         !c.WantFloat("a min y", cmd, c.in.cbox[0].y) ||
         !c.WantFloat("a min z", cmd, c.in.cbox[0].z) ||
@@ -5495,7 +5495,7 @@ bool CmdCBox(Ctx& c, const Token& cmd) {
 // default rotatemodel (+90 yaw) applied to it. With a bone the numbers are bone space and the
 // command also emits a rigid "__illumPosition" attachment, which the header then points at so the
 // position follows that bone.
-bool CmdIllumPosition(Ctx& c, const Token& cmd) {
+bool CmdIllumPosition(QcReader& c, const Token& cmd) {
     if (c.in.illumpositionSet)
         return c.Fail(cmd.line, "duplicate $illumposition");
 
@@ -5518,7 +5518,7 @@ bool CmdIllumPosition(Ctx& c, const Token& cmd) {
 // tools as the view origin. Same source -> model swizzle as the static $illumposition, but this one
 // IS scaled by $scale, which the compile stage applies. `autoheight` derives Z from the eyeballs
 // (rounded mean of their |z|) and treats the authored Z as an offset from it.
-bool CmdEyePosition(Ctx& c, const Token& cmd) {
+bool CmdEyePosition(QcReader& c, const Token& cmd) {
     pm::Vector3 pos;
     if (!c.WantFloat("an X position", cmd, pos.x) ||
         !c.WantFloat("a Y position", cmd, pos.y) ||
@@ -5536,7 +5536,7 @@ bool CmdEyePosition(Ctx& c, const Token& cmd) {
 
 // $maxeyedeflection <degrees>: how far off center the eyes may turn before the head takes over.
 // Stored as its cosine; 0 means the engine's own cos(30) default.
-bool CmdMaxEyeDeflection(Ctx& c, const Token& cmd) {
+bool CmdMaxEyeDeflection(QcReader& c, const Token& cmd) {
     float deg;
     if (!c.WantFloat("an angle in degrees", cmd, deg))
         return false;
@@ -5545,7 +5545,7 @@ bool CmdMaxEyeDeflection(Ctx& c, const Token& cmd) {
 }
 
 // $cdmaterials "path" ["path" ...] - takes every path up to the next command.
-bool CmdCdMaterials(Ctx& c, const Token& cmd) {
+bool CmdCdMaterials(QcReader& c, const Token& cmd) {
     std::string first;
     if (!c.Want("a material path", cmd, first))
         return false;
@@ -5558,7 +5558,7 @@ bool CmdCdMaterials(Ctx& c, const Token& cmd) {
 // $renamematerial <from> <to> - rewrite one loaded texture's name, so it must come after the
 // $body/$model that loaded it. Exact (case-insensitive) match first, then a substring fallback,
 // matching stock studiomdl.
-bool CmdRenameMaterial(Ctx& c, const Token& cmd) {
+bool CmdRenameMaterial(QcReader& c, const Token& cmd) {
     std::string from, to;
     if (!c.Want("a material name", cmd, from) ||
         !c.Want("a replacement material", cmd, to))
@@ -5568,7 +5568,7 @@ bool CmdRenameMaterial(Ctx& c, const Token& cmd) {
 
 // $overridematerial <name> - point every loaded texture at one material. The
 // entries are not merged, so an N-material model still writes N identical slots.
-bool CmdOverrideMaterial(Ctx& c, const Token& cmd) {
+bool CmdOverrideMaterial(QcReader& c, const Token& cmd) {
     std::string to;
     if (!c.Want("a material name", cmd, to))
         return false;
@@ -5582,7 +5582,7 @@ bool CmdOverrideMaterial(Ctx& c, const Token& cmd) {
 // $collapsematerial <from> <to> - faces that load with <from> take <to> instead,
 // merging both into one material and mesh. Resolved at load time, so it must
 // come before the $body/$model that loads <from>.
-bool CmdCollapseMaterial(Ctx& c, const Token& cmd) {
+bool CmdCollapseMaterial(QcReader& c, const Token& cmd) {
     std::string from, to;
     if (!c.Want("a material name", cmd, from) ||
         !c.Want("a material to collapse to", cmd, to))
@@ -5591,7 +5591,7 @@ bool CmdCollapseMaterial(Ctx& c, const Token& cmd) {
 }
 
 // One $set body: `material <replaced> <replacement>` lines until '}'.
-bool ParseTextureSet(Ctx& c, const Token& cmd, std::vector<cm::CompileInput::SkinReplace>& fam) {
+bool ParseTextureSet(QcReader& c, const Token& cmd, std::vector<cm::CompileInput::SkinReplace>& fam) {
     if (!WantOpenBrace(c, cmd, "$texturegroup $set"))
         return false;
 
@@ -5624,7 +5624,7 @@ bool ParseTextureSet(Ctx& c, const Token& cmd, std::vector<cm::CompileInput::Ski
 }
 
 // replacemodel <model> <rendermesh-or-file> - this LOD draws different geometry
-bool ParseReplaceModel(Ctx& c, const Token& cmd, cm::ScriptLod& lod) {
+bool ParseReplaceModel(QcReader& c, const Token& cmd, cm::ScriptLod& lod) {
     cm::LodReplacement r;
     if (!c.Want("a model name", cmd, r.src) ||
         !c.Want("a replacement mesh", cmd, r.dst))
@@ -5670,7 +5670,7 @@ bool ParseReplaceModel(Ctx& c, const Token& cmd, cm::ScriptLod& lod) {
 
 // removemodel <model> - this LOD stops drawing the model entirely. Stored as a model replacement
 // with no replacement geometry.
-bool ParseRemoveModel(Ctx& c, const Token& cmd, cm::ScriptLod& lod) {
+bool ParseRemoveModel(QcReader& c, const Token& cmd, cm::ScriptLod& lod) {
     cm::LodReplacement r;
     if (!c.Want("a model name", cmd, r.src))
         return false;
@@ -5689,7 +5689,7 @@ bool ParseRemoveModel(Ctx& c, const Token& cmd, cm::ScriptLod& lod) {
 
 // decimatemodel <model> <factor> - auto-generate this LOD from the full-detail
 // mesh. factor is the share of triangles kept: 1.0 = all, 0.5 = half.
-bool ParseDecimateModel(Ctx& c, const Token& cmd, cm::ScriptLod& lod) {
+bool ParseDecimateModel(QcReader& c, const Token& cmd, cm::ScriptLod& lod) {
     cm::LodReplacement r;
     if (!c.Want("a model name", cmd, r.src) ||
         !c.WantFloat("a decimation factor", cmd, r.decimation))
@@ -5705,7 +5705,7 @@ bool ParseDecimateModel(Ctx& c, const Token& cmd, cm::ScriptLod& lod) {
     return true;
 }
 
-bool CmdAllowRootLods(Ctx& c, const Token& cmd) {
+bool CmdAllowRootLods(QcReader& c, const Token& cmd) {
     if (!c.WantInt("a root LOD count", cmd, c.in.allowRootLods))
         return false;
     if (c.in.allowRootLods < 0 || c.in.allowRootLods > 255)
@@ -5717,7 +5717,7 @@ bool CmdAllowRootLods(Ctx& c, const Token& cmd) {
 //
 // A shadow LOD reserves switch value -1, which is what identifies it to the
 // engine, and has facial animation off by default.
-bool CmdMinLod(Ctx& c, const Token& cmd) {
+bool CmdMinLod(QcReader& c, const Token& cmd) {
     if (!c.WantInt("a non-negative LOD index", cmd, c.in.minLod))
         return false;
     if (c.in.minLod < 0)
@@ -5725,7 +5725,7 @@ bool CmdMinLod(Ctx& c, const Token& cmd) {
     return true;
 }
 
-bool CmdLod(Ctx& c, const Token& cmd) {
+bool CmdLod(QcReader& c, const Token& cmd) {
     const bool isShadow = _stricmp(cmd.text.c_str(), "$shadowlod") == 0;
 
     for (const cm::ScriptLod& prev : c.in.scriptLods)
@@ -5857,7 +5857,7 @@ bool CmdLod(Ctx& c, const Token& cmd) {
 
 // $lodcmdlist <name> { <$lod options> ... } - raw tokens `lodcmdlist <name>`
 // splices into a $lod / $shadowlod block. Names match case-insensitively.
-bool CmdLodCmdList(Ctx& c, const Token& cmd) {
+bool CmdLodCmdList(QcReader& c, const Token& cmd) {
     std::string name;
     if (!c.Want("a name", cmd, name))
         return false;
@@ -5892,7 +5892,7 @@ bool CmdLodCmdList(Ctx& c, const Token& cmd) {
 // $rendermeshcmdlist <name> { <$rendermesh body options> ... } - raw tokens that
 // `$rendermeshcmdlist <name>` splices into a $rendermesh body. Names match
 // case-insensitively; $exceptionlist is per-mesh and not allowed here.
-bool CmdRenderMeshCmdList(Ctx& c, const Token& cmd) {
+bool CmdRenderMeshCmdList(QcReader& c, const Token& cmd) {
     std::string name;
     if (!c.Want("a name", cmd, name))
         return false;
@@ -5935,7 +5935,7 @@ bool CmdRenderMeshCmdList(Ctx& c, const Token& cmd) {
 // $texturegroup [name] accepts positional material rows or explicit $set blocks.
 // Legacy row 0 defines columns; later rows and each $set append skin families.
 // Family 0 uses the model's own materials, shared across all groups.
-bool CmdTextureGroup(Ctx& c, const Token& cmd) {
+bool CmdTextureGroup(QcReader& c, const Token& cmd) {
     if (!c.AtCommand() && (c.Cur().quoted || c.Cur().text != "{")) {
         std::string name;
         if (!c.Want("a group name", cmd, name))
@@ -6002,7 +6002,7 @@ bool CmdTextureGroup(Ctx& c, const Token& cmd) {
 // $meshsortorder { <material> ... } - draw order for the meshes of every
 // submodel, and for the $modelgroups holding them. The engine never sorts
 // meshes, so this is the only handle on which translucent surface lands on top.
-bool CmdMeshSortOrder(Ctx& c, const Token& cmd) {
+bool CmdMeshSortOrder(QcReader& c, const Token& cmd) {
     if (!WantOpenBrace(c, cmd, cmd.text))
         return false;
 
@@ -6027,7 +6027,7 @@ bool CmdMeshSortOrder(Ctx& c, const Token& cmd) {
 //         [angles <p> <y> <r>] [radius <r>] [name <hitboxname>]
 // The trailing clauses are stock's positional optionals ($hbox ... [angles]
 // [radius] [name]) turned into named ones, same treatment as $attachment.
-bool ParseHbox(Ctx& c, const Token& cmd, cm::HitboxSet& set) {
+bool ParseHbox(QcReader& c, const Token& cmd, cm::HitboxSet& set) {
     cm::HitBox hb;
     if (!c.WantInt("a hit group", cmd, hb.group) ||
         !c.Want("a bone name", cmd, hb.bonename) ||
@@ -6087,7 +6087,7 @@ bool ParseHbox(Ctx& c, const Token& cmd, cm::HitboxSet& set) {
 
 // $hboxset <name> [{ $hbox ... }] also accepts stock's flat, order-dependent
 // form. Declaring any set turns automatic hitbox generation off entirely.
-bool CmdHitboxSet(Ctx& c, const Token& cmd) {
+bool CmdHitboxSet(QcReader& c, const Token& cmd) {
     cm::HitboxSet set;
     if (!c.Want("a set name", cmd, set.name))
         return false;
@@ -6114,7 +6114,7 @@ bool CmdHitboxSet(Ctx& c, const Token& cmd) {
     return ApplyHitboxSet(c, cmd.line, std::move(set));
 }
 
-bool CmdHboxOutsideSet(Ctx& c, const Token& cmd) {
+bool CmdHboxOutsideSet(QcReader& c, const Token& cmd) {
     if (c.activeHitboxSet < 0) {
         pulse::diag::WarnAt({c.Path(), cmd.line}, "$hbox has no preceding $hboxset; using set \"default\"");
         c.in.hitboxsets.push_back({"default", {}});
@@ -6125,7 +6125,7 @@ bool CmdHboxOutsideSet(Ctx& c, const Token& cmd) {
     return ParseHbox(c, cmd, c.in.hitboxsets[static_cast<size_t>(c.activeHitboxSet)]);
 }
 
-bool CmdHGroup(Ctx& c, const Token& cmd) {
+bool CmdHGroup(QcReader& c, const Token& cmd) {
     int group;
     std::string bone;
     if (!c.WantInt("a hit group", cmd, group) ||
@@ -6142,7 +6142,7 @@ bool CmdHGroup(Ctx& c, const Token& cmd) {
 // rather than a silently-deferred rename. The point is reusing one hitbox
 // layout under a different set name - a shared block pulled in by (future)
 // $include can be renamed at the use site without editing the block.
-bool CmdRenameHboxSet(Ctx& c, const Token& cmd) {
+bool CmdRenameHboxSet(QcReader& c, const Token& cmd) {
     std::string target, newname;
     if (!c.Want("a hitbox set name", cmd, target) ||
         !c.Want("a new name", cmd, newname))
@@ -6168,7 +6168,7 @@ bool CmdRenameHboxSet(Ctx& c, const Token& cmd) {
 
 // $poseparameter <name> <min> <max> [wrap | loop <value>]. Re-declaring a name updates it in place,
 // matching LookupPoseParameter.
-bool CmdPoseParameter(Ctx& c, const Token& cmd) {
+bool CmdPoseParameter(QcReader& c, const Token& cmd) {
     std::string name;
     if (!c.Want("a name", cmd, name))
         return false;
@@ -6211,7 +6211,7 @@ bool CmdPoseParameter(Ctx& c, const Token& cmd) {
 
 // $ikchain <name> <endbone> [control value] [knee x y z] [height h] [pad p] [floor f] [center x y
 // z].
-bool CmdIkChain(Ctx& c, const Token& cmd) {
+bool CmdIkChain(QcReader& c, const Token& cmd) {
     std::string name;
     if (!c.Want("a name", cmd, name))
         return false;
@@ -6265,7 +6265,7 @@ bool CmdIkChain(Ctx& c, const Token& cmd) {
 }
 
 // $ikautoplaylock <chain> <position_weight> <rotation_weight>.
-bool CmdIkAutoplayLock(Ctx& c, const Token& cmd) {
+bool CmdIkAutoplayLock(QcReader& c, const Token& cmd) {
     cm::IkLock lock;
     if (!c.Want("an ik chain name", cmd, lock.name) ||
         !c.WantFloat("a position weight", cmd, lock.flPosWeight) ||
@@ -6277,7 +6277,7 @@ bool CmdIkAutoplayLock(Ctx& c, const Token& cmd) {
 // Shared body for $weightlist / $defaultweightlist, inline or braced. Each `<bone> <weight>` adds
 // an entry whose position weight defaults to the rotation weight; a following `posweight <val>`
 // overrides the last entry's position weight. A nonzero posweight needs a nonzero weight.
-bool ParseWeightEntries(Ctx& c, const Token& cmd, const std::string& listname,
+bool ParseWeightEntries(QcReader& c, const Token& cmd, const std::string& listname,
                         std::vector<cm::WeightList::Entry>& entries) {
     bool braced = false;
     if (!c.Eof() && !c.Cur().quoted && c.Cur().text == "{") {
@@ -6320,7 +6320,7 @@ bool ParseWeightEntries(Ctx& c, const Token& cmd, const std::string& listname,
 }
 
 // $weightlist <name> { <bone> <weight> [posweight <val>] ... }.
-bool CmdWeightList(Ctx& c, const Token& cmd) {
+bool CmdWeightList(QcReader& c, const Token& cmd) {
     std::string name;
     if (!c.Want("a name", cmd, name))
         return false;
@@ -6336,7 +6336,7 @@ bool CmdWeightList(Ctx& c, const Token& cmd) {
 
 // $defaultweightlist { <bone> <weight> [posweight <val>] ... }. Fills weightlist slot 0;
 // re-declaring replaces it.
-bool CmdDefaultWeightList(Ctx& c, const Token& cmd) {
+bool CmdDefaultWeightList(QcReader& c, const Token& cmd) {
     c.in.defaultWeights.clear();
     return ParseWeightEntries(c, cmd, "<default>", c.in.defaultWeights);
 }
@@ -6347,7 +6347,7 @@ bool CmdDefaultWeightList(Ctx& c, const Token& cmd) {
 // ---------------------------------------------------------------------------
 
 // $defaultfps <fps>: the fps a new animation starts with.
-bool CmdDefaultFps(Ctx& c, const Token& cmd) {
+bool CmdDefaultFps(QcReader& c, const Token& cmd) {
     float fps = 0.0f;
     if (!c.WantFloat("a frame rate", cmd, fps))
         return false;
@@ -6359,7 +6359,7 @@ bool CmdDefaultFps(Ctx& c, const Token& cmd) {
 
 // $motionrollback <sec>: the motionrollback a new animation starts with. Per-anim `motionrollback`
 // still overrides it.
-bool CmdMotionRollback(Ctx& c, const Token& cmd) {
+bool CmdMotionRollback(QcReader& c, const Token& cmd) {
     float sec = 0.0f;
     if (!c.WantFloat("a rollback in seconds", cmd, sec))
         return false;
@@ -6371,24 +6371,24 @@ bool CmdMotionRollback(Ctx& c, const Token& cmd) {
 
 // $nosequence: accepted for stock-QC compatibility. A sequence-less model already compiles by
 // default, so this is a no-op.
-bool CmdNoSequence(Ctx&, const Token&) { return true; }
+bool CmdNoSequence(QcReader&, const Token&) { return true; }
 
 // $defaultfadein / $defaultfadeout <seconds>.
-bool CmdDefaultFadeIn(Ctx& c, const Token& cmd) {
+bool CmdDefaultFadeIn(QcReader& c, const Token& cmd) {
     return c.WantFloat("a time", cmd, c.defaultFadeIn);
 }
-bool CmdDefaultFadeOut(Ctx& c, const Token& cmd) {
+bool CmdDefaultFadeOut(QcReader& c, const Token& cmd) {
     return c.WantFloat("a time", cmd, c.defaultFadeOut);
 }
 
-bool CmdLCaseAllSequences(Ctx& c, const Token&) {
+bool CmdLCaseAllSequences(QcReader& c, const Token&) {
     c.lcaseSequences = true;
     return true;
 }
 
 // $allowactivityname <name>: opt-in whitelist. Declare one and every $sequence activity must be on
 // the list, so a typo'd ACT_ name fails the compile instead of silently becoming a new activity.
-bool CmdAllowActivityName(Ctx& c, const Token& cmd) {
+bool CmdAllowActivityName(QcReader& c, const Token& cmd) {
     std::string name;
     if (!c.Want("an activity name", cmd, name))
         return false;
@@ -6398,7 +6398,7 @@ bool CmdAllowActivityName(Ctx& c, const Token& cmd) {
 
 // $sectionframes <frames> <minframelimit>: animation compression sectioning. Stock's defaults are
 // 30 120.
-bool CmdSectionFrames(Ctx& c, const Token& cmd) {
+bool CmdSectionFrames(QcReader& c, const Token& cmd) {
     int frames = 0, minLimit = 0;
     if (!c.WantInt("a section length in frames", cmd, frames) ||
         !c.WantInt("a minimum frame limit", cmd, minLimit))
@@ -6419,7 +6419,7 @@ bool CmdSectionFrames(Ctx& c, const Token& cmd) {
 //
 // lowres is the encoding every game reads and the default. highres is the frame encoding, which
 // only L4D2, SFM and GMod read; stock studiomdl defaults to it in the L4D2 and SFM branches.
-bool CmdAnimBlockSize(Ctx& c, const Token& cmd) {
+bool CmdAnimBlockSize(QcReader& c, const Token& cmd) {
     int size = 0;
     if (!c.WantInt("a block size in bytes", cmd, size))
         return false;
@@ -6467,7 +6467,7 @@ bool CmdAnimBlockSize(Ctx& c, const Token& cmd) {
 // .mdl so the model can be posed before its .ani block finishes loading. Stating any entry replaces
 // the writer's automatic choice for EVERY bone, so a script that uses this must list all the bones
 // it wants cached.
-bool CmdBoneSaveFrame(Ctx& c, const Token& cmd) {
+bool CmdBoneSaveFrame(QcReader& c, const Token& cmd) {
     cm::BoneSaveFrame bsf;
     if (!c.Want("a bone name", cmd, bsf.name))
         return false;
@@ -6492,7 +6492,7 @@ bool CmdBoneSaveFrame(Ctx& c, const Token& cmd) {
 // remains automatic; the legacy collision commands set it explicitly.
 // ---------------------------------------------------------------------------
 
-bool WantVec3(Ctx& c, const Token& cmd, pm::Vector3& v) {
+bool WantVec3(QcReader& c, const Token& cmd, pm::Vector3& v) {
     return c.WantFloat("an X value", cmd, v.x) &&
            c.WantFloat("a Y value", cmd, v.y) &&
            c.WantFloat("a Z value", cmd, v.z);
@@ -6505,7 +6505,7 @@ bool WantVec3(Ctx& c, const Token& cmd, pm::Vector3& v) {
 // The shape name is not authored - a body is named by its BONE everywhere in
 // the .phy, so the name is only ever a diagnostic label and is taken from
 // whatever identifies the shape (its bone, its rendermesh, its file).
-bool ParsePhysShape(Ctx& c, const Token& cmd, const std::string& mode,
+bool ParsePhysShape(QcReader& c, const Token& cmd, const std::string& mode,
                     const std::string& ref, cm::PhysicsShape& sh) {
     const bool fromRender = mode != "fromfile";
     const bool fromMesh   = mode == "fromrendermesh";
@@ -6586,7 +6586,7 @@ bool ParsePhysShape(Ctx& c, const Token& cmd, const std::string& mode,
 
 // True when the next token is a bare number - the optional trailing friction,
 // as opposed to the next axis letter or '}'.
-bool AtNumber(Ctx& c) {
+bool AtNumber(QcReader& c) {
     if (c.Eof() || c.Cur().quoted)
         return false;
     const std::string& s = c.Cur().text;
@@ -6603,7 +6603,7 @@ bool AtNumber(Ctx& c) {
 // one convex hull each, values in bone space and scaled by $scale:
 //   box <mins xyz> <maxs xyz> [orientation xyz]   sphere <center xyz> <radius> [segments]
 //   capsule <point0 xyz> <point1 xyz> <radius0> <radius1> [segments]
-bool ParsePhysPrimitive(Ctx& c, const Token& cmd, cm::PhysicsShape& sh) {
+bool ParsePhysPrimitive(QcReader& c, const Token& cmd, cm::PhysicsShape& sh) {
     std::string type;
     if (!c.WantOption("box, sphere or capsule", cmd, type) ||
         !c.Want("a bone name", cmd, sh.parentBone))
@@ -6665,7 +6665,7 @@ bool ParsePhysPrimitive(Ctx& c, const Token& cmd, cm::PhysicsShape& sh) {
 //
 // `joint` may already hold axes from an earlier $physicsjoint on the same bone;
 // naming an axis twice is an error either way, not a silent last-one-wins.
-bool ParsePhysJoint(Ctx& c, const Token& cmd, cm::PhysicsJoint& joint) {
+bool ParsePhysJoint(QcReader& c, const Token& cmd, cm::PhysicsJoint& joint) {
     const std::string where = "$physicsjoint \"" + joint.bonename + "\"";
     const bool braced = !c.Eof() && !c.Cur().quoted && c.Cur().text == "{";
     if (braced)
@@ -6724,7 +6724,7 @@ bool ParsePhysJoint(Ctx& c, const Token& cmd, cm::PhysicsJoint& joint) {
 //
 // `mk` may already hold fields from an earlier $physicsmarkup on the same bone;
 // writing a field twice is an error either way, not a silent last-one-wins.
-bool ParsePhysMarkup(Ctx& c, const Token& cmd, cm::PhysicsMarkup& mk) {
+bool ParsePhysMarkup(QcReader& c, const Token& cmd, cm::PhysicsMarkup& mk) {
     const std::string where = "$physicsmarkup \"" + mk.bonename + "\"";
     const bool braced = !c.Eof() && !c.Cur().quoted && c.Cur().text == "{";
     if (braced)
@@ -6785,7 +6785,7 @@ bool ParsePhysMarkup(Ctx& c, const Token& cmd, cm::PhysicsMarkup& mk) {
     return true;
 }
 
-bool CmdPhysicsModel(Ctx& c, const Token& cmd) {
+bool CmdPhysicsModel(QcReader& c, const Token& cmd) {
     if (!WantOpenBrace(c, cmd, cmd.text))
         return false;
 
@@ -6944,7 +6944,7 @@ bool CmdPhysicsModel(Ctx& c, const Token& cmd) {
     return true;
 }
 
-cm::PhysicsMarkup& LegacyMarkup(Ctx& c, const std::string& bone) {
+cm::PhysicsMarkup& LegacyMarkup(QcReader& c, const std::string& bone) {
     for (cm::PhysicsMarkup& mk : c.in.physMarkups)
         if (_stricmp(mk.bonename.c_str(), bone.c_str()) == 0)
             return mk;
@@ -6954,7 +6954,7 @@ cm::PhysicsMarkup& LegacyMarkup(Ctx& c, const std::string& bone) {
     return mk;
 }
 
-cm::PhysicsJoint& LegacyJoint(Ctx& c, const std::string& bone) {
+cm::PhysicsJoint& LegacyJoint(QcReader& c, const std::string& bone) {
     for (cm::PhysicsJoint& joint : c.in.physJoints)
         if (_stricmp(joint.bonename.c_str(), bone.c_str()) == 0)
             return joint;
@@ -6963,7 +6963,7 @@ cm::PhysicsJoint& LegacyJoint(Ctx& c, const std::string& bone) {
     return c.in.physJoints.back();
 }
 
-void RemovePhysicsPair(Ctx& c, const std::string& a, const std::string& b) {
+void RemovePhysicsPair(QcReader& c, const std::string& a, const std::string& b) {
     std::vector<cm::PhysicsCollidePair>& pairs = c.in.physCollidePairs;
     pairs.erase(std::remove_if(pairs.begin(), pairs.end(),
                                [&](const cm::PhysicsCollidePair& pair) {
@@ -6975,7 +6975,7 @@ void RemovePhysicsPair(Ctx& c, const std::string& a, const std::string& b) {
                 pairs.end());
 }
 
-bool CmdLegacyCollision(Ctx& c, const Token& cmd, cm::PhysicsBuildMode mode) {
+bool CmdLegacyCollision(QcReader& c, const Token& cmd, cm::PhysicsBuildMode mode) {
     std::string file;
     if (!c.Want("a collision source filename", cmd, file))
         return false;
@@ -7155,18 +7155,18 @@ bool CmdLegacyCollision(Ctx& c, const Token& cmd, cm::PhysicsBuildMode mode) {
     return true;
 }
 
-bool CmdCollisionModel(Ctx& c, const Token& cmd) {
+bool CmdCollisionModel(QcReader& c, const Token& cmd) {
     return CmdLegacyCollision(c, cmd, cm::PhysicsBuildMode::Single);
 }
 
-bool CmdCollisionJoints(Ctx& c, const Token& cmd) {
+bool CmdCollisionJoints(QcReader& c, const Token& cmd) {
     return CmdLegacyCollision(c, cmd, cm::PhysicsBuildMode::Ragdoll);
 }
 
 // $datamodelphysics <file> - the DmePhysicsShape dags of a model DMX, each one
 // rigid on its most-weighted bone, plus its physicsPrimitiveList capsules/boxes
 // hulled per bone. Joints and mass stay in $physicsmodel.
-bool CmdDataModelPhysics(Ctx& c, const Token& cmd) {
+bool CmdDataModelPhysics(QcReader& c, const Token& cmd) {
     std::string file;
     if (!c.Want("a source filename", cmd, file))
         return false;
@@ -7176,16 +7176,16 @@ bool CmdDataModelPhysics(Ctx& c, const Token& cmd) {
 // The $physicsmodel body commands, written at top level. Listed in the command
 // table only so they report what is actually wrong instead of "unknown
 // command" - the same reason $hbox is listed.
-bool CmdPhysicsOutsideModel(Ctx& c, const Token& cmd) {
+bool CmdPhysicsOutsideModel(QcReader& c, const Token& cmd) {
     return c.Fail(cmd.line, cmd.text + " must appear inside a $physicsmodel { } block");
 }
 
 // the dispatch loop, defined under the command table - $include reenters it
-bool RunCommands(Ctx& c);
+bool RunCommands(QcReader& c);
 
 // $pushd <dir> / $popd select the primary directory for source files.
 // Relative pushes nest under the current directory. Popping the root is a no-op.
-bool CmdPushD(Ctx& c, const Token& cmd) {
+bool CmdPushD(QcReader& c, const Token& cmd) {
     std::string dir;
     if (!c.Want("a directory", cmd, dir))
         return false;
@@ -7195,7 +7195,7 @@ bool CmdPushD(Ctx& c, const Token& cmd) {
     return true;
 }
 
-bool CmdPopD(Ctx& c, const Token&) {
+bool CmdPopD(QcReader& c, const Token&) {
     if (c.sourceDirStack.size() > 1)
         c.sourceDirStack.pop_back();
     return true;
@@ -7209,7 +7209,7 @@ bool CmdPopD(Ctx& c, const Token&) {
 //
 // This is NOT $addincludesearchdir - source files and $include scripts keep
 // separate lists. -filesearchdir is searched after this list.
-bool CmdAddSearchDir(Ctx& c, const Token& cmd) {
+bool CmdAddSearchDir(QcReader& c, const Token& cmd) {
     std::string dir;
     if (!c.Want("a directory", cmd, dir))
         return false;
@@ -7225,7 +7225,7 @@ bool CmdAddSearchDir(Ctx& c, const Token& cmd) {
 // $include can serve it. A relative dir is relative to the file registering it,
 // the same rule the $include path itself follows, and is resolved here so the
 // entry means one place no matter who reads it later.
-bool CmdAddIncludeSearchDir(Ctx& c, const Token& cmd) {
+bool CmdAddIncludeSearchDir(QcReader& c, const Token& cmd) {
     std::string dir;
     if (!c.Want("a directory", cmd, dir))
         return false;
@@ -7238,7 +7238,7 @@ bool CmdAddIncludeSearchDir(Ctx& c, const Token& cmd) {
 // $break [<message>]. Stops reading the script here: everything below is ignored, in this file and
 // in every parent that $included it, but the model still compiles from what was read so far. The
 // flag is sticky because each RunCommands level would otherwise carry on at its own next token.
-bool CmdBreak(Ctx& c, const Token& cmd) {
+bool CmdBreak(QcReader& c, const Token& cmd) {
     if (!c.AtCommand()) {
         const Token& msg = c.toks[c.pos++];
         std::printf("$break: %s (%s line %d)\n", msg.text.c_str(), c.file.c_str(),
@@ -7252,7 +7252,7 @@ bool CmdBreak(Ctx& c, const Token& cmd) {
 }
 
 // $print <message>. Writes the message to the console and carries on.
-bool CmdPrint(Ctx& c, const Token& cmd) {
+bool CmdPrint(QcReader& c, const Token& cmd) {
     if (c.AtCommand())
         return c.Fail(cmd.line, "$print needs a message");
     std::printf("%s\n", c.toks[c.pos++].text.c_str());
@@ -7261,14 +7261,14 @@ bool CmdPrint(Ctx& c, const Token& cmd) {
 
 // $assert [<message>]. The hard counterpart to $break: reaching this line is a
 // compile error, so a $if branch a script never meant to take can say so.
-bool CmdAssert(Ctx& c, const Token& cmd) {
+bool CmdAssert(QcReader& c, const Token& cmd) {
     if (!c.AtCommand())
         return c.Fail(cmd.line, "$assert: " + c.toks[c.pos++].text);
     return c.Fail(cmd.line, "$assert failed");
 }
 
 // $qcassert <boneexists|importboneexists> <bone> [source] <true|false>
-bool CmdQcAssert(Ctx& c, const Token& cmd) {
+bool CmdQcAssert(QcReader& c, const Token& cmd) {
     std::string type, bone;
     if (!c.WantOption("boneexists or importboneexists", cmd, type) ||
         !c.Want("a bone name", cmd, bone))
@@ -7333,7 +7333,7 @@ enum class VarLookup { Found, Unknown, BadIndex };
 
 // "name" or "name[i]" - the latter is a list's 0-based element as a scalar.
 // Unknown means the name is undefined; BadIndex fills err.
-VarLookup FindVar(const Ctx& c, const std::string& ref, Ctx::Variable& out, std::string& err) {
+VarLookup FindVar(const QcReader& c, const std::string& ref, QcReader::Variable& out, std::string& err) {
     const size_t open = ref.find('[');
     const auto it = c.variables.find(ref.substr(0, open));
     if (it == c.variables.end())
@@ -7365,7 +7365,7 @@ VarLookup FindVar(const Ctx& c, const std::string& ref, Ctx::Variable& out, std:
 }
 
 // Rewrite every $name$ / $name[i]$ in a token to its $definevariable value.
-bool ExpandVars(Ctx& c, Token& t) {
+bool ExpandVars(QcReader& c, Token& t) {
     if (t.text.find('$') == std::string::npos)
         return true;
     std::string out;
@@ -7376,7 +7376,7 @@ bool ExpandVars(Ctx& c, Token& t) {
             continue;
         }
         const std::string name = t.text.substr(i + 1, e - i - 1);
-        Ctx::Variable var;
+        QcReader::Variable var;
         std::string err;
         const VarLookup found = FindVar(c, name, var, err);
         if (found == VarLookup::BadIndex)
@@ -7393,7 +7393,7 @@ bool ExpandVars(Ctx& c, Token& t) {
 }
 
 // Only a whole, unquoted reference expands into separate list arguments.
-bool ExpandVarTokens(Ctx& c, const Token& token, std::vector<Token>& out) {
+bool ExpandVarTokens(QcReader& c, const Token& token, std::vector<Token>& out) {
     if (!token.quoted && !token.text.empty() && token.text[0] == '$' &&
         VarRefEnd(token.text, 0) == token.text.size() - 1) {
         const auto it = c.variables.find(token.text.substr(1, token.text.size() - 2));
@@ -7415,7 +7415,7 @@ bool ExpandVarTokens(Ctx& c, const Token& token, std::vector<Token>& out) {
     return true;
 }
 
-bool ExpandCommandVars(Ctx& c);
+bool ExpandCommandVars(QcReader& c);
 
 // $include "file.qci" [localdir] [optional]   (scriplib's
 // AttemptConditionalInclude; its nofallbackdir flag is `localdir` here, its
@@ -7431,7 +7431,7 @@ bool ExpandCommandVars(Ctx& c);
 // script's directory, then to each $addincludesearchdir dir. Everything else in
 // an included file - source filenames, $proceduralbones - stays relative to the
 // ROOT script's directory, matching how stock keeps cddir pinned to the top.
-bool SpliceInclude(Ctx& c) {
+bool SpliceInclude(QcReader& c) {
     if (!ExpandCommandVars(c)) return false;
 
     const Token cmd = c.toks[c.pos]; // the $include token
@@ -7496,7 +7496,7 @@ bool SpliceInclude(Ctx& c) {
     }
     if (full.empty()) {
         c.toks.erase(c.toks.begin() + c.pos, c.toks.begin() + directiveEnd);
-        for (Ctx::IncludeFrame& f : c.includeFrames)
+        for (QcReader::IncludeFrame& f : c.includeFrames)
             if (f.endPos > c.pos)
                 f.endPos -= (directiveEnd - c.pos);
         if (optional)
@@ -7545,7 +7545,7 @@ bool SpliceInclude(Ctx& c) {
     // drop the $include directive, splice the file in its place, and open a
     // frame so pos crossing its end restores file/curDir and the cycle guard.
     c.toks.erase(c.toks.begin() + c.pos, c.toks.begin() + directiveEnd);
-    for (Ctx::IncludeFrame& fr : c.includeFrames)
+    for (QcReader::IncludeFrame& fr : c.includeFrames)
         if (fr.endPos > c.pos)
             fr.endPos -= (directiveEnd - c.pos);
     const size_t at = c.pos;
@@ -7558,16 +7558,16 @@ bool SpliceInclude(Ctx& c) {
 }
 
 // Conditional handlers, defined below - the hook resolves them at read time.
-bool CmdIf(Ctx& c, const Token& cmd);
-bool CmdIfdef(Ctx& c, const Token& cmd);
-bool CmdIfndef(Ctx& c, const Token& cmd);
-bool CmdSwitch(Ctx& c, const Token& cmd);
+bool CmdIf(QcReader& c, const Token& cmd);
+bool CmdIfdef(QcReader& c, const Token& cmd);
+bool CmdIfndef(QcReader& c, const Token& cmd);
+bool CmdSwitch(QcReader& c, const Token& cmd);
 
 // Runs the conditional whose command token sits at the cursor, splicing the
 // winning branch in place. Returns false only when nothing matched.
-bool ResolveConditionalHere(Ctx& c) {
+bool ResolveConditionalHere(QcReader& c) {
     const char* t = c.toks[c.pos].text.c_str();
-    bool (*fn)(Ctx&, const Token&) =
+    bool (*fn)(QcReader&, const Token&) =
         _stricmp(t, "$if") == 0       ? CmdIf     :
         _stricmp(t, "$ifdef") == 0    ? CmdIfdef  :
         _stricmp(t, "$ifndef") == 0   ? CmdIfndef :
@@ -7581,7 +7581,7 @@ bool ResolveConditionalHere(Ctx& c) {
     return true;
 }
 
-void ResolveDirectives(Ctx& c) {
+void ResolveDirectives(QcReader& c) {
     if (c.resolvingInclude || c.abortErr || c.rawCollect)
         return;
     c.resolvingInclude = true;
@@ -7645,7 +7645,7 @@ void SubstMacroParams(Token& t, const std::vector<std::string>& params,
 // One past the last token the command at c.pos will read: the next $command at
 // brace depth 0, so a braced body's inner $commands ($hbox, $physicsshape, ...)
 // stay inside the run. A $name$ token is a variable reference, not a command.
-size_t CommandExtent(const Ctx& c) {
+size_t CommandExtent(const QcReader& c) {
     int depth = 0;
     size_t i = c.pos + 1;
     for (; i < c.toks.size(); i++) {
@@ -7666,7 +7666,7 @@ size_t CommandExtent(const Ctx& c) {
 
 // Expand per command so redefinitions take effect where written.
 // Variable definitions, macros and conditionals expand in their own handlers.
-bool ExpandCommandVars(Ctx& c) {
+bool ExpandCommandVars(QcReader& c) {
     const char* cmd = c.toks[c.pos].text.c_str();
     if (_stricmp(cmd, "$definemacro") == 0 || _stricmp(cmd, "$if") == 0 ||
         _stricmp(cmd, "$ifdef") == 0 || _stricmp(cmd, "$ifndef") == 0 ||
@@ -7694,7 +7694,7 @@ bool ExpandCommandVars(Ctx& c) {
         c.SpliceAt(i, values);
         const size_t removed = i + values.size();
         c.toks.erase(c.toks.begin() + removed);
-        for (Ctx::IncludeFrame& frame : c.includeFrames)
+        for (QcReader::IncludeFrame& frame : c.includeFrames)
             if (frame.endPos > removed) frame.endPos--;
 
         end = end - 1 + values.size();
@@ -7706,7 +7706,7 @@ bool ExpandCommandVars(Ctx& c) {
 // A -defvar name keeps its launch value - overriding the script is the point of
 // the switch. Says so on stdout rather than changing a value behind the author's
 // back, and is the one place a variable command does not hard-error.
-bool PinnedByDefVar(Ctx& c, const Token& cmd, const std::string& name) {
+bool PinnedByDefVar(QcReader& c, const Token& cmd, const std::string& name) {
     if (!c.IsLockedVar(name))
         return false;
     std::printf("%s(%d): %s \"%s\" ignored - pinned to \"%s\" by -defvar\n",
@@ -7720,7 +7720,7 @@ bool CondNumeric(const std::string& s);
 // "( ... )" arithmetic: + - * / with precedence, unary sign, nested parens.
 // A $name$ operand must hold a single number; anything else is an error.
 struct ArithEval {
-    Ctx& c;
+    QcReader& c;
     const Token& cmd;
     const std::string& s;
     size_t i = 0;
@@ -7750,7 +7750,7 @@ struct ArithEval {
         if (e == std::string::npos) return Stop("unclosed variable reference");
         const std::string name = s.substr(i + 1, e - i - 1);
         i = e + 1;
-        Ctx::Variable var;
+        QcReader::Variable var;
         std::string err;
         const VarLookup found = FindVar(c, name, var, err);
         if (found == VarLookup::BadIndex) return Stop(err);
@@ -7804,7 +7804,7 @@ struct ArithEval {
 };
 
 // Whole results print without a decimal point, so (2 * 3) can feed an int field.
-bool EvalArithmetic(Ctx& c, const Token& cmd, const std::string& expr, std::string& out) {
+bool EvalArithmetic(QcReader& c, const Token& cmd, const std::string& expr, std::string& out) {
     ArithEval e{c, cmd, expr};
     const double v = e.Factor(); // the outer "( ... )" is itself one factor
     if (e.ok && e.Peek() != '\0') e.Stop("unexpected text after the closing \")\"");
@@ -7819,7 +7819,7 @@ bool EvalArithmetic(Ctx& c, const Token& cmd, const std::string& expr, std::stri
     return true;
 }
 
-bool ReadVariableValue(Ctx& c, const Token& cmd, Ctx::Variable& value) {
+bool ReadVariableValue(QcReader& c, const Token& cmd, QcReader::Variable& value) {
     if (c.Eof()) return c.Fail(cmd.line, cmd.text + " expects a value");
 
     Token token = c.toks[c.pos++];
@@ -7876,11 +7876,11 @@ bool ReadVariableValue(Ctx& c, const Token& cmd, Ctx::Variable& value) {
     return true;
 }
 
-bool SetVariable(Ctx& c, const Token& cmd, bool redefine) {
+bool SetVariable(QcReader& c, const Token& cmd, bool redefine) {
     if (!c.Eof() && !ExpandVars(c, c.toks[c.pos])) return false;
 
     std::string name;
-    Ctx::Variable value;
+    QcReader::Variable value;
     if (!c.Want("a name", cmd, name))
         return false;
     if (name.find_first_of("[]") != std::string::npos)
@@ -7905,12 +7905,12 @@ bool SetVariable(Ctx& c, const Token& cmd, bool redefine) {
 
 // $definevariable <name> <value>, <name> [<value> ...] or <name> (<arithmetic>);
 // a list element may also be an (<arithmetic>).
-bool CmdDefineVariable(Ctx& c, const Token& cmd) {
+bool CmdDefineVariable(QcReader& c, const Token& cmd) {
     return SetVariable(c, cmd, false);
 }
 
 // $redefinevariable accepts the same values and requires an existing name.
-bool CmdRedefineVariable(Ctx& c, const Token& cmd) {
+bool CmdRedefineVariable(QcReader& c, const Token& cmd) {
     return SetVariable(c, cmd, true);
 }
 
@@ -7918,7 +7918,7 @@ bool IsCommandName(const std::string& name); // the kCommands lookup, below
 
 // $definemacro <name> [<param>[=<default>] ...] <body> $endmacro.
 // Parameters end at the first $command. Body references resolve on invocation.
-bool CmdDefineMacro(Ctx& c, const Token& cmd) {
+bool CmdDefineMacro(QcReader& c, const Token& cmd) {
     std::string name;
     if (!c.Want("a name", cmd, name))
         return false;
@@ -7934,7 +7934,7 @@ bool CmdDefineMacro(Ctx& c, const Token& cmd) {
         return c.Fail(cmd.line, "$definemacro \"" + name + "\" shadows the "
                                 "built-in $" + name + " - pick another name");
 
-    Ctx::Macro m;
+    QcReader::Macro m;
     while (!c.AtCommand()) {
         const std::string declaration = c.toks[c.pos++].text;
         const size_t equal = declaration.find('=');
@@ -7981,14 +7981,14 @@ bool CmdDefineMacro(Ctx& c, const Token& cmd) {
 }
 
 // $endmacro only ever closes a $definemacro body; on its own it is a typo.
-bool CmdEndMacroOutside(Ctx& c, const Token& cmd) {
+bool CmdEndMacroOutside(QcReader& c, const Token& cmd) {
     return c.Fail(cmd.line, "$endmacro without a $definemacro");
 }
 
 // $<macroname> <arg> ... - splice the body in where the invocation stands, with
 // $param$ replaced by the arguments. The spliced tokens are then parsed exactly
 // as if written inline, so a macro can hold any commands at all.
-bool ExpandMacro(Ctx& c, const Token& cmd, const Ctx::Macro& m) {
+bool ExpandMacro(QcReader& c, const Token& cmd, const QcReader::Macro& m) {
     if (++c.macroExpansions > lim::kMaxMacroExpansions)
         return c.Fail(cmd.line, "macro expansion limit reached (" +
                                 std::to_string(lim::kMaxMacroExpansions) +
@@ -8078,7 +8078,7 @@ struct CondTok {
 };
 
 // Consume the '{' that opens a block body.
-bool ExpectBrace(Ctx& c, const Token& cmd) {
+bool ExpectBrace(QcReader& c, const Token& cmd) {
     if (c.Eof() || c.Cur().quoted || c.Cur().text != "{")
         return c.Fail(cmd.line, cmd.text + " expects a \"{\" block");
     c.pos++;
@@ -8087,7 +8087,7 @@ bool ExpectBrace(Ctx& c, const Token& cmd) {
 
 // The tokens between a '{' (already consumed) and its matching '}' (dropped),
 // kept raw so they expand where they are spliced rather than here.
-bool CollectBlock(Ctx& c, const Token& cmd, std::vector<Token>& body) {
+bool CollectBlock(QcReader& c, const Token& cmd, std::vector<Token>& body) {
     const bool savedRaw = c.rawCollect;
     c.rawCollect = true;
     for (int depth = 1;;) {
@@ -8109,7 +8109,7 @@ bool CollectBlock(Ctx& c, const Token& cmd, std::vector<Token>& body) {
 
 // Read a condition up to the '{' that opens its block, expanding $name$ as it
 // goes. Operators are whitespace-separated tokens: "a == b", not "a==b".
-bool ReadCondition(Ctx& c, const Token& cmd, std::vector<CondTok>& out) {
+bool ReadCondition(QcReader& c, const Token& cmd, std::vector<CondTok>& out) {
     for (;;) {
         if (c.Eof() || (!c.Cur().quoted && c.Cur().text == "}"))
             return c.Fail(cmd.line, cmd.text + " is missing the \"{\" that opens its block");
@@ -8131,7 +8131,7 @@ bool ReadCondition(Ctx& c, const Token& cmd, std::vector<CondTok>& out) {
 // Both sides of && and || are always evaluated, so an undefined variable in the
 // half that cannot change the answer still reports itself.
 struct CondEval {
-    Ctx& c;
+    QcReader& c;
     const Token& cmd;
     const std::vector<CondTok>& toks;
     size_t pos = 0;
@@ -8156,7 +8156,7 @@ struct CondEval {
             value = t.text;
             return CondTruthy(value);
         }
-        Ctx::Variable var;
+        QcReader::Variable var;
         std::string err;
         const VarLookup found = FindVar(c, t.text, var, err);
         if (found == VarLookup::BadIndex)
@@ -8205,7 +8205,7 @@ struct CondEval {
     }
 };
 
-bool EvalCondition(Ctx& c, const Token& cmd, const std::vector<CondTok>& toks,
+bool EvalCondition(QcReader& c, const Token& cmd, const std::vector<CondTok>& toks,
                    bool& result) {
     CondEval e{c, cmd, toks};
     const bool r = e.Or();
@@ -8222,7 +8222,7 @@ bool EvalCondition(Ctx& c, const Token& cmd, const std::vector<CondTok>& toks,
 // $ifndef is the same read, negated.
 // The name is taken bare and unexpanded; anything past it means a comparison
 // was written, which belongs under $if.
-bool ReadDefName(Ctx& c, const Token& cmd, bool& result) {
+bool ReadDefName(QcReader& c, const Token& cmd, bool& result) {
     if (c.Eof() || c.Cur().quoted || c.Cur().text == "{" || c.Cur().text == "}")
         return c.Fail(cmd.line, cmd.text + " expects a variable name");
     const Token name = c.toks[c.pos++];
@@ -8234,7 +8234,7 @@ bool ReadDefName(Ctx& c, const Token& cmd, bool& result) {
     return true;
 }
 
-void ReportBranch(const Ctx& c, const Token& first, const Token& last, bool active) {
+void ReportBranch(const QcReader& c, const Token& first, const Token& last, bool active) {
     if (!pulse::api::Active() || first.apiSource < 0 || first.apiSource != last.apiSource ||
         first.line <= 0 || last.line < first.line)
         return;
@@ -8250,7 +8250,7 @@ void ReportBranch(const Ctx& c, const Token& first, const Token& last, bool acti
 // $ifndef with the same shape but a name check in every clause. Every clause's
 // condition is evaluated even once one has won, so a typo in a later $elif is
 // still reported; only the BODIES of the losers go unread.
-bool IfChain(Ctx& c, const Token& cmd, bool ifdef, bool negate = false) {
+bool IfChain(QcReader& c, const Token& cmd, bool ifdef, bool negate = false) {
     std::vector<Token> chosen;
     bool taken = false;
     for (Token clause = cmd;;) {
@@ -8289,20 +8289,20 @@ bool IfChain(Ctx& c, const Token& cmd, bool ifdef, bool negate = false) {
     return true;
 }
 
-bool CmdIf(Ctx& c, const Token& cmd) { return IfChain(c, cmd, false); }
-bool CmdIfdef(Ctx& c, const Token& cmd) { return IfChain(c, cmd, true); }
-bool CmdIfndef(Ctx& c, const Token& cmd) { return IfChain(c, cmd, true, /*negate=*/true); }
+bool CmdIf(QcReader& c, const Token& cmd) { return IfChain(c, cmd, false); }
+bool CmdIfdef(QcReader& c, const Token& cmd) { return IfChain(c, cmd, true); }
+bool CmdIfndef(QcReader& c, const Token& cmd) { return IfChain(c, cmd, true, /*negate=*/true); }
 
 // $switch <variable> { $case <value> { ... } ... $default { ... } }. The value
 // compare is exact - a $case is a label, not a condition.
-bool CmdSwitch(Ctx& c, const Token& cmd) {
+bool CmdSwitch(QcReader& c, const Token& cmd) {
     if (c.Eof() || (!c.Cur().quoted && c.Cur().text == "{"))
         return c.Fail(cmd.line, "$switch expects a variable name");
     const Token var = c.toks[c.pos++];
     if (HasVarRef(var.text))
         return c.Fail(var.line, "$switch takes the bare variable name, not \"" +
                                 var.text + "\"");
-    Ctx::Variable found;
+    QcReader::Variable found;
     std::string err;
     const VarLookup lookup = FindVar(c, var.text, found, err);
     if (lookup == VarLookup::BadIndex)
@@ -8362,17 +8362,17 @@ bool CmdSwitch(Ctx& c, const Token& cmd) {
 
 // CmdIf and CmdSwitch consume their own clauses, so one reaching command
 // position is standing on its own.
-bool CmdElifOutside(Ctx& c, const Token& cmd) {
+bool CmdElifOutside(QcReader& c, const Token& cmd) {
     return c.Fail(cmd.line, cmd.text + " without an $if above it");
 }
 
-bool CmdCaseOutside(Ctx& c, const Token& cmd) {
+bool CmdCaseOutside(QcReader& c, const Token& cmd) {
     return c.Fail(cmd.line, cmd.text + " outside a $switch body");
 }
 
 // $forcecapsules: undocumented top-level flag in Valve's survivor QCs.
 // No capsule build path exists here, so it is accepted and silently ignored.
-bool CmdForceCapsules(Ctx&, const Token&) { return true; }
+bool CmdForceCapsules(QcReader&, const Token&) { return true; }
 
 // ---------------------------------------------------------------------------
 // Command table - the whole supported surface. Add, rename or drop a line and
@@ -8381,7 +8381,7 @@ bool CmdForceCapsules(Ctx&, const Token&) { return true; }
 
 struct Command {
     const char* name;
-    bool (*fn)(Ctx&, const Token&);
+    bool (*fn)(QcReader&, const Token&);
 };
 
 constexpr Command kCommands[] = {
@@ -8560,7 +8560,7 @@ bool IsCommandName(const std::string& name) {
 // keepGoing: moves past the failed command at `start`. Only the first error is reported
 // (missing files report themselves); later ones may only follow from what was skipped.
 // A command whose { never closes has no end to skip to, so that stops the read.
-bool SkipFailedCommand(Ctx& c, size_t start) {
+bool SkipFailedCommand(QcReader& c, size_t start) {
     if (!c.keepGoing || c.abortErr)
         return false;
 
@@ -8584,7 +8584,7 @@ bool SkipFailedCommand(Ctx& c, size_t start) {
     return true;
 }
 
-bool RunCommands(Ctx& c) {
+bool RunCommands(QcReader& c) {
     pulse::perf::SortTag("command");
     while (!c.Eof()) {
         if (c.scriptBreak) // $break, here or in a file this one $included
@@ -8674,7 +8674,7 @@ bool LoadQcScript(const char* rawPath, cm::CompileInput& out, std::string* err,
                   const SearchDirs& fileDirs, const ScriptFiles* unsaved) {
     const std::string normalizedPath = pulse::FilePath(rawPath).string();
     const char* path = normalizedPath.c_str();
-    Ctx c{out};
+    QcReader c{out};
     c.unsaved = unsaved;
     c.keepGoing = pulse::dependencies::g_keepGoing;
 

@@ -9,7 +9,7 @@
 #include <vector>
 
 #include "common/dependencies.h"
-#include "script/scriptctx.h"
+#include "script/scriptstate.h"
 
 namespace pulse::loader::detail {
 
@@ -18,21 +18,21 @@ std::string Lower(std::string s);
 // File names: the extension helpers, and which reader an extension picks.
 std::string StripExtension(const std::string& s);
 std::string WithDmxExtension(const std::string& s);
-std::string WithSourceExtension(const Ctx& c, const std::string& s);
+std::string WithSourceExtension(const ScriptState& c, const std::string& s);
 bool IsSmdPath(const std::string& s);
 bool IsFbxPath(const std::string& s);
 
 // Where a source file is, or empty with every candidate in `tried`. FailMissing reports that.
-fs::path FindSourceFile(const Ctx& c, const std::string& filename, std::vector<fs::path>* tried);
-bool FailMissing(Ctx& c, int line, const std::string& what, const std::vector<fs::path>& tried,
+fs::path FindSourceFile(const ScriptState& c, const std::string& filename, std::vector<fs::path>* tried);
+bool FailMissing(ScriptState& c, int line, const std::string& what, const std::vector<fs::path>& tried,
                  pulse::dependencies::Kind kind = pulse::dependencies::Kind::Source);
 
 // Loads a source file, or an embedded one by its virtual name. LoadRigDmx opens a DMX for its rig alone.
-source::Source* LoadSource(Ctx& c, const std::string& filename, int line,
+source::Source* LoadSource(ScriptState& c, const std::string& filename, int line,
                            bool morphSource = false, MeshEdit* edit = nullptr,
                            source::LoadKind kind = source::LoadKind::Model);
-source::Source* LoadAnimationSource(Ctx& c, int line, const std::string& file);
-std::shared_ptr<pulse::dmx::Datamodel> LoadRigDmx(Ctx& c, const Token& cmd,
+source::Source* LoadAnimationSource(ScriptState& c, int line, const std::string& file);
+std::shared_ptr<pulse::dmx::Datamodel> LoadRigDmx(ScriptState& c, int line,
                                                  const std::string& filename,
                                                  const std::string& what);
 

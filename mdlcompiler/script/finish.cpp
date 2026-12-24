@@ -40,8 +40,8 @@ static std::string RenameExprMorph(const std::string& expr, const std::string& f
 
 // $renamemorph: the delta states plus every script reference to them, in one
 // pass after parsing. Renames apply in script order, so chains work.
-static bool ApplyMorphRenames(Ctx& c) {
-    for (const Ctx::MorphRename& rn : c.morphRenames) {
+static bool ApplyMorphRenames(ScriptState& c) {
+    for (const ScriptState::MorphRename& rn : c.morphRenames) {
         auto swapName = [&](std::string& s) {
             if (_stricmp(s.c_str(), rn.from.c_str()) == 0)
                 s = rn.to;
@@ -106,7 +106,7 @@ static bool ApplyMorphRenames(Ctx& c) {
         }
         for (cm::CompileInput::FixedFlex& fx : c.in.fixedFlexes)
             swapName(fx.name);
-        for (Ctx::PendingAttachment& a : c.attachments)
+        for (ScriptState::PendingAttachment& a : c.attachments)
             for (std::string& m : a.flexmorphs)
                 swapName(m);
         for (FaceMarkup::Entry& e : c.face.entries)
@@ -123,7 +123,7 @@ static bool ApplyMorphRenames(Ctx& c) {
 // the matrix mirrors the .pulsemdl loader exactly: absolute seeds local from
 // the inverse model rotation, an explicit angles overrides the rotation part,
 // and the translation is stuffed in last.
-static void FinishAttachments(Ctx& c) {
+static void FinishAttachments(ScriptState& c) {
     std::vector<cm::Attachment> scripted;
     const pm::RadianEuler defaultRot =
         c.in.rotationSet
@@ -131,7 +131,7 @@ static void FinishAttachments(Ctx& c) {
             : (c.in.upAxisY ? pm::RadianEuler{pm::kPiF / 2.0f, 0.0f, pm::kPiF / 2.0f}
                             : pm::RadianEuler{0.0f, 0.0f, pm::kPiF / 2.0f});
 
-    for (const Ctx::PendingAttachment& p : c.attachments) {
+    for (const ScriptState::PendingAttachment& p : c.attachments) {
         // a $declareattachment nothing scripted claimed: adopt the DMX source
         // attachment of that name, lifting it out of the floating tail so it
         // lands at the pinned index instead of after every scripted one
@@ -195,7 +195,7 @@ static void FinishAttachments(Ctx& c) {
 // loop is the bodypart array. A part ranks by the last-drawn material it holds.
 // The choice list inside a part is never touched, so `mesh`/`studio`/`blank`
 // keep the indices SetBodygroup's second argument addresses.
-static void SortBodyPartsForMeshOrder(Ctx& c) {
+static void SortBodyPartsForMeshOrder(ScriptState& c) {
     if (c.in.meshSortOrder.empty())
         return;
 
@@ -233,7 +233,7 @@ static void SortBodyPartsForMeshOrder(Ctx& c) {
 
 // A $meshsortorder name no drawn mesh carries orders nothing. Silence there
 // would hide a typo as "my layering just didn't work".
-static void CheckMeshSortOrder(Ctx& c) {
+static void CheckMeshSortOrder(ScriptState& c) {
     for (const std::string& want : c.in.meshSortOrder) {
         bool found = false;
         for (const auto& bp : c.in.bodyparts)
@@ -250,7 +250,7 @@ static void CheckMeshSortOrder(Ctx& c) {
 }
 
 // The passes that need the whole script read, shared by both script loaders.
-bool FinishScript(Ctx& c, cm::CompileInput& out, std::string* err) {
+bool FinishScript(ScriptState& c, cm::CompileInput& out, std::string* err) {
     if (out.outname.empty()) {
         if (err) *err = c.file + ": no $modelname";
         return false;

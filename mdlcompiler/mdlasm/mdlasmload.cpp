@@ -36,7 +36,7 @@ constexpr const char* kPrefix = "mdlasm:";
 
 // What a pass works with: the document, the loader state and the labels diagnostics use.
 struct Load {
-    Ctx& c;
+    ScriptState& c;
     const md::Document& d;
 
     // Registers a node so a failure names it; the returned value is the "line" every Apply takes.
@@ -90,7 +90,7 @@ std::string VirtualName(md::Uid uid, const md::SourceFile& source) {
 // ---------------------------------------------------------------------------
 
 bool Definition(Load& l) {
-    Ctx& c = l.c;
+    ScriptState& c = l.c;
     const md::ModelDefinition& def = l.d.definition;
     const int line = l.Node("Model Definition");
 
@@ -160,7 +160,7 @@ bool RenderDefinition(Load& l) {
 
     const md::RenderDefinition& render = node->render;
 
-    Ctx& c = l.c;
+    ScriptState& c = l.c;
     c.in.renderPass = static_cast<int>(render.pass);
     c.in.ambientBoost = render.ambientBoost;
     c.in.doNotCastShadows = render.doNotCastShadows;
@@ -306,7 +306,7 @@ bool MaterialReplaces(Load& l) {
 // ---------------------------------------------------------------------------
 
 bool BoneDefinitions(Load& l) {
-    Ctx& c = l.c;
+    ScriptState& c = l.c;
 
     // A .mdlasm realigns only through Realign Bone nodes, and Always Collapse also takes a defined bone.
     c.in.realignIkChains = false;
@@ -511,7 +511,7 @@ struct ScopedScale {
 };
 
 bool Meshes(Load& l) {
-    Ctx& c = l.c;
+    ScriptState& c = l.c;
 
     // Each enabled band edit applies to the meshes listed before it, after their own blocks.
     const auto order = md::MeshOrder(l.d);
@@ -616,7 +616,7 @@ bool SourceSkeletonEdits(Load& l) {
 }
 
 bool Groups(Load& l) {
-    Ctx& c = l.c;
+    ScriptState& c = l.c;
     for (const md::ModelGroup& group : l.d.groups) {
         if (!group.enabled) continue;
 
@@ -661,7 +661,7 @@ bool Groups(Load& l) {
 // $texturegroup: each enabled Texture Group node appends one skin family, as a $set block does, listing the
 // replacements that change their material. Studio's textureSkinFamilies builds the same list.
 bool TextureGroups(Load& l) {
-    Ctx& c = l.c;
+    ScriptState& c = l.c;
     for (const md::TextureGroup& group : l.d.textureGroups) {
         if (!group.enabled) continue;
 
@@ -695,7 +695,7 @@ bool Attachments(Load& l) {
         }
 
         const int line = l.Node("Attachment: " + Quoted(attachment.name));
-        Ctx::PendingAttachment a;
+        ScriptState::PendingAttachment a;
         a.name = attachment.name;
         a.bone = attachment.bone;
         a.origin = attachment.origin;
@@ -740,7 +740,7 @@ bool Hitboxes(Load& l) {
 
 // Eyeballs first: their order is the eyeball index an eyelid names.
 bool Face(Load& l) {
-    Ctx& c = l.c;
+    ScriptState& c = l.c;
     for (const md::Eyeball& eyeball : l.d.eyeballs) {
         if (!eyeball.enabled) continue;
 
@@ -786,7 +786,7 @@ bool Face(Load& l) {
 
 // `$setflex` in list order; the bake itself is the .qc one (compile.cpp ApplyBindPoseBake).
 bool SetFlexes(Load& l) {
-    Ctx& c = l.c;
+    ScriptState& c = l.c;
     for (const md::SetFlexNode& node : l.d.setFlexes) {
         if (!node.enabled || node.morph.empty()) continue;
 
@@ -835,7 +835,7 @@ std::unique_ptr<source::Source> PosedSource(const md::SetBindPoseNode& node, flo
 // `$setbindpose`; the bake itself is the .qc one (compile.cpp ApplyBindPoseBake). A hand pose is held apart from
 // the loaded sources, so no other pass reads it.
 bool SetBindPoses(Load& l) {
-    Ctx& c = l.c;
+    ScriptState& c = l.c;
     bool enabled = false;
     for (const md::SetBindPoseNode& node : l.d.setBindPoses) {
         if (!node.enabled) continue;
@@ -956,7 +956,7 @@ cm::JiggleBone JiggleOf(const md::JiggleSettings& s, const std::string& bone) {
 }
 
 bool BoneMarkups(Load& l) {
-    Ctx& c = l.c;
+    ScriptState& c = l.c;
     for (const md::BoneMarkupNode& node : l.d.boneMarkups) {
         if (!node.targetsBone()) continue;
 
@@ -977,7 +977,6 @@ bool BoneMarkups(Load& l) {
                     return c.Fail(line, "$driverbone \"" + node.bone + "\": no enabled triggers");
 
                 // `helper` -1 is the entry's own bone; each bone reads its own pose from every trigger.
-                const Token at{"$driverbone trigger", line, false};
                 const auto build = [&](const std::string& name, float influenceOutput, int helper,
                                        cm::ProceduralBone& pb) {
                     pb.helpername = name;
@@ -1004,7 +1003,7 @@ bool BoneMarkups(Load& l) {
                         // Smart Blend replaces the tolerance and does not twist, so each trigger is one target pose.
                         const float tolerance = procedural->smartBlend ? 1.0f : trigger.tolerance;
                         const size_t count = pb.triggers.size();
-                        if (!AddTrigger(c, at, pb, tolerance, trigger.driverAngles, helperPose.angles, pos,
+                        if (!AddTrigger(c, line, pb, tolerance, trigger.driverAngles, helperPose.angles, pos,
                                         !procedural->local))
                             return false;
                         // AddTrigger drops a trigger past the cap.
@@ -1014,7 +1013,7 @@ bool BoneMarkups(Load& l) {
                         // AddTrigger drops a trigger past the cap, so only a pushed one is twisted.
                         for (const float sign : {1.0f, -1.0f}) {
                             const size_t before = pb.triggers.size();
-                            if (!AddTrigger(c, at, pb, trigger.tolerance, trigger.driverAngles, helperPose.angles, pos,
+                            if (!AddTrigger(c, line, pb, trigger.tolerance, trigger.driverAngles, helperPose.angles, pos,
                                             !procedural->local))
                                 return false;
                             if (pb.triggers.size() == before) break;
@@ -1121,7 +1120,7 @@ bool JiggleChainOptimizers(Load& l) {
 
 // A render mesh by its own name (matched without case, as the document does), else a source file name or a fused
 // choice by its name.
-source::Source* ModelNamed(Ctx& c, const std::string& name) {
+source::Source* ModelNamed(ScriptState& c, const std::string& name) {
     for (const auto& [alias, source] : c.rendermeshes)
         if (_stricmp(alias.c_str(), name.c_str()) == 0)
             return source;
@@ -1140,7 +1139,7 @@ std::string SimplifyProblem(const source::SimplifySettings& s) {
 }
 
 bool Lods(Load& l) {
-    Ctx& c = l.c;
+    ScriptState& c = l.c;
     const md::LodSettings& settings = l.d.lodSettings;
     if (settings.minLod) c.in.minLod = settings.minLod;
     if (settings.allowRootLods) c.in.allowRootLods = settings.allowRootLods;
@@ -1213,7 +1212,7 @@ const char* ImportTypeWord(cm::PhysicsImportType type) {
 }
 
 // A render mesh by its own name, as the script spells it.
-std::string MeshAlias(Ctx& c, const std::string& name) {
+std::string MeshAlias(ScriptState& c, const std::string& name) {
     for (const auto& entry : c.rendermeshes)
         if (_stricmp(entry.first.c_str(), name.c_str()) == 0)
             return entry.first;
@@ -1221,7 +1220,7 @@ std::string MeshAlias(Ctx& c, const std::string& name) {
 }
 
 bool PhysicsShapeOf(Load& l, int line, const md::PhysicsShape& shape) {
-    Ctx& c = l.c;
+    ScriptState& c = l.c;
     using Type = md::PhysicsShapeType;
     cm::PhysicsShape sh;
     sh.parentBone = shape.bone;
@@ -1296,7 +1295,7 @@ bool PhysicsShapeOf(Load& l, int line, const md::PhysicsShape& shape) {
 }
 
 bool Physics(Load& l) {
-    Ctx& c = l.c;
+    ScriptState& c = l.c;
     const md::PhysicsSettings& s = l.d.physics;
     const bool any = std::ranges::any_of(l.d.physicsNodes, [](const md::PhysicsNode& node) { return node.enabled; });
     if (!any) return true;
@@ -1416,7 +1415,7 @@ bool Physics(Load& l) {
 // After every authored node: an authored name beats a prefab's, and any authored hitbox set blocks
 // the imported ones.
 bool Prefabs(Load& l) {
-    Ctx& c = l.c;
+    ScriptState& c = l.c;
     for (const md::PrefabNode& node : l.d.prefabs) {
         if (!node.imports()) continue;
 
@@ -1446,7 +1445,7 @@ bool Prefabs(Load& l) {
 // A wrinkle that names no morph of the model is ignored with a warning, a split silently, so one
 // .mdlasm can serve characters with different morphs; the graph registers once the morph descs exist.
 bool Flex(Load& l) {
-    Ctx& c = l.c;
+    ScriptState& c = l.c;
     const md::Document& d = l.d;
     if (d.flexNodes.empty() && d.flexWrinkles.empty() && d.flexSplits.empty() && d.flexLocalVars.empty())
         return true;
@@ -1514,7 +1513,7 @@ std::string AnimNodeLabel(const md::Document& d, md::Uid uid) {
 }
 
 bool Animations(Load& l) {
-    Ctx& c = l.c;
+    ScriptState& c = l.c;
     const bool framesOnly = std::all_of(l.d.animNodes.begin(), l.d.animNodes.end(), [](const md::AnimNode& node) {
         return node.type == md::AnimNodeType::Frame;
     });
@@ -1650,13 +1649,11 @@ bool LoadMdlAsm(const char* rawPath, compile::CompileInput& out, std::string* er
 
     pulse::dependencies::Note(path.string(), pulse::dependencies::Kind::Script);
 
-    Ctx c{out};
+    ScriptState c{out};
     c.err = err;
     c.file = path.filename().string();
-    c.rootFile = c.file;
-    c.scriptDir = path.parent_path();
-    c.curDir = c.scriptDir;
-    c.sourceDirStack.push_back(c.scriptDir);
+    c.curDir = path.parent_path();
+    c.sourceDirStack.push_back(c.curDir);
     c.nodeLabels.push_back(std::string());
     for (const md::SourceFile& source : document.sources)
         if (source.bytes) c.memorySources[VirtualName(source.uid, source)] = source.bytes;

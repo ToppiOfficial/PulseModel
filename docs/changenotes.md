@@ -1,3 +1,3 @@
-## mdlcompiler (1.89.2 -> 1.89.3)
+## mdlcompiler (1.89.3 -> 1.89.4)
 
-- Code that `.qc` and `.mdlasm` share moved out of the `.qc` loader into `script`. No change to compiled output.
+- The `.mdlasm` loader no longer carries the `.qc` tokens, includes, macros and variables. No change to compiled output.

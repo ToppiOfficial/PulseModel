@@ -12,7 +12,7 @@
 
 namespace pulse::loader::detail {
 
-bool LoadPhysicsFileShape(Ctx& c, int line, const std::string& ref, cm::PhysicsShape& sh) {
+bool LoadPhysicsFileShape(ScriptState& c, int line, const std::string& ref, cm::PhysicsShape& sh) {
     const std::string file = WithSourceExtension(c, ref);
     sh.source = LoadSource(c, file, line, false, nullptr, source::LoadKind::Collision);
     if (!sh.source)
@@ -23,7 +23,7 @@ bool LoadPhysicsFileShape(Ctx& c, int line, const std::string& ref, cm::PhysicsS
 
 // Validates one $physicsshape fromfile / fromrendermesh / fromrender and resolves its sources.
 // `importType` is perjoint, singlejoint or singlehull. Shared by both loaders.
-bool ApplyPhysShape(Ctx& c, int line, const std::string& mode, const std::string& ref,
+bool ApplyPhysShape(ScriptState& c, int line, const std::string& mode, const std::string& ref,
                     const std::string& importType, cm::PhysicsShape& sh) {
     const bool fromRender = mode != "fromfile";
     const bool fromMesh = mode == "fromrendermesh";
@@ -94,7 +94,7 @@ bool ApplyPhysShape(Ctx& c, int line, const std::string& mode, const std::string
 }
 
 // Appends one finished shape. Shared by both loaders.
-bool ApplyPhysShapeAdd(Ctx& c, int line, cm::PhysicsShape sh) {
+bool ApplyPhysShapeAdd(ScriptState& c, int line, cm::PhysicsShape sh) {
     c.in.physShapes.push_back(std::move(sh));
     if (c.in.physShapes.size() > static_cast<size_t>(pulse::limits::kMaxPhysShapes))
         return c.Fail(line, "too many physics shapes (max " +
@@ -103,14 +103,13 @@ bool ApplyPhysShapeAdd(Ctx& c, int line, cm::PhysicsShape sh) {
 }
 
 // Reads the collision shapes of a DMX as one concave shape. Shared by both loaders.
-bool ApplyDataModelPhysics(Ctx& c, int line, const std::string& file) {
-    const Token cmd{"$datamodelphysics", line, false};
+bool ApplyDataModelPhysics(ScriptState& c, int line, const std::string& file) {
     if (c.in.physBuildMode != cm::PhysicsBuildMode::Auto)
-        return c.Fail(cmd.line, "$datamodelphysics cannot be combined with $collisionmodel "
-                                "or $collisionjoints");
+        return c.Fail(line, "$datamodelphysics cannot be combined with $collisionmodel "
+                            "or $collisionjoints");
 
     const std::string resolved = WithDmxExtension(file);
-    auto dm = LoadRigDmx(c, cmd, resolved, "physics");
+    auto dm = LoadRigDmx(c, line, resolved, "physics");
     if (!dm)
         return false;
     auto src = std::make_unique<source::Source>();
@@ -119,10 +118,10 @@ bool ApplyDataModelPhysics(Ctx& c, int line, const std::string& file) {
     std::string err;
     if (!source::LoadDmxSource(*dm, *src, c.physMats, c.in.scale, &err, false, nullptr, false,
                                /*physicsShapes=*/true))
-        return c.Fail(cmd.line, "$datamodelphysics \"" + file + "\": " + err);
+        return c.Fail(line, "$datamodelphysics \"" + file + "\": " + err);
     if (src->face.empty())
-        return c.Fail(cmd.line, "$datamodelphysics \"" + file + "\" has no DmePhysicsShape "
-                                "or physics primitive");
+        return c.Fail(line, "$datamodelphysics \"" + file + "\" has no DmePhysicsShape "
+                            "or physics primitive");
 
     // concave: each shape is its own island, so it gets its own hull even when
     // several shapes share a bone
@@ -133,8 +132,8 @@ bool ApplyDataModelPhysics(Ctx& c, int line, const std::string& file) {
     c.in.sources.push_back(std::move(src));
     c.in.physShapes.push_back(std::move(sh));
     if (c.in.physShapes.size() > static_cast<size_t>(pulse::limits::kMaxPhysShapes))
-        return c.Fail(cmd.line, "too many physics shapes (max " +
-                                std::to_string(pulse::limits::kMaxPhysShapes) + ")");
+        return c.Fail(line, "too many physics shapes (max " +
+                            std::to_string(pulse::limits::kMaxPhysShapes) + ")");
     c.dataModelPhysics = true;
     return true;
 }

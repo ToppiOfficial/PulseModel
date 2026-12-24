@@ -27,26 +27,25 @@ std::string RigImportList(std::initializer_list<std::pair<bool, const char*>> op
 }
 
 // Imports the chosen markup categories of a rig DMX. Shared by both loaders.
-bool ApplyDataModelJoints(Ctx& c, int line, const std::string& file, bool jiggle, bool procedural,
+bool ApplyDataModelJoints(ScriptState& c, int line, const std::string& file, bool jiggle, bool procedural,
                           bool hitboxes, bool attachments, const HitboxImport* hitboxImport) {
-    const Token cmd{"$datamodeljoints", line, false};
     const std::string resolved = WithDmxExtension(file);
     const std::string what = "joints (" + RigImportList({{jiggle, "jigglebones"},
                                                          {procedural, "proceduralbones"},
                                                          {hitboxes, "hitboxes"},
                                                          {attachments, "attachments"}}) + ")";
     std::string err;
-    auto dm = LoadRigDmx(c, cmd, resolved, what);
+    auto dm = LoadRigDmx(c, line, resolved, what);
     if (!dm)
         return false;
     if (!LoadDmxJoints(*dm, c.in, jiggle, procedural, hitboxes, attachments, &err, hitboxImport))
-        return c.Fail(cmd.line, "$datamodeljoints \"" + file + "\": " + err);
+        return c.Fail(line, "$datamodeljoints \"" + file + "\": " + err);
 
     return true;
 }
 
 // Queues one attachment, filling a $declareattachment slot of its name. Shared by both loaders.
-bool ApplyAttachment(Ctx& c, Ctx::PendingAttachment a) {
+bool ApplyAttachment(ScriptState& c, ScriptState::PendingAttachment a) {
     // no bone -> the transform is model space, which is exactly what the
     // absolute flag means (kAttachIsAbsolute: "local is in model space").
     // Selectors are the exception: they derive a bone from the vertices.
@@ -57,7 +56,7 @@ bool ApplyAttachment(Ctx& c, Ctx::PendingAttachment a) {
 
     // fill a $declareattachment slot of the same name in place so its pinned index holds; otherwise
     // append
-    for (Ctx::PendingAttachment& slot : c.attachments) {
+    for (ScriptState::PendingAttachment& slot : c.attachments) {
         if (!slot.filled && _stricmp(slot.name.c_str(), a.name.c_str()) == 0) {
             slot = std::move(a);
             return true;
@@ -69,8 +68,8 @@ bool ApplyAttachment(Ctx& c, Ctx::PendingAttachment a) {
 }
 
 // Shared by both loaders.
-void ApplyDeclareAttachment(Ctx& c, std::string name) {
-    Ctx::PendingAttachment a;
+void ApplyDeclareAttachment(ScriptState& c, std::string name) {
+    ScriptState::PendingAttachment a;
     a.name = std::move(name);
     // the bit never reaches the output - a slot is either replaced by its
     // definition or dropped, so `filled` is what the rest of the code tests
@@ -80,7 +79,7 @@ void ApplyDeclareAttachment(Ctx& c, std::string name) {
 }
 
 // Appends one $definebone. Shared by both loaders.
-bool ApplyDefineBone(Ctx& c, int line, cm::ImportBone ib) {
+bool ApplyDefineBone(ScriptState& c, int line, cm::ImportBone ib) {
     c.in.importbones.push_back(std::move(ib));
     if (c.in.importbones.size() > static_cast<size_t>(pulse::limits::kMaxBones))
         return c.Fail(line, "too many $definebone entries");
@@ -88,7 +87,7 @@ bool ApplyDefineBone(Ctx& c, int line, cm::ImportBone ib) {
 }
 
 // Markup commands share one entry per bone.
-cm::BoneMarkup& FindOrAddMarkup(Ctx& c, const std::string& name) {
+cm::BoneMarkup& FindOrAddMarkup(ScriptState& c, const std::string& name) {
     for (auto& bm : c.in.bonemarkups)
         if (_stricmp(bm.name.c_str(), name.c_str()) == 0)
             return bm;
@@ -97,7 +96,7 @@ cm::BoneMarkup& FindOrAddMarkup(Ctx& c, const std::string& name) {
 }
 
 // Adds one $realignbone edit to its bone. Shared by both loaders.
-bool ApplyRealignBone(Ctx& c, int line, const std::string& name, const cm::BoneRealignEdit& edit) {
+bool ApplyRealignBone(ScriptState& c, int line, const std::string& name, const cm::BoneRealignEdit& edit) {
     if (edit.affectChildren && !edit.hasOrigin && !edit.hasAngles)
         return c.Fail(line, "$realignbone: affectchildren requires origin or angles");
 
@@ -127,7 +126,7 @@ float RadToDeg(float rad) {
 }
 
 // Adds one jigglebone; a repeated bone is replaced in place. Shared by both loaders.
-bool ApplyJiggleBone(Ctx& c, int line, cm::JiggleBone jb) {
+bool ApplyJiggleBone(ScriptState& c, int line, cm::JiggleBone jb) {
     for (cm::JiggleBone& prev : c.in.jigglebones) {
         if (_stricmp(prev.bonename.c_str(), jb.bonename.c_str()) == 0) {
             prev = std::move(jb); // last definition wins, in place
@@ -143,11 +142,11 @@ bool ApplyJiggleBone(Ctx& c, int line, cm::JiggleBone jb) {
 // Append one trigger. Rotations arrive in degrees, the position in model units. The writer stores
 // 1/tolerance, so a zero tolerance would put an inf on disk - stock studiomdl divides unguarded, we
 // refuse.
-bool AddTrigger(Ctx& c, const Token& cmd, cm::ProceduralBone& pb, float tolDeg,
+bool AddTrigger(ScriptState& c, int line, cm::ProceduralBone& pb, float tolDeg,
                 const pm::Vector3& driverRotDeg, const pm::Vector3& helperRotDeg,
                 const pm::Vector3& pos, bool absolutePose) {
     if (tolDeg <= 0.0f)
-        return c.Fail(cmd.line, "trigger tolerance must be > 0");
+        return c.Fail(line, "trigger tolerance must be > 0");
 
     cm::ProceduralBoneTrigger tr;
     tr.absolutePose = absolutePose;
@@ -174,7 +173,7 @@ bool AddTrigger(Ctx& c, const Token& cmd, cm::ProceduralBone& pb, float tolDeg,
 }
 
 // Adds one $driverbone. Shared by both loaders.
-bool ApplyProceduralBone(Ctx& c, int line, cm::ProceduralBone pb) {
+bool ApplyProceduralBone(ScriptState& c, int line, cm::ProceduralBone pb) {
     c.in.proceduralbones.push_back(std::move(pb));
     if (c.in.proceduralbones.size() > static_cast<size_t>(pulse::limits::kMaxProceduralBones))
         return c.Fail(line, "too many procedural bones");
@@ -182,7 +181,7 @@ bool ApplyProceduralBone(Ctx& c, int line, cm::ProceduralBone pb) {
 }
 
 // Adds one $driveraimat. Shared by both loaders.
-bool ApplyAimAtBone(Ctx& c, int line, cm::AimAtBone ab) {
+bool ApplyAimAtBone(ScriptState& c, int line, cm::AimAtBone ab) {
     c.in.aimatbones.push_back(std::move(ab));
     if (c.in.aimatbones.size() > static_cast<size_t>(pulse::limits::kMaxProceduralBones))
         return c.Fail(line, "too many procedural bones");
@@ -190,7 +189,7 @@ bool ApplyAimAtBone(Ctx& c, int line, cm::AimAtBone ab) {
 }
 
 // Scales the box like a vertex and appends it to its set. Shared by both loaders.
-bool ApplyHbox(Ctx& c, int line, cm::HitboxSet& set, cm::HitBox hb) {
+bool ApplyHbox(ScriptState& c, int line, cm::HitboxSet& set, cm::HitBox hb) {
     // scaled at parse time, where stock studiomdl calls scale_vertex
     hb.bmin = {hb.bmin.x * c.in.scale, hb.bmin.y * c.in.scale, hb.bmin.z * c.in.scale};
     hb.bmax = {hb.bmax.x * c.in.scale, hb.bmax.y * c.in.scale, hb.bmax.z * c.in.scale};
@@ -203,7 +202,7 @@ bool ApplyHbox(Ctx& c, int line, cm::HitboxSet& set, cm::HitBox hb) {
 }
 
 // Appends a finished set and makes it the target of following bare $hbox lines. Shared by both loaders.
-bool ApplyHitboxSet(Ctx& c, int line, cm::HitboxSet set) {
+bool ApplyHitboxSet(ScriptState& c, int line, cm::HitboxSet set) {
     c.in.hitboxsets.push_back(std::move(set));
     if (c.in.hitboxsets.size() > static_cast<size_t>(pulse::limits::kMaxHitboxSets))
         return c.Fail(line, "too many hitbox sets");
@@ -212,7 +211,7 @@ bool ApplyHitboxSet(Ctx& c, int line, cm::HitboxSet set) {
 }
 
 // Adds one $ikchain. Shared by both loaders.
-bool ApplyIkChain(Ctx& c, int line, cm::IkChain chain) {
+bool ApplyIkChain(ScriptState& c, int line, cm::IkChain chain) {
     c.in.ikchains.push_back(std::move(chain));
     if (c.in.ikchains.size() > static_cast<size_t>(pulse::limits::kMaxIkChains))
         return c.Fail(line, "too many ik chains");
@@ -220,7 +219,7 @@ bool ApplyIkChain(Ctx& c, int line, cm::IkChain chain) {
 }
 
 // Adds one $ikautoplaylock. Shared by both loaders.
-bool ApplyIkAutoplayLock(Ctx& c, int line, cm::IkLock lock) {
+bool ApplyIkAutoplayLock(ScriptState& c, int line, cm::IkLock lock) {
     c.in.ikautoplaylocks.push_back(std::move(lock));
     if (c.in.ikautoplaylocks.size() >
         static_cast<size_t>(pulse::limits::kMaxIkAutoplayLocks))

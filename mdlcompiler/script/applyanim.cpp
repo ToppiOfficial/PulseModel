@@ -12,7 +12,7 @@
 namespace pulse::loader::detail {
 
 // A finished $animation: registered by name so a $sequence can name it.
-bool ApplyAnimation(Ctx& c, int line, cm::CompileInput::InAnim anim) {
+bool ApplyAnimation(ScriptState& c, int line, cm::CompileInput::InAnim anim) {
     if (c.namedAnims.count(anim.name))
         return c.Fail(line, "duplicate animation name \"" + anim.name + "\"");
 
@@ -22,13 +22,13 @@ bool ApplyAnimation(Ctx& c, int line, cm::CompileInput::InAnim anim) {
 }
 
 // An implied animation, written into the list but never named; returns its index.
-int AddImpliedAnimation(Ctx& c, cm::CompileInput::InAnim anim) {
+int AddImpliedAnimation(ScriptState& c, cm::CompileInput::InAnim anim) {
     c.in.anims.push_back(std::move(anim));
     return static_cast<int>(c.in.anims.size()) - 1;
 }
 
 // $declaresequence <name>: empty override slot.
-void ApplyDeclareSequence(Ctx& c, std::string name) {
+void ApplyDeclareSequence(ScriptState& c, std::string name) {
     cm::CompileInput::InSequence seq;
     seq.fadeintime = c.defaultFadeIn;
     seq.fadeouttime = c.defaultFadeOut;
@@ -41,7 +41,7 @@ void ApplyDeclareSequence(Ctx& c, std::string name) {
 // $includemodel "path/name.mdl": borrow an already-compiled model's sequences. Stored
 // "models/"-prefixed and nothing is read at compile time - the engine links it on load. Suppresses
 // the automatic "reference" bind-pose sequence a script with no $sequence would otherwise get.
-bool ApplyIncludeModel(Ctx& c, int line, const std::string& command, const std::string& name) {
+bool ApplyIncludeModel(ScriptState& c, int line, const std::string& command, const std::string& name) {
     // must name a .mdl - a source .dmx/.smd or a bare name would compile fine
     // and leave a reference the engine silently fails to resolve
     if (name.size() < 4 || _stricmp(name.c_str() + name.size() - 4, ".mdl") != 0)
@@ -56,7 +56,7 @@ bool ApplyIncludeModel(Ctx& c, int line, const std::string& command, const std::
 // A finished $sequence. `blends` are indexes into the animation list, the first receiving the options. With
 // `inherit` the implied blend anims after the first take anim 0's settings, as stock CopyAnimationSettings does:
 // its fps, transform and whole ordered command list. Named animation references keep their own settings.
-bool ApplySequence(Ctx& c, int line, cm::CompileInput::InSequence seq, std::vector<int> blends, bool inherit) {
+bool ApplySequence(ScriptState& c, int line, cm::CompileInput::InSequence seq, std::vector<int> blends, bool inherit) {
     for (const auto& s : c.in.sequences)
         if (_stricmp(s.name.c_str(), seq.name.c_str()) == 0)
             return c.Fail(line, "duplicate sequence name \"" + seq.name + "\"");
@@ -88,7 +88,7 @@ bool ApplySequence(Ctx& c, int line, cm::CompileInput::InSequence seq, std::vect
 
 // The semantic half of $weightlist: one list per name, and the named lists share
 // kMaxWeightlists - 1 because slot 0 is the default list.
-bool ApplyWeightList(Ctx& c, int line, cm::WeightList list) {
+bool ApplyWeightList(ScriptState& c, int line, cm::WeightList list) {
     for (const auto& e : c.in.weightlists)
         if (_stricmp(e.name.c_str(), list.name.c_str()) == 0)
             return c.Fail(line, "duplicate weightlist \"" + list.name + "\"");
@@ -99,7 +99,7 @@ bool ApplyWeightList(Ctx& c, int line, cm::WeightList list) {
 }
 
 // A fully stated $poseparameter; a name declared before is updated in place, as LookupPoseParameter does.
-bool ApplyPoseParameter(Ctx& c, int line, const cm::PoseParam& param) {
+bool ApplyPoseParameter(ScriptState& c, int line, const cm::PoseParam& param) {
     cm::PoseParam* pp = nullptr;
     for (auto& e : c.in.poseparams)
         if (_stricmp(e.name.c_str(), param.name.c_str()) == 0) { pp = &e; break; }
