@@ -1301,7 +1301,6 @@ struct CompileInput {
     PhysicsBuildMode physBuildMode = PhysicsBuildMode::Auto;
     bool physLegacyConcave = false;
     bool physLegacyConcavePerJoint = false;
-    bool physConvexHullCountOverride = false;
     // physicsmarkuplist container scalars - the per-body DEFAULTS a child overrides, so they share
     // the child's spelling. Values match stock studiomdl CJointedModel constructor.
     float physMass = 1.0f;

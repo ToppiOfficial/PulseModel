@@ -1254,6 +1254,25 @@ bool WriteAnimations(Buf& buf, fmt::studiohdr_t* phdr, cm::CompiledModel& m, Buf
     return true;
 }
 
+// A sequence's text goes inside one "mdlkeyvalue { }" block. Text that already
+// opens with that key, as decompiled scripts carry, is written as it is.
+std::string WrapSequenceKeyValues(const std::string& text) {
+    static const std::string kKey = "mdlkeyvalue";
+
+    size_t start = text.find_first_not_of(" \t\r\n");
+    if (start != std::string::npos && text[start] == '"') start++;
+    if (start != std::string::npos && text.size() > start + kKey.size() &&
+        _strnicmp(text.c_str() + start, kKey.c_str(), kKey.size()) == 0) {
+        const char next = text[start + kKey.size()];
+        if (next == '"' || next == '{' || std::isspace(static_cast<unsigned char>(next)))
+            return text;
+    }
+
+    std::string wrapped = kKey + "\n{\n" + text;
+    if (wrapped.back() != '\n') wrapped += '\n';
+    return wrapped + "}\n";
+}
+
 // ---------------------------------------------------------------------------
 // WriteSequenceInfo
 // ---------------------------------------------------------------------------
@@ -1450,14 +1469,15 @@ void WriteSequenceInfo(Buf& buf, fmt::studiohdr_t* phdr, cm::CompiledModel& m) {
 
         pseqdesc->cycleposeindex = seq.cycleposeindex;
 
-        // seq keyvalues (WriteSeqKeyValues): raw text plus a
+        // seq keyvalues (WriteSeqKeyValues): the wrapped text plus a
         // null terminator counted in the size
         pseqdesc->keyvalueindex = static_cast<int32_t>(buf.p() - pSequenceStart);
-        pseqdesc->keyvaluesize = static_cast<int32_t>(seq.keyvalues.size());
-        if (pseqdesc->keyvaluesize) {
-            memcpy(buf.p(seq.keyvalues.size() + 1), seq.keyvalues.data(), seq.keyvalues.size());
-            buf.p()[seq.keyvalues.size()] = 0;
-            pseqdesc->keyvaluesize++;
+        pseqdesc->keyvaluesize = 0;
+        if (!seq.keyvalues.empty()) {
+            const std::string text = WrapSequenceKeyValues(seq.keyvalues);
+            memcpy(buf.p(text.size() + 1), text.data(), text.size());
+            buf.p()[text.size()] = 0;
+            pseqdesc->keyvaluesize = static_cast<int32_t>(text.size()) + 1;
             buf.pos += pseqdesc->keyvaluesize;
         }
         buf.Align4();
@@ -2909,7 +2929,8 @@ bool WriteModelFiles(cm::CompiledModel& m, const std::string& outDir, bool legac
     CopyV3(phdr->view_bbmax, cbox1);
 
     phdr->flags = m.gflags;
-    phdr->mass = 1;
+    ResolvePhysicsMass(m);
+    phdr->mass = m.physSolids.empty() ? 1.0f : m.physTotalMass;
     phdr->constdirectionallightdot = m.constDirectionalLightDot;
     phdr->numAllowedRootLODs = m.numAllowedRootLods;
 
@@ -2973,8 +2994,7 @@ bool WriteModelFiles(cm::CompiledModel& m, const std::string& outDir, bool legac
     WriteTextures(buf, phdr, m);
     section("textures   %7zu bytes", buf.pos - sec);
 
-    // $keyvalues (WriteKeyValues). Unlike the per-sequence
-    // block, the model-level text is wrapped in an "mdlkeyvalue { }" block
+    // $keyvalues (WriteKeyValues), wrapped in an "mdlkeyvalue { }" block
     // first (CapKeyValues).
     phdr->keyvalueindex = static_cast<int32_t>(buf.pos);
     phdr->keyvaluesize = 0;

@@ -3992,7 +3992,13 @@ bool AreBoneWeightsEqual(const src::SrcBoneWeight& a, const src::SrcBoneWeight& 
     return true;
 }
 
-// Exact, not fuzzy: a lower LOD only shares a vertex it matches bit for bit.
+bool AreTangentsEqual(const LodVertex& d, const LodVertex& v) {
+    return d.tangentS.x == v.tangentS.x && d.tangentS.y == v.tangentS.y &&
+           d.tangentS.z == v.tangentS.z;
+}
+
+// Bit for bit except the tangent direction, which shifts when a LOD drops
+// triangles. Handedness counts, so mirrored UVs never share a vertex.
 bool AreVerticesEqual(const LodVertex& d, const LodVertex& v) {
     if (d.position.x != v.position.x || d.position.y != v.position.y ||
         d.position.z != v.position.z)
@@ -4003,15 +4009,11 @@ bool AreVerticesEqual(const LodVertex& d, const LodVertex& v) {
         return false;
     if (d.normal.x != v.normal.x || d.normal.y != v.normal.y || d.normal.z != v.normal.z)
         return false;
-    if (d.tangentS.x != v.tangentS.x || d.tangentS.y != v.tangentS.y ||
-        d.tangentS.z != v.tangentS.z || d.tangentS.w != v.tangentS.w)
-        return false;
-    return true;
+    return d.tangentS.w == v.tangentS.w;
 }
 
 // Bucket index over one mesh's slice of the dictionary. Pure accelerator: a
-// hit still runs FindVertexInDictionaryExact's comparison, so semantics and
-// the winning (lowest) index are unchanged.
+// hit still runs AreVerticesEqual.
 struct DictIndex {
     std::unordered_map<uint64_t, std::vector<int>> buckets;
 
@@ -4027,8 +4029,7 @@ struct DictIndex {
         Mix(h, v.position.x); Mix(h, v.position.y); Mix(h, v.position.z);
         Mix(h, v.normal.x);   Mix(h, v.normal.y);   Mix(h, v.normal.z);
         Mix(h, v.texcoord.x); Mix(h, v.texcoord.y);
-        Mix(h, v.tangentS.x); Mix(h, v.tangentS.y);
-        Mix(h, v.tangentS.z); Mix(h, v.tangentS.w);
+        Mix(h, v.tangentS.w);
         // AreBoneWeightsEqual ignores order, so the hash must too
         const src::SrcBoneWeight& bw = v.boneweight;
         std::pair<int, float> pairs[lim::kMaxSrcBoneWeights];
@@ -4055,16 +4056,23 @@ struct DictIndex {
     void Add(const std::vector<LodVertex>& dict, int id) {
         buckets[Hash(dict[id])].push_back(id);
     }
-    // candidates are inserted in ascending index order, so the first exact
-    // match in the bucket is the lowest-index match overall
+    // An identical tangent wins, otherwise the lowest-index match: candidates
+    // are inserted in ascending index order.
     int Find(const std::vector<LodVertex>& dict, const LodVertex& v) const {
         auto it = buckets.find(Hash(v));
         if (it == buckets.end())
             return -1;
-        for (int id : it->second)
-            if (AreVerticesEqual(dict[id], v))
+
+        int first = -1;
+        for (int id : it->second) {
+            if (!AreVerticesEqual(dict[id], v))
+                continue;
+            if (AreTangentsEqual(dict[id], v))
                 return id;
-        return -1;
+            if (first == -1)
+                first = id;
+        }
+        return first;
     }
 };
 
@@ -6185,17 +6193,9 @@ bool BuildCollisionModel(Ctx& ctx, std::string* err) {
         }
     }
 
-    if (static_cast<int>(convexes.size()) > maxConvexPieces) {
-        if (in.physBuildMode == PhysicsBuildMode::Single &&
-            !in.physConvexHullCountOverride) {
-            pulse::diag::Warnf("costly collision model (%zu convex pieces, %d allowed); "
-                        "building one hull\n", convexes.size(), maxConvexPieces);
-            freeConvexes();
-        } else {
-            pulse::diag::Warnf("costly collision model (%zu convex pieces, %d allowed)\n",
-                        convexes.size(), maxConvexPieces);
-        }
-    }
+    if (static_cast<int>(convexes.size()) > maxConvexPieces)
+        pulse::diag::Warnf("costly collision model (%zu convex pieces, %d allowed)\n",
+                    convexes.size(), maxConvexPieces);
     // Fallback (ProcessSingleBody): if nothing survived, hull everything
     // as one piece rather than emitting a model with no collision at all.
     if (convexes.empty()) {

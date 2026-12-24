@@ -157,6 +157,8 @@ struct Ctx {
         pm::Vector3 origin{};
         pm::Vector3 anglesDeg{};
         bool hasAngles = false;
+        pm::matrix3x4 axes; // x_and_z_axes, the rotation as given
+        bool hasAxes = false;
         pm::matrix3x4 inheritedLocal;
         bool hasInheritedLocal = false;
         bool hasOriginOverride = false;
