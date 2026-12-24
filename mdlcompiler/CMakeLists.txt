@@ -6,21 +6,29 @@ add_executable(mdlcompiler
     source/dmxloader.cpp source/dmxvalidate.cpp source/fbxloader.cpp source/smdloader.cpp
     source/meshedit.cpp source/simplify.cpp source/skeletonedit.cpp
     # compile stage
-    compile/compile.cpp compile/jigglechains.cpp compile/triggerfit.cpp
+    compile/compile.cpp
+    compile/bonetable.cpp compile/bindpose.cpp compile/realign.cpp
+    compile/procedural.cpp compile/jigglechains.cpp compile/triggerfit.cpp
+    compile/attachments.cpp compile/skinning.cpp compile/lods.cpp compile/outputmeshes.cpp compile/flex.cpp
+    compile/animation.cpp compile/ikrules.cpp compile/sequences.cpp compile/animcompress.cpp
+    compile/physics.cpp
     # output files
-    write/writemdl.cpp write/writevtx.cpp write/writephy.cpp
+    write/writefiles.cpp write/mdlbuffer.cpp write/writemdl.cpp write/writeanim.cpp
+    write/writevvd.cpp write/writevtx.cpp write/writephy.cpp
     # shared by the .qc and .mdlasm loaders
     script/applyanim.cpp script/applybones.cpp script/applymodel.cpp script/applyphysics.cpp
     script/finish.cpp script/sourcefiles.cpp script/dmxrig.cpp script/facemarkup.cpp script/flexreg.cpp
     # .qc
-    qc/qcloader.cpp
+    qc/qcloader.cpp qc/qcpreprocess.cpp qc/qcsettings.cpp
+    qc/qcmodel.cpp qc/qcmeshedit.cpp qc/qcmaterials.cpp qc/qcbones.cpp qc/qcflex.cpp
+    qc/qcanimation.cpp qc/qcsequence.cpp qc/qcphysics.cpp
     # .mdlasm
-    mdlasm/mdlasmanim.cpp mdlasm/mdlasmfile.cpp mdlasm/mdlasmflex.cpp mdlasm/mdlasmload.cpp
+    mdlasm/mdlasmanim.cpp mdlasm/mdlasmdoc.cpp mdlasm/mdlasmfile.cpp mdlasm/mdlasmflex.cpp mdlasm/mdlasmload.cpp
     mdlasm/mdlasmprefab.cpp mdlasm/mdlasmread.cpp)
 target_include_directories(mdlcompiler PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 # Each tool owns its own version; there is no project-wide one.
-set(TOOL_VERSION 1.89.4)
+set(TOOL_VERSION 1.89.5)
 string(REPLACE "." "," TOOL_VERSION_COMMA "${TOOL_VERSION}")
 target_compile_definitions(mdlcompiler PRIVATE PULSEMODEL_VERSION="${TOOL_VERSION}")
 

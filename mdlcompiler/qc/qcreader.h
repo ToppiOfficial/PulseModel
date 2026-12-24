@@ -33,7 +33,7 @@ struct Token {
 struct QcReader;
 // Resolves any $include or conditional ($if/$switch) at the read cursor in place,
 // so both are transparent at any nesting depth - a handler reading its own braced
-// body gets them resolved too. Defined under the helpers it needs.
+// body gets them resolved too (qcpreprocess.cpp).
 void ResolveDirectives(QcReader& c);
 
 struct QcReader : ScriptState {

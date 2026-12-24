@@ -1,3 +1,3 @@
-## mdlcompiler (1.89.3 -> 1.89.4)
+## mdlcompiler (1.89.4 -> 1.89.5)
 
-- The `.mdlasm` loader no longer carries the `.qc` tokens, includes, macros and variables. No change to compiled output.
+- The largest source files (`compile.cpp`, `qcloader.cpp`, `writemdl.cpp`, `mdlasmread.cpp`) are split by job. No change to compiled output.
