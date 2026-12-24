@@ -1,3 +1,3 @@
-## mdlcompiler (1.89.0 -> 1.89.1)
+## mdlcompiler (1.89.1 -> 1.89.2)
 
-- The error for old-format animation on bone 255 suggests `$animblocksize` with `highres`, which is what avoids it.
+- The source files sit in folders by job: `common`, `source`, `compile`, `write`, `script`, `qc` and `mdlasm`. No change to compiled output.

@@ -1,12 +1,25 @@
 # mdlcompiler - the single portable executable.
 
-add_executable(mdlcompiler main.cpp api.h dmxloader.cpp dmxvalidate.cpp dmxrig.cpp smdloader.cpp
-               fbxloader.cpp meshedit.cpp simplify.cpp skeletonedit.cpp jigglechains.cpp triggerfit.cpp compile.cpp facemarkup.cpp rename.cpp
-               flexreg.cpp qcloader.cpp writemdl.cpp writevtx.cpp writephy.cpp
-               mdlasmfile.cpp mdlasmread.cpp mdlasmload.cpp mdlasmflex.cpp mdlasmanim.cpp mdlasmprefab.cpp)
+add_executable(mdlcompiler
+    main.cpp rename.cpp
+    # source files: readers and the edits made to what they hold
+    source/dmxloader.cpp source/dmxvalidate.cpp source/fbxloader.cpp source/smdloader.cpp
+    source/meshedit.cpp source/simplify.cpp source/skeletonedit.cpp
+    # compile stage
+    compile/compile.cpp compile/jigglechains.cpp compile/triggerfit.cpp
+    # output files
+    write/writemdl.cpp write/writevtx.cpp write/writephy.cpp
+    # shared by the .qc and .mdlasm loaders
+    script/dmxrig.cpp script/facemarkup.cpp script/flexreg.cpp
+    # .qc
+    qc/qcloader.cpp
+    # .mdlasm
+    mdlasm/mdlasmanim.cpp mdlasm/mdlasmfile.cpp mdlasm/mdlasmflex.cpp mdlasm/mdlasmload.cpp
+    mdlasm/mdlasmprefab.cpp mdlasm/mdlasmread.cpp)
+target_include_directories(mdlcompiler PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 # Each tool owns its own version; there is no project-wide one.
-set(TOOL_VERSION 1.89.1)
+set(TOOL_VERSION 1.89.2)
 string(REPLACE "." "," TOOL_VERSION_COMMA "${TOOL_VERSION}")
 target_compile_definitions(mdlcompiler PRIVATE PULSEMODEL_VERSION="${TOOL_VERSION}")
 

@@ -18,19 +18,19 @@
 #include <system_error>
 #include <vector>
 
-#include "compile.h"
-#include "api.h"
+#include "compile/compile.h"
+#include "common/api.h"
 #include "fatalerror.h"
-#include "dependencies.h"
-#include "diagnostic.h"
+#include "common/dependencies.h"
+#include "common/diagnostic.h"
 #include "pathcompat.h"
 #include "perf.h"
 #include "pulselimits.h"
-#include "mdlasmdoc.h"
-#include "mdlasmload.h"
-#include "qcloader.h"
+#include "mdlasm/mdlasmdoc.h"
+#include "mdlasm/mdlasmload.h"
+#include "qc/qcloader.h"
 #include "rename.h"
-#include "writer.h"
+#include "write/writer.h"
 
 #include <nlohmann/json.hpp>
 
