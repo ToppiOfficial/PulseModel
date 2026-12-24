@@ -221,6 +221,7 @@ int DecompileOne(const std::string& in, const std::string& root, const char* out
     pulse::fatal::g_stage = "BuildFlexRig";
     const FlexRig rig = BuildFlexRig(m);
     const std::string faceMesh = FaceMesh(m, meshNames);
+    const std::vector<std::string> rigMeshes = RigMeshes(m, rig, meshNames);
     std::string faceBody;
     if (g_studiomdl) {
         q.sink = &faceBody;
@@ -231,7 +232,7 @@ int DecompileOne(const std::string& in, const std::string& root, const char* out
         if (fc && m.hdr->numflexcontrollers > 0)
             q.Line("noautodmxrules");
         STAGE(WriteEyes, q, m, faceMesh);
-        STAGE(WriteFlexes, q, m, rig, faceMesh);
+        STAGE(WriteFlexes, q, m, rig, rigMeshes);
         q.sink = nullptr;
         faceBody.erase(0, faceBody.find_first_not_of('\n'));
     }
@@ -295,7 +296,7 @@ int DecompileOne(const std::string& in, const std::string& root, const char* out
 
     if (!g_studiomdl) {
         STAGE(WriteEyes, q, m, std::string());
-        STAGE(WriteFlexes, q, m, rig, faceMesh);
+        STAGE(WriteFlexes, q, m, rig, rigMeshes);
     }
     STAGE(WriteSkins, q, m);
     STAGE(WriteAttachments, q, m);

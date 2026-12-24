@@ -88,6 +88,7 @@ const char* Archetype(const Mdl& m);
 int IllumAttachment(const Mdl& m);
 std::vector<std::vector<std::string>> MeshNames(const Mdl& m);
 int FacePart(const Mdl& m);
+bool ModelHasFlexes(const Mdl& m, const fm::mstudiomodel_t& mo);
 std::vector<PhySection> ReadPhy(const std::string& mdlPath);
 std::vector<std::string> PoseParamNames(const Mdl& m);
 std::vector<std::string> NodeNames(const Mdl& m);

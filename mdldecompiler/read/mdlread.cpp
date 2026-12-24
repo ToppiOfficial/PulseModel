@@ -85,15 +85,17 @@ int IllumAttachment(const Mdl& m) {
     return h2->illumpositionattachmentindex - 1;
 }
 
-// Does this model carry morph or eyeball data - i.e. must it be a $model?
-static bool ModelHasFace(const Mdl& m, const fm::mstudiomodel_t& mo) {
-    if (mo.numeyeballs > 0)
-        return true;
+bool ModelHasFlexes(const Mdl& m, const fm::mstudiomodel_t& mo) {
     const fm::mstudiomesh_t* meshes = m.At<fm::mstudiomesh_t>(&mo, mo.meshindex, mo.nummeshes);
     for (int k = 0; meshes && k < mo.nummeshes; ++k)
         if (meshes[k].numflexes > 0)
             return true;
     return false;
+}
+
+// Does this model carry morph or eyeball data - i.e. must it be a $model?
+static bool ModelHasFace(const Mdl& m, const fm::mstudiomodel_t& mo) {
+    return mo.numeyeballs > 0 || ModelHasFlexes(m, mo);
 }
 
 // The alias each model's .dmx is written under, "" for a blank body. dmxwrite

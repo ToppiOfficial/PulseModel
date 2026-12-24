@@ -7,6 +7,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "assets/flexrig.h"
@@ -15,14 +16,73 @@
 namespace mdldecompiler {
 
 // The .dmx holding the face model's morphs - what dmxeyelid loads deltas from.
+// A model with eyeballs wins over one with morphs only.
 std::string FaceMesh(const Mdl& m, const std::vector<std::vector<std::string>>& names) {
-    const int p = FacePart(m);
-    if (p < 0 || static_cast<size_t>(p) >= names.size())
-        return std::string();
-    for (const std::string& n : names[p])
-        if (!n.empty())
-            return MeshFile(n);
-    return std::string();
+    const fm::studiohdr_t& h = *m.hdr;
+    const fm::mstudiobodyparts_t* parts =
+        m.At<fm::mstudiobodyparts_t>(m.buf.data(), h.bodypartindex, h.numbodyparts);
+    std::string firstMorph;
+    for (size_t i = 0; parts && i < names.size(); ++i) {
+        const fm::mstudiomodel_t* models =
+            m.At<fm::mstudiomodel_t>(&parts[i], parts[i].modelindex, parts[i].nummodels);
+        for (size_t j = 0; models && j < names[i].size(); ++j) {
+            if (names[i][j].empty() || !ModelHasFlexes(m, models[j]))
+                continue;
+            if (models[j].numeyeballs > 0)
+                return MeshFile(names[i][j]);
+            if (firstMorph.empty())
+                firstMorph = MeshFile(names[i][j]);
+        }
+    }
+    return firstMorph;
+}
+
+// The .dmx files $datamodelflexes imports: the face mesh, then each mesh with rig shapes
+// none of the earlier ones hold.
+std::vector<std::string> RigMeshes(const Mdl& m, const FlexRig& rig,
+                                   const std::vector<std::vector<std::string>>& names) {
+    const fm::studiohdr_t& h = *m.hdr;
+    const fm::mstudiobodyparts_t* parts =
+        m.At<fm::mstudiobodyparts_t>(m.buf.data(), h.bodypartindex, h.numbodyparts);
+    const std::string face = FaceMesh(m, names);
+
+    std::vector<std::pair<std::string, std::set<int>>> meshDescs;
+    for (size_t i = 0; parts && i < names.size(); ++i) {
+        const fm::mstudiomodel_t* models =
+            m.At<fm::mstudiomodel_t>(&parts[i], parts[i].modelindex, parts[i].nummodels);
+        for (size_t j = 0; models && j < names[i].size(); ++j) {
+            if (names[i][j].empty())
+                continue;
+
+            std::set<int> descs;
+            const fm::mstudiomesh_t* meshes =
+                m.At<fm::mstudiomesh_t>(&models[j], models[j].meshindex, models[j].nummeshes);
+            for (int k = 0; meshes && k < models[j].nummeshes; ++k) {
+                const fm::mstudioflex_t* flexes =
+                    m.At<fm::mstudioflex_t>(&meshes[k], meshes[k].flexindex, meshes[k].numflexes);
+                for (int n = 0; flexes && n < meshes[k].numflexes; ++n) {
+                    if (rig.descs.count(flexes[n].flexdesc))
+                        descs.insert(flexes[n].flexdesc);
+                    if (flexes[n].flexpair > 0 && rig.descs.count(flexes[n].flexpair))
+                        descs.insert(flexes[n].flexpair);
+                }
+            }
+
+            const std::string file = MeshFile(names[i][j]);
+            meshDescs.insert(file == face ? meshDescs.begin() : meshDescs.end(),
+                             {file, std::move(descs)});
+        }
+    }
+
+    std::vector<std::string> out;
+    std::set<int> held;
+    for (const auto& [file, descs] : meshDescs) {
+        const size_t before = held.size();
+        held.insert(descs.begin(), descs.end());
+        if (held.size() > before)
+            out.push_back(file);
+    }
+    return out;
 }
 
 // `faceMesh` is the .dmx the lid deltas were written into - dmxeyelid names it.
@@ -361,7 +421,8 @@ static bool RebuildExpr(const fm::mstudioflexop_t* ops, int n, const std::vector
     return true;
 }
 
-void WriteFlexes(Qc& q, const Mdl& m, const FlexRig& rig, const std::string& faceMesh) {
+void WriteFlexes(Qc& q, const Mdl& m, const FlexRig& rig,
+                 const std::vector<std::string>& rigMeshes) {
     const fm::studiohdr_t& h = *m.hdr;
     const fm::mstudioflexcontroller_t* fc =
         m.At<fm::mstudioflexcontroller_t>(m.buf.data(), h.flexcontrollerindex, h.numflexcontrollers);
@@ -371,14 +432,16 @@ void WriteFlexes(Qc& q, const Mdl& m, const FlexRig& rig, const std::string& fac
     // Stock QC never imports the DMX combination operator: it writes noautodmxrules
     // plus explicit controllers/rules (eyelid and 2-way spelled as min/max). Only
     // -newcommands imports via $datamodelflexes.
-    const bool importRig = !rig.empty() && !faceMesh.empty() && !g_studiomdl;
+    const bool importRig = !rig.empty() && !rigMeshes.empty() && !g_studiomdl;
     if (importRig) {
         q.Blank();
-        q.Line("$datamodelflexes \"" + faceMesh +
-               "\" flexcontroller flexcorrective flexdominator");
+        for (const std::string& mesh : rigMeshes)
+            q.Line("$datamodelflexes \"" + mesh +
+                   "\" flexcontroller flexcorrective flexdominator");
         q.Line("// " + std::to_string(rig.correctives.size()) + " correctives and " +
                std::to_string(rig.dominations.size()) +
-               " domination rules, rebuilt from the flex rules into that file");
+               " domination rules, rebuilt from the flex rules into " +
+               (rigMeshes.size() > 1 ? "those files" : "that file"));
         if (rig.domMismatch)
             q.Line("// " + std::to_string(rig.domMismatch) +
                    " correctives get a different dominator set than the model had - the rules "

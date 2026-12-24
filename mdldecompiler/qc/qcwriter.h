@@ -98,8 +98,11 @@ void WritePhysics(Qc& q, const Mdl& m, const std::string& mdlPath, const std::st
 
 // qcwriteflex.cpp
 std::string FaceMesh(const Mdl& m, const std::vector<std::vector<std::string>>& names);
+std::vector<std::string> RigMeshes(const Mdl& m, const FlexRig& rig,
+                                   const std::vector<std::vector<std::string>>& names);
 void WriteEyes(Qc& q, const Mdl& m, const std::string& faceMesh);
-void WriteFlexes(Qc& q, const Mdl& m, const FlexRig& rig, const std::string& faceMesh);
+void WriteFlexes(Qc& q, const Mdl& m, const FlexRig& rig,
+                 const std::vector<std::string>& rigMeshes);
 
 // qcwriteanim.cpp
 void WritePoseParams(Qc& q, const Mdl& m);
