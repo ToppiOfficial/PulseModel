@@ -23,6 +23,7 @@
 #include "mdlasm/mdlasmflex.h"
 #include "pathcompat.h"
 #include "script/scriptapply.h"
+#include "script/sourcefiles.h"
 #include "strcompat.h"
 
 namespace pulse::loader {

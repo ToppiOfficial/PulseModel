@@ -9,6 +9,8 @@
 #include "common/diagnostic.h"
 #include "script/scriptctx.h"
 #include "script/scriptapply.h"
+#include "script/sourcefiles.h"
+#include "script/studioflags.h"
 
 #include <algorithm>
 #include <cctype>
@@ -42,38 +44,9 @@ namespace pulse::loader {
 
 namespace detail {
 
-// Animation/sequence flags mirrored from format/mdl.h.
-constexpr int kStudioLooping = 0x0001;
-constexpr int kStudioSnap = 0x0002;
-constexpr int kStudioDelta = 0x0004;
-constexpr int kStudioAutoplay = 0x0008;
-constexpr int kStudioPost = 0x0010;
-constexpr int kStudioRealtime = 0x0100;
-constexpr int kStudioLocal = 0x0200;
-constexpr int kStudioHidden = 0x0400;
-constexpr int kStudioOverride = 0x0800;
-constexpr int kStudioCyclePose = 0x0080;
-constexpr int kStudioWorld = 0x4000;
-constexpr int kStudioNoForceLoop = 0x8000;
-constexpr int kStudioWorldAndRelative = 0x20000;
-constexpr int kStudioRootXform = 0x40000;
-// BSP contents flags, the subset $contents names (mirrored likewise)
-constexpr int kContentsSolid = 0x1;
-constexpr int kContentsGrate = 0x8;
-constexpr int kContentsMonster = 0x2000000;
-constexpr int kContentsDebris = 0x4000000;
-constexpr int kContentsLadder = 0x20000000;
-// autolayer flags (STUDIO_AL_*)
-constexpr int kStudioAlSpline = 0x0040;
-constexpr int kStudioAlXfade = 0x0080;
-constexpr int kStudioAlNoblend = 0x0200;
-constexpr int kStudioAlLocal = 0x1000;
-constexpr int kStudioAlPose = 0x4000;
-
 // ---------------------------------------------------------------------------
 // Tokenizer
 // ---------------------------------------------------------------------------
-
 
 // keyvalues1 lexing: whitespace-separated words, "quoted strings", `//` `;` `#`
 // line comments (the latter two only at a token start, and `;` also ends a word,
@@ -190,72 +163,12 @@ bool Tokenize(const std::string& s, const std::string& file, const std::string& 
     return true;
 }
 
-
-// ---------------------------------------------------------------------------
-// Shared helpers
-// ---------------------------------------------------------------------------
-
-// "\n    <path>" per candidate, for a "looked in:" error
-std::string LookedIn(const std::vector<fs::path>& tried) {
-    std::string s;
-    for (const fs::path& p : tried)
-        s += "\n    " + p.string();
-    return s;
-}
-
-// Under keepGoing every missing file is reported and listed as a dependency,
-// at its first candidate path, since each one is independent of the others.
-bool FailMissing(Ctx& c, int line, const std::string& what, const std::vector<fs::path>& tried,
-                 pulse::dependencies::Kind kind = pulse::dependencies::Kind::Source) {
-    c.Fail(line, what + " - looked in:" + LookedIn(tried));
-    if (!c.keepGoing)
-        return false;
-    if (!tried.empty())
-        pulse::dependencies::NoteMissing(tried.front().string(), kind);
-    pulse::diag::RecordLastFailure();
-    c.hadError = true;
-    return false;
-}
-
-// Where a source file (.dmx/.smd/.vrd) actually is: the current $pushd
-// directory first, then each $addsearchdir dir in registration order.
-// Empty return = nowhere, and `tried` then holds every candidate.
-fs::path FindSourceFile(const Ctx& c, const std::string& filename,
-                        std::vector<fs::path>* tried) {
-    if (c.memorySources.count(filename))
-        return pulse::FilePath(filename);
-    const fs::path rel = pulse::FilePath(filename);
-    std::vector<fs::path> cands;
-    if (rel.is_absolute()) {
-        cands.push_back(rel);
-    } else {
-        cands.push_back(c.sourceDirStack.back() / rel);
-        for (const fs::path& dir : c.searchDirs)
-            cands.push_back(dir / rel);
-        for (const fs::path& dir : c.launchSearchDirs)
-            cands.push_back(dir / rel);
-    }
-    for (fs::path& p : cands) {
-        p = p.lexically_normal().make_preferred();
-        std::error_code ec;
-        if (fs::is_regular_file(p, ec)) return p;
-    }
-    if (tried) *tried = std::move(cands);
-    return {};
-}
-
 // editors on Windows add one unasked
 void StripUtf8Bom(std::string& text) {
     if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
         static_cast<unsigned char>(text[1]) == 0xBB &&
         static_cast<unsigned char>(text[2]) == 0xBF)
         text.erase(0, 3);
-}
-
-std::string Lower(std::string s) {
-    for (char& ch : s)
-        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    return s;
 }
 
 // Spellings shared by every X Y Z offset / pitch yaw roll option.
@@ -285,54 +198,6 @@ const std::string* UnsavedText(const Ctx& c, const fs::path& path) {
     for (const auto& [file, text] : *c.unsaved)
         if (UnsavedKey(pulse::FilePath(file)) == key) return &text;
     return nullptr;
-}
-
-std::string StripExtension(const std::string& s) {
-    const size_t dot = s.find_last_of('.');
-    const size_t slash = s.find_last_of("/\\");
-    if (dot != std::string::npos && (slash == std::string::npos || dot > slash))
-        return s.substr(0, dot);
-    return s;
-}
-
-bool HasExtension(const std::string& s) {
-    const size_t dot = s.find_last_of('.');
-    const size_t slash = s.find_last_of("/\\");
-    return dot != std::string::npos && (slash == std::string::npos || dot > slash);
-}
-
-// $datamodeljoints/$datamodelflexes read the datamodel directly, so their
-// extensionless reference is always .dmx - never probed for an .smd.
-std::string WithDmxExtension(const std::string& s) {
-    return HasExtension(s) ? s : s + ".dmx";
-}
-
-// keyvalues1 scripts conventionally drop the source extension. Resolve it by
-// probing the search dirs in preference order - .dmx wins over a .smd or .fbx
-// of the same name. Nothing found falls back to .dmx so the not-found error
-// names the primary format.
-std::string WithSourceExtension(const Ctx& c, const std::string& s) {
-    if (HasExtension(s))
-        return s;
-    for (const char* ext : {".dmx", ".smd", ".fbx"})
-        if (!FindSourceFile(c, s + ext, nullptr).empty())
-            return s + ext;
-    return s + ".dmx";
-}
-
-// legacy SMD is picked purely by extension; everything else routes through the DMX reader. An
-// extensionless reference got its extension from WithSourceExtension.
-bool IsSmdPath(const std::string& s) {
-    auto ends = [&](const char* ext) {
-        const size_t n = std::strlen(ext);
-        if (s.size() < n) return false;
-        return _stricmp(s.c_str() + s.size() - n, ext) == 0;
-    };
-    return ends(".smd") || ends(".sma") || ends(".phys");
-}
-
-bool IsFbxPath(const std::string& s) {
-    return s.size() >= 4 && _stricmp(s.c_str() + s.size() - 4, ".fbx") == 0;
 }
 
 void RequestEditStream(source::MeshFilter& filter, const std::string& name,
@@ -778,281 +643,6 @@ bool ParseEditSkeleton(Ctx& c, const Token& cmd, MeshEdit& edit) {
     return true;
 }
 
-// Load-or-reuse a source file, keyed by filename. `edit` marks the load as a
-// render mesh, always PRIVATE (never cached, never reused) since edits must
-// not leak to another reference and a render mesh is never an animation
-// source. `kind` (source::LoadKind) gates both how much gets read and what a
-// cached entry may satisfy - a cache hit needs kind >= what's requested, and
-// the store only ever raises a key's kind.
-// Parse a DMX once per file. The document is immutable input - the Source each
-// caller builds from it is still built fresh and stays private.
-std::shared_ptr<pulse::dmx::Datamodel> LoadDmxCached(Ctx& c, const fs::path& full,
-                                                     std::string* err) {
-    const auto embedded = c.memorySources.find(full.string());
-    if (embedded == c.memorySources.end())
-        pulse::dependencies::Note(full.string());
-    const std::string key = Lower(full.string());
-    auto it = c.dmxCache.find(key);
-    if (it != c.dmxCache.end())
-        return it->second;
-    std::shared_ptr<pulse::dmx::Datamodel> dm;
-    { PULSE_PERF("load", "dmx parse");
-      if (embedded != c.memorySources.end())
-          dm = pulse::dmx::Datamodel::LoadFromMemory(
-              reinterpret_cast<const uint8_t*>(embedded->second->data()), embedded->second->size(), err);
-      else
-          dm = pulse::dmx::Datamodel::Load(full.string().c_str(), err); }
-    if (dm && pulse::dependencies::g_enabled) {
-        pulse::dependencies::Markup markup;
-        markup.modelVersion = dm->format_version;
-        for (const auto& element : dm->elements) {
-            const std::string& name = element->className;
-            markup.jiggleBones += name == "DmeJiggleBone";
-            markup.proceduralBones += name == "DmeQuatInterpBone" || name == "DmeAimAtBone";
-            markup.physicsShapes += name == "DmePhysicsShape" || name == "DmePhysicsBox" ||
-                                    name == "DmePhysicsSphere" || name == "DmePhysicsCapsule";
-        }
-        pulse::dependencies::NoteMarkup(full.string(), markup);
-    }
-    if (dm && !source::ValidateDmxModel(*dm, full.string(), err))
-        return nullptr;
-    if (dm)
-        c.dmxCache[key] = dm;
-    return dm;
-}
-
-source::Source* LoadSource(Ctx& c, const std::string& filename, int line,
-                           bool morphSource = false, MeshEdit* edit = nullptr,
-                           source::LoadKind kind = source::LoadKind::Model) {
-    const bool priv = edit != nullptr;
-    const bool animOnly = kind == source::LoadKind::Animation;
-    // a collision hull is never drawn, so keep its materials out of the model's
-    // texture table (the indices still have to exist - Source groups faces by
-    // material - they just index a scratch table nothing reads)
-    source::MaterialTable& mats =
-        kind == source::LoadKind::Collision ? c.physMats : c.in.mats;
-
-    const std::string key = Lower(filename);
-    if (!priv) {
-        auto it = c.sourceCache.find(key);
-        if (it != c.sourceCache.end() && it->second->kind >= kind)
-            return it->second;
-    }
-
-    std::vector<fs::path> tried;
-    const fs::path full = FindSourceFile(c, filename, &tried);
-    if (full.empty()) {
-        FailMissing(c, line, "cannot find \"" + filename + "\"", tried);
-        return nullptr;
-    }
-    std::string loadErr;
-
-    // one line per file actually read - a cache reuse above prints nothing.
-    // a render mesh names its alias and prints the basename only (the same file
-    // loads once per $rendermesh); errors keep the full path. A DMX prints after
-    // the read so the line can carry its "<format> <ver>, <encoding> <ver>".
-    const auto reported = pulse::FilePath(full.string());
-    const std::string head =
-        priv ? "loading rendermesh \"" + edit->name + "\": " + reported.filename().string()
-             : std::string("loading ") +
-                   (kind == source::LoadKind::Animation     ? "animation"
-                    : kind == source::LoadKind::Collision   ? "collision"
-                                                            : "model") +
-                   ": " + reported.string();
-
-    auto src = std::make_unique<source::Source>();
-    // the name AS WRITTEN, not where it was found - it is the cache key above,
-    // and the SMD path derives cdtextures from it
-    src->filename = filename;
-    src->kind = kind;
-
-    // SMD has no data streams or mesh names. An FBX on disk takes stream selectors but not mesh names,
-    // which an FBX embedded in a .mdlasm keeps. A .mdlasm Meshes band edit matches nothing instead.
-    const bool smd = IsSmdPath(filename);
-    const bool unnamedFbx = IsFbxPath(filename) && c.memorySources.count(filename) == 0;
-    if (edit && (!edit->filter.editStreams.empty() || edit->filter.keepMeshIdentity) &&
-        (smd || unnamedFbx)) {
-        for (size_t index = 0; index < edit->editBlocks.size(); ++index) {
-            if (index < edit->sharedEditBlocks.size() && edit->sharedEditBlocks[index]) continue;
-            for (const auto& op : edit->editBlocks[index]) {
-                const bool streamStep = op.kind == source::MeshOperation::SelectStream ||
-                                        op.kind == source::MeshOperation::SelectMeshByStream ||
-                                        op.kind == source::MeshOperation::SwitchUV ||
-                                        (op.kind == source::MeshOperation::Inflate &&
-                                         (!op.directionStream.empty() || !op.weightStream.empty()));
-                if (op.kind == source::MeshOperation::SelectMesh || (smd && streamStep)) {
-                    const char* selector = op.kind == source::MeshOperation::SelectStream ? "$selectdatastream"
-                        : op.kind == source::MeshOperation::SelectMesh
-                            ? (op.contains ? "$selectmeshsubstring" : "$selectmesh")
-                        : op.kind == source::MeshOperation::SwitchUV ? "$switchuv"
-                        : op.kind == source::MeshOperation::Inflate ? "$inflate streams"
-                        : "$selectmeshbystream";
-                    const char* needs = streamStep ? " needs a DMX or FBX source" : " needs a DMX source";
-                    c.Fail(op.line, std::string("$meshedit: ") + selector + needs);
-                    return nullptr;
-                }
-            }
-        }
-    }
-
-    if (IsSmdPath(filename)) {
-        std::printf("%s\n", head.c_str());
-        // SMD triangles are grouped by material, not by named mesh - there is
-        // nothing for an $exceptionlist to name
-        if (edit && !edit->filter.empty()) {
-            c.Fail(line, "$exceptionlist needs a DMX source - an SMD has no named meshes");
-            return nullptr;
-        }
-        if (edit && !edit->filter.tags.empty()) {
-            c.Fail(line, "$decimatemesh needs a DMX or FBX source - an SMD has no named meshes");
-            return nullptr;
-        }
-        PULSE_PERF("load", "smd -> source");
-        if (!source::LoadSmdSource(full.string(), *src, mats, c.in.scale, &loadErr,
-                                   morphSource, edit ? &edit->filter : nullptr, animOnly)) {
-            c.Fail(line, "cannot load \"" + full.string() + "\": " + loadErr);
-            return nullptr;
-        }
-    } else if (IsFbxPath(filename)) {
-        std::printf("%s\n", head.c_str());
-        const auto embedded = c.memorySources.find(full.string());
-        source::MeshFilter* filter = edit ? &edit->filter : nullptr;
-        const bool loaded =
-            embedded != c.memorySources.end()
-                ? source::LoadFbxSourceMemory(*embedded->second, *src, mats, c.in.scale, &loadErr,
-                                              morphSource, filter, animOnly)
-                : source::LoadFbxSource(full.string(), *src, mats, c.in.scale, &loadErr, morphSource,
-                                        filter, animOnly);
-        if (!loaded) {
-            c.Fail(line, "cannot load \"" + full.string() + "\": " + loadErr);
-            return nullptr;
-        }
-        // an inclusive filter naming a mesh the file does not have would silently
-        // drop the geometry it was written to keep
-        if (edit) {
-            if (const std::string* miss = edit->filter.Unmatched()) {
-                c.Fail(line, "$exceptionlist names \"" + *miss + "\", which is not a mesh in \"" +
-                                 filename + "\"");
-                return nullptr;
-            }
-
-            for (const source::MeshFilter::TagEntry& e : edit->filter.tags)
-                if (!e.matched) {
-                    c.Fail(line, "$decimatemesh names \"" + e.name +
-                                     "\", which is not a kept mesh in \"" + filename + "\"");
-                    return nullptr;
-                }
-        }
-    } else {
-        auto dm = LoadDmxCached(c, full, &loadErr);
-        if (!dm) {
-            c.Fail(line, "cannot load \"" + full.string() + "\": " + loadErr);
-            return nullptr;
-        }
-        std::printf("%s (%s %d, %s %d)\n", head.c_str(), dm->format.c_str(), dm->format_version,
-                    dm->encoding.c_str(), dm->encoding_version);
-        PULSE_PERF("load", "dmx -> source");
-        if (!source::LoadDmxSource(*dm, *src, mats, c.in.scale, &loadErr, morphSource,
-                                   edit ? &edit->filter : nullptr, animOnly)) {
-            c.Fail(line, "cannot parse \"" + full.string() + "\": " + loadErr);
-            return nullptr;
-        }
-        // an inclusive filter naming a mesh the file does not have would silently
-        // drop the geometry it was written to keep
-        if (edit) {
-            if (const std::string* miss = edit->filter.Unmatched()) {
-                c.Fail(line, "$exceptionlist names \"" + *miss + "\", which is not a mesh in \"" +
-                                 filename + "\"");
-                return nullptr;
-            }
-
-            for (const source::MeshFilter::TagEntry& e : edit->filter.tags)
-                if (!e.matched) {
-                    c.Fail(line, "$decimatemesh names \"" + e.name +
-                                     "\", which is not a kept mesh in \"" + filename + "\"");
-                    return nullptr;
-                }
-        }
-    }
-
-    if (edit) {
-        const auto streamMissing = [&](const std::string& name, source::EditStreamKind kind, int component) {
-            for (const auto& stream : edit->filter.editStreams)
-                if (stream.kind == kind && (component < 0 || stream.component == component) && !stream.found &&
-                    _stricmp(name.c_str(), stream.name.c_str()) == 0)
-                    return true;
-            return false;
-        };
-
-        // a missing UV or $inflate stream is a hard error, unlike $selectdatastream's skip; a .mdlasm Meshes band
-        // edit skips what this mesh lacks instead (ApplyEditMesh)
-        const auto shared = [&](size_t block) {
-            return block < edit->sharedEditBlocks.size() && edit->sharedEditBlocks[block];
-        };
-        for (size_t index = 0; index < edit->editBlocks.size(); ++index) {
-            if (shared(index)) continue;
-            for (const auto& op : edit->editBlocks[index]) {
-                const char* missing = nullptr;
-                std::string missingName;
-                if (op.kind == source::MeshOperation::SwitchUV &&
-                    streamMissing(op.name, source::EditStreamKind::UV, -1)) {
-                    missing = "UV stream";
-                    missingName = op.name;
-                } else if (op.kind == source::MeshOperation::Inflate) {
-                    if (!op.directionStream.empty() &&
-                        streamMissing(op.directionStream, source::EditStreamKind::Channel, 0)) {
-                        missing = "vector stream";
-                        missingName = op.directionStream;
-                    } else if (!op.weightStream.empty() &&
-                               streamMissing(op.weightStream,
-                                             op.weightChannel < 0 ? source::EditStreamKind::Float
-                                                                  : source::EditStreamKind::Channel,
-                                             op.weightChannel)) {
-                        missing = "stream";
-                        missingName = op.weightStream;
-                    }
-                }
-                if (missing) {
-                    c.Fail(op.line, "$rendermesh \"" + edit->name + "\": $meshedit: no kept mesh has " +
-                                        missing + " \"" + missingName + "\"");
-                    return nullptr;
-                }
-            }
-        }
-        for (size_t index = 0; index < edit->editBlocks.size(); ++index) {
-            if (shared(index)) continue;
-            auto& block = edit->editBlocks[index];
-            block.erase(std::remove_if(block.begin(), block.end(), [&](const auto& op) {
-                if (op.kind != source::MeshOperation::SelectStream) return false;
-
-                const source::EditStreamKind kind = op.channel < 0 ? source::EditStreamKind::Float
-                                                                   : source::EditStreamKind::Channel;
-                for (const auto& stream : edit->filter.editStreams) {
-                    if (stream.kind != kind || stream.component != op.channel ||
-                        _stricmp(op.name.c_str(), stream.name.c_str()) != 0 || stream.found) continue;
-
-                    if (!op.ignoreSelectWarn)
-                        pulse::diag::WarnAt({c.Path(), op.line}, "$rendermesh \"" + edit->name +
-                            "\": $meshedit: no kept mesh has float stream \"" + op.name +
-                            "\"; $selectdatastream skipped");
-                    return true;
-                }
-
-                return false;
-            }), block.end());
-        }
-    }
-
-    c.in.sources.push_back(std::move(src));
-    source::Source* loaded = c.in.sources.back().get();
-    if (!priv) {
-        source::Source*& cached = c.sourceCache[key];
-        if (!cached || cached->kind < kind) // raise only - see the cache rule above
-            cached = loaded;
-    }
-    return loaded;
-}
-
 // ---------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------
@@ -1062,14 +652,6 @@ bool CmdModelName(Ctx& c, const Token& cmd) {
     if (!c.Want("a model name", cmd, name))
         return false;
     return ApplyModelName(c, cmd.line, name);
-}
-
-// Sets the output name, extension stripped. Shared by both loaders.
-bool ApplyModelName(Ctx& c, int line, const std::string& name) {
-    c.in.outname = StripExtension(name);
-    if (c.in.outname.empty())
-        return c.Fail(line, "$modelname is empty");
-    return true;
 }
 
 // $wrinklescale <morph> <scale> - bake wrinkle onto that morph wherever it
@@ -1288,149 +870,6 @@ bool CmdRenderMesh(Ctx& c, const Token& cmd) {
     return ApplyRenderMesh(c, cmd.line, name, file, edit);
 }
 
-// Loads the source and runs the edits of one $rendermesh. `startLine` is the command's line.
-// Shared by the .qc and .mdlasm loaders.
-bool ApplyRenderMesh(Ctx& c, int startLine, const std::string& name, const std::string& file,
-                     MeshEdit& edit) {
-    // Always passes the edit, even an empty one: that is what marks the load as a
-    // render mesh, and a render mesh always gets its own Source. $nomorph is the
-    // load gate itself - with no morph parse there are no delta shapes, flexkeys
-    // or balance data to drop later.
-    pulse::perf::Timer tLoad("rendermesh", "LoadSource");
-    source::Source* src = LoadSource(c, WithSourceExtension(c, file), startLine,
-                                     /*morphSource=*/!edit.noMorph, &edit);
-    tLoad.Stop();
-    if (!src)
-        return false;
-
-    // $vta / $vca: both read a VTA-format file against the mesh just loaded, and
-    // both are SMD-only - a DMX mesh carries its own delta states.
-    if (!edit.vta.empty() || !edit.vca.empty()) {
-        const std::string where = "$rendermesh \"" + name + "\"";
-        const bool isVca = !edit.vca.empty();
-        const std::string& file = isVca ? edit.vca : edit.vta;
-        const char* cmdName = isVca ? "$vca" : "$vta";
-        const int line = isVca ? edit.vcaLine : edit.vtaLine;
-
-        if (!edit.vta.empty() && !edit.vca.empty())
-            return c.Fail(edit.vcaLine,
-                          where + ": $vca must be the only flex source, but $vta is also set");
-        if (edit.noMorph)
-            return c.Fail(line, where + ": " + cmdName + " and $nomorph contradict each other");
-        if (!IsSmdPath(src->filename))
-            return c.Fail(line, where + ": " + cmdName +
-                                    " is SMD-only - a DMX mesh carries its own delta states");
-        std::vector<fs::path> tried;
-        const fs::path full = FindSourceFile(c, file, &tried);
-        if (full.empty())
-            return FailMissing(c, line, "cannot find \"" + file + "\"", tried);
-        std::string loadErr;
-        PULSE_PERF("load", "vta -> morphs");
-        const bool ok =
-            isVca ? source::LoadVcaMorphs(full.string(), *src, c.in.scale, edit.vcaName, &loadErr)
-                  : source::LoadVtaMorphs(full.string(), *src, c.in.scale, edit.vtaFlexes, &loadErr);
-        if (!ok)
-            return c.Fail(line, "cannot load \"" + full.string() + "\": " + loadErr);
-    }
-
-    for (const auto& [factor, tag] : edit.decimates) {
-        PULSE_PERF("rendermesh", "$decimate");
-        source::SimplifyFaces(*src, *src, factor, c.in.archetype == cm::Archetype::Static,
-                              nullptr, tag, edit.skeletalAwareDecimation);
-    }
-
-    // $meshedit and $skeletonedit blocks run interleaved, in script order
-    for (size_t step = 0; step < edit.editOrder.size(); ++step) {
-        const auto [isSkeleton, index] = edit.editOrder[step];
-        std::vector<char>* tally = step < edit.sharedReach.size() ? edit.sharedReach[step] : nullptr;
-        std::vector<char> reached;
-        std::string editError;
-        int errorLine = startLine;
-        if (isSkeleton) {
-            PULSE_PERF("rendermesh", "$skeletonedit");
-            if (!source::ApplyEditSkeleton(*src, edit.skeletonBlocks[index], &editError, &errorLine,
-                                           tally ? &reached : nullptr))
-                return c.Fail(errorLine, "$rendermesh \"" + name + "\": " + editError);
-        } else {
-            PULSE_PERF("rendermesh", "$meshedit");
-            const bool startNone = index < edit.startNoneEditBlocks.size() && edit.startNoneEditBlocks[index];
-            if (!source::ApplyEditMesh(*src, c.in.mats, edit.editBlocks[index], &editError, &errorLine,
-                                       tally ? &reached : nullptr, startNone))
-                return c.Fail(errorLine, "$rendermesh \"" + name + "\": $meshedit: " + editError);
-        }
-        if (tally)
-            for (size_t i = 0; i < reached.size() && i < tally->size(); ++i) (*tally)[i] |= reached[i];
-    }
-
-    // After the edits, so none of them can bring normal deltas back.
-    if (edit.ignoreMorphNormals) {
-        for (auto& morph : src->morphs)
-            for (auto& vertex : morph.vanims)
-                vertex.normal = {};
-    }
-
-    src->editStreams.clear();
-    src->editMeshes.clear();
-    src->vertexEditMesh.clear();
-    src->extraEditMeshes.clear();
-
-    c.rendermeshes[name] = src;
-    return true;
-}
-
-// Fuse the render meshes one `mesh` line names into a single drawable Source,
-// registered like any other so the LOD commands can name it by `studio`.
-source::Source* MergeRenderMeshes(Ctx& c, const std::vector<source::Source*>& refs,
-                                  const std::string& studio, int line) {
-    auto merged = std::make_unique<source::Source>();
-    merged->filename = studio;
-    std::string mergeErr;
-    if (!source::MergeSources(refs, *merged, &mergeErr)) {
-        c.Fail(line, "mesh \"" + studio + "\": " + mergeErr);
-        return nullptr;
-    }
-    c.in.sources.push_back(std::move(merged));
-    return c.in.sources.back().get();
-}
-
-// One choice of a $modelgroup: the render meshes it draws (fused when several) under `studio`, or
-// a name derived from `defName` / the mesh names. Shared by the .qc and .mdlasm loaders.
-bool ApplyModelChoice(Ctx& c, int line, const std::string& where,
-                      const std::vector<source::Source*>& refs,
-                      const std::vector<std::string>& refNames,
-                      const std::vector<std::string>& defName, bool named,
-                      const std::string& studio, cm::CompileInput::InBodyPart& part) {
-    if (refs.empty())
-        return c.Fail(line, where + ": mesh expects a $rendermesh name or .smd/.dmx/.fbx file");
-
-    cm::CompileInput::InModel model;
-    model.name = named ? studio
-                       : cm::ChoiceName(defName.empty() ? refNames : defName);
-    if (model.name.empty())
-        return c.Fail(line, where + ": mesh name is empty");
-    // mstudiomodel_t::name is a 64-byte inline field, so the writer cuts
-    // anything longer - say so here, where the line number is known
-    if (model.name.size() > 63 && c.nodeLabels.empty())
-        std::fprintf(stderr,
-                     "warning: %s line %d: model name \"%s\" is %zu chars, "
-                     "truncated to \"%.63s\" - use `name <display>` to shorten it\n",
-                     c.file.c_str(), line, model.name.c_str(), model.name.size(),
-                     model.name.c_str());
-    else if (model.name.size() > 63)
-        std::fprintf(stderr, "warning: %s: model name \"%s\" is %zu chars, truncated to \"%.63s\"\n",
-                     c.Where(line).c_str(), model.name.c_str(), model.name.size(),
-                     model.name.c_str());
-    // one render mesh is drawn as it loaded; several are fused into a
-    // private Source of their own (meshedit.h)
-    model.source = refs.size() == 1 ? refs[0]
-                                    : MergeRenderMeshes(c, refs, model.name, line);
-    if (!model.source)
-        return false;
-    part.models.push_back(std::move(model));
-    return true;
-}
-
-
 // $modelgroup/$model <name> <refs...> or { mesh <refs...> | blank ... }.
 // Refs are render-mesh aliases or explicit .dmx/.smd/.fbx files.
 // Use `name <display>` to disambiguate display names from refs.
@@ -1588,49 +1027,6 @@ bool CmdModelGroupPreset(Ctx& c, const Token& cmd) {
 // no matching bone is dropped, except a hitbox, which is a hard error.
 // ---------------------------------------------------------------------------
 
-// Comma-join the categories a $datamodel* actually imports, for the load print.
-std::string RigImportList(std::initializer_list<std::pair<bool, const char*>> opts) {
-    std::string s;
-    for (const std::pair<bool, const char*>& o : opts) {
-        if (!o.first)
-            continue;
-        if (!s.empty())
-            s += ", ";
-        s += o.second;
-    }
-    return s;
-}
-
-// Locate a rig file for a $datamodel* command. Empty = not found (already
-// reported).
-fs::path FindRigFile(Ctx& c, const Token& cmd, const std::string& filename) {
-    std::vector<fs::path> tried;
-    const fs::path full = FindSourceFile(c, filename, &tried);
-    if (full.empty())
-        FailMissing(c, cmd.line, "cannot find \"" + filename + "\"", tried);
-    return full;
-}
-
-// Open a DMX for its rig alone. It never becomes a Source, so nothing in it
-// reaches the skeleton, the bodygroups or the material table.
-std::shared_ptr<pulse::dmx::Datamodel> LoadRigDmx(Ctx& c, const Token& cmd,
-                                                 const std::string& filename,
-                                                 const std::string& what) {
-    const fs::path full = FindRigFile(c, cmd, filename);
-    if (full.empty())
-        return nullptr;
-    std::string loadErr;
-    auto dm = LoadDmxCached(c, full, &loadErr);
-    if (!dm) {
-        c.Fail(cmd.line, "cannot load \"" + full.string() + "\": " + loadErr);
-        return nullptr;
-    }
-    std::printf("loading %s: %s (%s %d, %s %d)\n", what.c_str(), pulse::FilePath(full.string()).filename().string().c_str(),
-                dm->format.c_str(), dm->format_version, dm->encoding.c_str(),
-                dm->encoding_version);
-    return dm;
-}
-
 // $datamodeljoints <file> [jigglebones] [proceduralbones] [hitboxes]
 //                        [attachments]
 bool CmdDataModelJoints(Ctx& c, const Token& cmd) {
@@ -1659,25 +1055,6 @@ bool CmdDataModelJoints(Ctx& c, const Token& cmd) {
         jiggle = procedural = hitboxes = attachments = true; // no list = the whole rig
 
     return ApplyDataModelJoints(c, cmd.line, file, jiggle, procedural, hitboxes, attachments);
-}
-
-// Imports the chosen markup categories of a rig DMX. Shared by both loaders.
-bool ApplyDataModelJoints(Ctx& c, int line, const std::string& file, bool jiggle, bool procedural,
-                          bool hitboxes, bool attachments, const HitboxImport* hitboxImport) {
-    const Token cmd{"$datamodeljoints", line, false};
-    const std::string resolved = WithDmxExtension(file);
-    const std::string what = "joints (" + RigImportList({{jiggle, "jigglebones"},
-                                                         {procedural, "proceduralbones"},
-                                                         {hitboxes, "hitboxes"},
-                                                         {attachments, "attachments"}}) + ")";
-    std::string err;
-    auto dm = LoadRigDmx(c, cmd, resolved, what);
-    if (!dm)
-        return false;
-    if (!LoadDmxJoints(*dm, c.in, jiggle, procedural, hitboxes, attachments, &err, hitboxImport))
-        return c.Fail(cmd.line, "$datamodeljoints \"" + file + "\": " + err);
-
-    return true;
 }
 
 // Merge one loaded rig into the script-wide one. Raw control indices are
@@ -2428,7 +1805,6 @@ bool HasActPrefix(const std::string& o) {
            (o[1] == 'C' || o[1] == 'c') && (o[2] == 'T' || o[2] == 't') &&
            o[3] == '_';
 }
-
 
 const char* UnsupportedAnimOption(const std::string& o) {
     if (_stricmp(o.c_str(), "if") == 0)
@@ -3354,28 +2730,6 @@ bool CmdAnimationCommon(Ctx& c, const Token& cmd, bool bindpose) {
     return ApplyAnimation(c, cmd.line, std::move(a));
 }
 
-// A finished $animation: registered by name so a $sequence can name it.
-bool ApplyAnimation(Ctx& c, int line, cm::CompileInput::InAnim anim) {
-    if (c.namedAnims.count(anim.name))
-        return c.Fail(line, "duplicate animation name \"" + anim.name + "\"");
-
-    c.namedAnims[anim.name] = static_cast<int>(c.in.anims.size());
-    c.in.anims.push_back(std::move(anim));
-    return true;
-}
-
-// An implied animation, written into the list but never named; returns its index.
-int AddImpliedAnimation(Ctx& c, cm::CompileInput::InAnim anim) {
-    c.in.anims.push_back(std::move(anim));
-    return static_cast<int>(c.in.anims.size()) - 1;
-}
-
-// The animation a `$animation`-style source name loads as: the virtual name of an embedded file or a path.
-source::Source* LoadAnimationSource(Ctx& c, int line, const std::string& file) {
-    return LoadSource(c, WithSourceExtension(c, file), line, /*morphSource=*/false, /*edit=*/nullptr,
-                      source::LoadKind::Animation);
-}
-
 bool CmdAnimation(Ctx& c, const Token& cmd) { return CmdAnimationCommon(c, cmd, false); }
 bool CmdBindPoseAnimation(Ctx& c, const Token& cmd) { return CmdAnimationCommon(c, cmd, true); }
 
@@ -3396,37 +2750,11 @@ bool CmdDeclareAnimation(Ctx& c, const Token& cmd) {
     return true;
 }
 
-// $declaresequence <name>: empty override slot.
-void ApplyDeclareSequence(Ctx& c, std::string name) {
-    cm::CompileInput::InSequence seq;
-    seq.fadeintime = c.defaultFadeIn;
-    seq.fadeouttime = c.defaultFadeOut;
-    seq.name = std::move(name);
-    seq.isDeclare = true;
-    seq.flags |= kStudioOverride;
-    c.in.sequences.push_back(std::move(seq));
-}
-
 bool CmdDeclareSequence(Ctx& c, const Token& cmd) {
     std::string name;
     if (!c.Want("a name", cmd, name))
         return false;
     ApplyDeclareSequence(c, std::move(name));
-    return true;
-}
-
-// $includemodel "path/name.mdl": borrow an already-compiled model's sequences. Stored
-// "models/"-prefixed and nothing is read at compile time - the engine links it on load. Suppresses
-// the automatic "reference" bind-pose sequence a script with no $sequence would otherwise get.
-bool ApplyIncludeModel(Ctx& c, int line, const std::string& command, const std::string& name) {
-    // must name a .mdl - a source .dmx/.smd or a bare name would compile fine
-    // and leave a reference the engine silently fails to resolve
-    if (name.size() < 4 || _stricmp(name.c_str() + name.size() - 4, ".mdl") != 0)
-        return c.Fail(line, command + ": \"" + name + "\" must end in .mdl");
-    if (c.in.includeModels.size() >= static_cast<size_t>(lim::kMaxIncludeModels))
-        return c.Fail(line, command + ": too many entries (max " +
-                            std::to_string(lim::kMaxIncludeModels) + ")");
-    c.in.includeModels.push_back("models/" + name);
     return true;
 }
 
@@ -4143,110 +3471,6 @@ bool CmdRenameMorph(Ctx& c, const Token& cmd) {
     return true;
 }
 
-// Rewrite %name -> %newname in a flex rule expression. A bare name there is a
-// controller, never a morph.
-std::string RenameExprMorph(const std::string& expr, const std::string& from,
-                            const std::string& to) {
-    std::string out;
-    for (size_t i = 0; i < expr.size();) {
-        if (expr[i] != '%') {
-            out.push_back(expr[i++]);
-            continue;
-        }
-        size_t j = i + 1;
-        while (j < expr.size() && static_cast<unsigned char>(expr[j]) <= 32)
-            ++j; // the rule lexer allows "% name"
-        const size_t start = j;
-        while (j < expr.size() && pulse::loader::IsRuleNameByte(expr[j]))
-            ++j;
-        const std::string name = expr.substr(start, j - start);
-        out += '%' + (_stricmp(name.c_str(), from.c_str()) == 0 ? to : name);
-        i = j;
-    }
-    return out;
-}
-
-// $renamemorph: the delta states plus every script reference to them, in one
-// pass after parsing. Renames apply in script order, so chains work.
-bool ApplyMorphRenames(Ctx& c) {
-    for (const Ctx::MorphRename& rn : c.morphRenames) {
-        auto swapName = [&](std::string& s) {
-            if (_stricmp(s.c_str(), rn.from.c_str()) == 0)
-                s = rn.to;
-        };
-        // operand form: %name is a morph, a bare name is a controller
-        auto swapOperand = [&](std::string& s) {
-            if (!s.empty() && s[0] == '%' && _stricmp(s.c_str() + 1, rn.from.c_str()) == 0)
-                s = '%' + rn.to;
-        };
-
-        // The rename is global, so the target must be free everywhere - merging
-        // into a name another mesh already uses is never what was meant.
-        for (const auto& src : c.in.sources)
-            for (const source::SrcMorphAnim& m : src->morphs)
-                if (_stricmp(m.name.c_str(), rn.to.c_str()) == 0)
-                    return c.Fail(rn.line, "$renamemorph \"" + rn.from + "\" -> \"" + rn.to +
-                                               "\": " + src->filename +
-                                               " already has a morph \"" + rn.to + "\"");
-
-        bool hit = false;
-        for (auto& src : c.in.sources) {
-            for (source::SrcMorphAnim& m : src->morphs)
-                if (_stricmp(m.name.c_str(), rn.from.c_str()) == 0) {
-                    m.name = rn.to;
-                    hit = true;
-                }
-            for (source::SrcFlexKey& k : src->flexkeys)
-                if (_stricmp(k.name.c_str(), rn.from.c_str()) == 0) {
-                    k.name = rn.to;
-                    hit = true;
-                }
-            for (source::SrcFlexRule& r : src->dmeFlexRules) {
-                swapName(r.name);
-                r.expr = RenameExprMorph(r.expr, rn.from, rn.to);
-            }
-        }
-        if (!hit)
-            return c.Fail(rn.line, "$renamemorph names \"" + rn.from +
-                                       "\", which is not a morph in any $rendermesh");
-
-        for (ManualFlex::Rule& r : c.manual.rules) {
-            swapName(r.name);
-            for (std::string& op : r.combo)
-                swapOperand(op);
-            r.expr = RenameExprMorph(r.expr, rn.from, rn.to);
-        }
-        for (ManualFlex::Domination& d : c.manual.dominations) {
-            swapName(d.name);
-            for (std::string& op : d.dominators)
-                swapOperand(op);
-        }
-        for (ManualFlex::StereoSplit& s : c.manual.stereoSplits)
-            swapName(s.name);
-        for (ManualFlex::Remap& remap : c.manual.remaps)
-            for (std::string& morph : remap.morphs)
-                swapName(morph);
-        for (source::FlexRig::Corrective& cor : c.manual.datamodel.correctives)
-            swapName(cor.delta);
-        for (source::SrcFlexRule& r : c.manual.datamodel.rules) {
-            swapName(r.name);
-            r.expr = RenameExprMorph(r.expr, rn.from, rn.to);
-        }
-        for (cm::CompileInput::FixedFlex& fx : c.in.fixedFlexes)
-            swapName(fx.name);
-        for (Ctx::PendingAttachment& a : c.attachments)
-            for (std::string& m : a.flexmorphs)
-                swapName(m);
-        for (FaceMarkup::Entry& e : c.face.entries)
-            if (e.kind == FaceMarkup::Kind::Eyelid)
-                for (std::string& d : e.eyelid.delta)
-                    swapName(d);
-        for (source::WrinkleScaleOption& w : c.wrinkleScales)
-            swapName(w.shape);
-    }
-    return true;
-}
-
 // $flexcullmethod <name> - how hard the flex tables are pruned once everything
 // is registered. Replaces studiomdl's -cullmorphs and -cullflex launch options,
 // which are both folded into "aggressive". See CullFlex() in compile.cpp.
@@ -4688,39 +3912,6 @@ bool CmdSequenceCommon(Ctx& c, const Token& cmd, bool bindpose) {
         return c.Fail(cmd.line, cmd.text + " \"" + seq.name + "\" has no animations");
 
     return ApplySequence(c, cmd.line, std::move(seq), std::move(blends), /*inherit=*/true);
-}
-
-// A finished $sequence. `blends` are indexes into the animation list, the first receiving the options. With
-// `inherit` the implied blend anims after the first take anim 0's settings, as stock CopyAnimationSettings does:
-// its fps, transform and whole ordered command list. Named animation references keep their own settings.
-bool ApplySequence(Ctx& c, int line, cm::CompileInput::InSequence seq, std::vector<int> blends, bool inherit) {
-    for (const auto& s : c.in.sequences)
-        if (_stricmp(s.name.c_str(), seq.name.c_str()) == 0)
-            return c.Fail(line, "duplicate sequence name \"" + seq.name + "\"");
-    if (blends.empty())
-        return c.Fail(line, "sequence \"" + seq.name + "\" has no animations");
-
-    for (size_t i = 1; inherit && i < blends.size(); i++) {
-        cm::CompileInput::InAnim& dst = c.in.anims[blends[i]];
-        if (dst.name.empty() || dst.name[0] != '@')
-            continue;
-        const cm::CompileInput::InAnim& src0 = c.in.anims[blends[0]];
-        dst.fps = src0.fps;
-        dst.adjust = src0.adjust;
-        dst.adjustSet = src0.adjustSet;
-        dst.scale = src0.scale;
-        dst.rotation = src0.rotation;
-        dst.rotationSet = src0.rotationSet;
-        dst.motiontype = src0.motiontype;
-        dst.cmds.insert(dst.cmds.end(), src0.cmds.begin(), src0.cmds.end());
-        dst.ikrules.insert(dst.ikrules.end(), src0.ikrules.begin(), src0.ikrules.end());
-    }
-
-    seq.animIndex = blends[0];
-    if (blends.size() > 1)
-        seq.blendAnims = std::move(blends);
-    c.in.sequences.push_back(std::move(seq));
-    return true;
 }
 
 bool CmdSequence(Ctx& c, const Token& cmd) { return CmdSequenceCommon(c, cmd, false); }
@@ -5356,29 +4547,6 @@ bool CmdAttachment(Ctx& c, const Token& cmd) {
     return ApplyAttachment(c, std::move(a));
 }
 
-// Queues one attachment, filling a $declareattachment slot of its name. Shared by both loaders.
-bool ApplyAttachment(Ctx& c, Ctx::PendingAttachment a) {
-    // no bone -> the transform is model space, which is exactly what the
-    // absolute flag means (kAttachIsAbsolute: "local is in model space").
-    // Selectors are the exception: they derive a bone from the vertices.
-    const bool byVerts =
-        !a.flexgroups.empty() || !a.flexmorphs.empty() || !a.materials.empty();
-    if (a.bone.empty() && !byVerts)
-        a.type |= cm::kAttachIsAbsolute;
-
-    // fill a $declareattachment slot of the same name in place so its pinned index holds; otherwise
-    // append
-    for (Ctx::PendingAttachment& slot : c.attachments) {
-        if (!slot.filled && _stricmp(slot.name.c_str(), a.name.c_str()) == 0) {
-            slot = std::move(a);
-            return true;
-        }
-    }
-
-    c.attachments.push_back(std::move(a));
-    return true;
-}
-
 // $declareattachment <name>: reserve an ordering slot so this attachment's final index is pinned
 // here, the same idea as $declaresequence. A later $attachment of the same name, or a DMX source
 // attachment imported by $datamodeljoints, fills the slot in place - that is the only way to sit a
@@ -5390,89 +4558,6 @@ bool CmdDeclareAttachment(Ctx& c, const Token& cmd) {
         return false;
     ApplyDeclareAttachment(c, std::move(name));
     return true;
-}
-
-// Shared by both loaders.
-void ApplyDeclareAttachment(Ctx& c, std::string name) {
-    Ctx::PendingAttachment a;
-    a.name = std::move(name);
-    // the bit never reaches the output - a slot is either replaced by its
-    // definition or dropped, so `filled` is what the rest of the code tests
-    a.type |= cm::kAttachIsDeclared;
-    a.filled = false;
-    c.attachments.push_back(std::move(a));
-}
-
-// Build the attachment matrices once the script is fully read. Clause order in
-// the matrix mirrors the .pulsemdl loader exactly: absolute seeds local from
-// the inverse model rotation, an explicit angles overrides the rotation part,
-// and the translation is stuffed in last.
-void FinishAttachments(Ctx& c) {
-    std::vector<cm::Attachment> scripted;
-    const pm::RadianEuler defaultRot =
-        c.in.rotationSet
-            ? c.in.rotation
-            : (c.in.upAxisY ? pm::RadianEuler{pm::kPiF / 2.0f, 0.0f, pm::kPiF / 2.0f}
-                            : pm::RadianEuler{0.0f, 0.0f, pm::kPiF / 2.0f});
-
-    for (const Ctx::PendingAttachment& p : c.attachments) {
-        // a $declareattachment nothing scripted claimed: adopt the DMX source
-        // attachment of that name, lifting it out of the floating tail so it
-        // lands at the pinned index instead of after every scripted one
-        if (!p.filled) {
-            auto it = std::find_if(c.in.attachments.begin(), c.in.attachments.end(),
-                                   [&p](const cm::Attachment& a) {
-                                       return _stricmp(a.name.c_str(), p.name.c_str()) == 0;
-                                   });
-            if (it == c.in.attachments.end()) {
-                std::fprintf(stderr,
-                             "warning: $declareattachment \"%s\": never defined, dropping\n",
-                             p.name.c_str());
-                continue;
-            }
-            scripted.push_back(std::move(*it));
-            c.in.attachments.erase(it);
-            continue;
-        }
-
-        cm::Attachment att;
-        att.name = p.name;
-        att.bonename = p.bone;
-        att.type = p.type;
-        att.flags = p.flags;
-        att.flexgroups = p.flexgroups;
-        att.flexmorphs = p.flexmorphs;
-        att.materials = p.materials;
-
-        if (p.hasInheritedLocal)
-            att.local = p.inheritedLocal;
-        else if (att.type & cm::kAttachIsAbsolute)
-            pm::AngleIMatrix(defaultRot, att.local);
-        if (p.hasAngles)
-            pm::AngleMatrixDeg(p.anglesDeg, att.local);
-        else if (p.hasAxes)
-            att.local = p.axes;
-
-        // position is scaled like a vertex, and goes in after the rotation.
-        // With selectors this is the offset from the vertex average, not the
-        // final position (GenerateVertexAveragedAttachments adds the average).
-        if (p.hasInheritedLocal && !p.hasOriginOverride) {
-            att.local.m[0][3] = p.inheritedLocal.m[0][3];
-            att.local.m[1][3] = p.inheritedLocal.m[1][3];
-            att.local.m[2][3] = p.inheritedLocal.m[2][3];
-        } else {
-            const float s = p.noscale ? 1.0f : c.in.scale;
-            att.local.m[0][3] = p.origin.x * s;
-            att.local.m[1][3] = p.origin.y * s;
-            att.local.m[2][3] = p.origin.z * s;
-        }
-
-        scripted.push_back(std::move(att));
-    }
-
-    // $datamodeljoints may already have appended DMX-sourced attachments; scripted ones always come
-    // first
-    c.in.attachments.insert(c.in.attachments.begin(), scripted.begin(), scripted.end());
 }
 
 // ---------------------------------------------------------------------------
@@ -5597,23 +4682,6 @@ bool CmdDefineBone(Ctx& c, const Token& cmd) {
     return ApplyDefineBone(c, cmd.line, std::move(ib));
 }
 
-// Appends one $definebone. Shared by both loaders.
-bool ApplyDefineBone(Ctx& c, int line, cm::ImportBone ib) {
-    c.in.importbones.push_back(std::move(ib));
-    if (c.in.importbones.size() > static_cast<size_t>(pulse::limits::kMaxBones))
-        return c.Fail(line, "too many $definebone entries");
-    return true;
-}
-
-// Markup commands share one entry per bone.
-cm::BoneMarkup& FindOrAddMarkup(Ctx& c, const std::string& name) {
-    for (auto& bm : c.in.bonemarkups)
-        if (_stricmp(bm.name.c_str(), name.c_str()) == 0)
-            return bm;
-    c.in.bonemarkups.push_back(cm::BoneMarkup{name});
-    return c.in.bonemarkups.back();
-}
-
 // One or more bone names on the command line - the tagging commands all take a
 // list so the same command need not be repeated per bone.
 bool WantBoneNames(Ctx& c, const Token& cmd, std::vector<std::string>& names) {
@@ -5686,25 +4754,6 @@ bool CmdRealignBone(Ctx& c, const Token& cmd) {
     return ApplyRealignBone(c, cmd.line, name, edit);
 }
 
-// Adds one $realignbone edit to its bone. Shared by both loaders.
-bool ApplyRealignBone(Ctx& c, int line, const std::string& name, const cm::BoneRealignEdit& edit) {
-    if (edit.affectChildren && !edit.hasOrigin && !edit.hasAngles)
-        return c.Fail(line, "$realignbone: affectchildren requires origin or angles");
-
-    cm::BoneMarkup& markup = FindOrAddMarkup(c, name);
-    const bool manual = edit.hasOrigin || edit.hasAngles;
-    if (!markup.realigns.empty()) {
-        const cm::BoneRealignEdit& prev = markup.realigns.back();
-        if (manual != (prev.hasOrigin || prev.hasAngles))
-            return c.Fail(line, "$realignbone: \"" + name + "\" mixes automatic alignment "
-                          "with origin/angles edits (line " + std::to_string(prev.line) + ")");
-        if (!manual) markup.realigns.clear();
-    }
-    markup.noRealign = false;
-    markup.realigns.push_back(edit);
-    return true;
-}
-
 bool CmdNoRealign(Ctx& c, const Token& cmd) {
     std::vector<std::string> names;
     if (!WantBoneNames(c, cmd, names))
@@ -5757,17 +4806,6 @@ bool CmdHierarchy(Ctx& c, const Token& cmd) {
 // stage: the engine owns its pose, so it survives the collapse and carries no
 // animation data.
 // ---------------------------------------------------------------------------
-
-// stock studiomdl converts through DOUBLE (`verify_atof(token) * M_PI / 180.0f`). Rounding a float
-// pi/180 instead is off by 1 ULP on values like 35 deg, and that lands in the .mdl.
-float DegToRad(float deg) {
-    return static_cast<float>(deg * 3.14159265358979323846 / 180.0);
-}
-
-// Only for values headed back through DegToRad - a sampled pose trigger.
-float RadToDeg(float rad) {
-    return static_cast<float>(rad * 180.0 / 3.14159265358979323846);
-}
 
 bool WantOpenBrace(Ctx& c, const Token& cmd, const std::string& what) {
     if (c.AtCommand() || c.Cur().quoted || c.Cur().text != "{")
@@ -5937,53 +4975,6 @@ bool CmdJiggleBone(Ctx& c, const Token& cmd) {
     }
 
     return ApplyJiggleBone(c, cmd.line, std::move(jb));
-}
-
-// Adds one jigglebone; a repeated bone is replaced in place. Shared by both loaders.
-bool ApplyJiggleBone(Ctx& c, int line, cm::JiggleBone jb) {
-    for (cm::JiggleBone& prev : c.in.jigglebones) {
-        if (_stricmp(prev.bonename.c_str(), jb.bonename.c_str()) == 0) {
-            prev = std::move(jb); // last definition wins, in place
-            return true;
-        }
-    }
-    c.in.jigglebones.push_back(std::move(jb));
-    if (c.in.jigglebones.size() > static_cast<size_t>(pulse::limits::kMaxJiggleBones))
-        return c.Fail(line, "too many jigglebones");
-    return true;
-}
-
-// Append one trigger. Rotations arrive in degrees, the position in model units. The writer stores
-// 1/tolerance, so a zero tolerance would put an inf on disk - stock studiomdl divides unguarded, we
-// refuse.
-bool AddTrigger(Ctx& c, const Token& cmd, cm::ProceduralBone& pb, float tolDeg,
-                const pm::Vector3& driverRotDeg, const pm::Vector3& helperRotDeg,
-                const pm::Vector3& pos, bool absolutePose) {
-    if (tolDeg <= 0.0f)
-        return c.Fail(cmd.line, "trigger tolerance must be > 0");
-
-    cm::ProceduralBoneTrigger tr;
-    tr.absolutePose = absolutePose;
-    tr.driverDelta = !absolutePose;
-    tr.tolerance = DegToRad(tolDeg);
-    pm::AngleQuaternion({DegToRad(driverRotDeg.x), DegToRad(driverRotDeg.y),
-                         DegToRad(driverRotDeg.z)}, tr.trigger);
-    pm::AngleQuaternion({DegToRad(helperRotDeg.x), DegToRad(helperRotDeg.y),
-                         DegToRad(helperRotDeg.z)}, tr.quat);
-    // scaled at parse time, where stock studiomdl applies g_currentscale
-    tr.pos = {pos.x * c.in.scale, pos.y * c.in.scale, pos.z * c.in.scale};
-
-    // hard cap: the .mdl reader walks exactly numtriggers entries. stock studiomdl truncates with a
-    // warning rather than failing, as does the .pulsemdl loader - both front ends must land in the
-    // same place.
-    if (pb.triggers.size() >= static_cast<size_t>(pulse::limits::kMaxProceduralTriggers)) {
-        std::fprintf(stderr, "animconstraint \"%s\": more than %d triggers; "
-                             "dropping the rest\n",
-                     pb.helpername.c_str(), pulse::limits::kMaxProceduralTriggers);
-        return true;
-    }
-    pb.triggers.push_back(tr);
-    return true;
 }
 
 // $driverbone <helper> <driver> [local|absolute] [poseanim <file>] {
@@ -6185,14 +5176,6 @@ bool CmdDriverBone(Ctx& c, const Token& cmd) {
     return ApplyProceduralBone(c, cmd.line, std::move(pb));
 }
 
-// Adds one $driverbone. Shared by both loaders.
-bool ApplyProceduralBone(Ctx& c, int line, cm::ProceduralBone pb) {
-    c.in.proceduralbones.push_back(std::move(pb));
-    if (c.in.proceduralbones.size() > static_cast<size_t>(pulse::limits::kMaxProceduralBones))
-        return c.Fail(line, "too many procedural bones");
-    return true;
-}
-
 // $driveraimat <bone> <target> <up x y z> <aim x y z>
 //
 // The engine rotates <bone> so its aim vector points at <target>, which is an
@@ -6217,14 +5200,6 @@ bool CmdDriverAimAt(Ctx& c, const Token& cmd) {
     pm::VectorNormalize(ab.aimvector);
 
     return ApplyAimAtBone(c, cmd.line, std::move(ab));
-}
-
-// Adds one $driveraimat. Shared by both loaders.
-bool ApplyAimAtBone(Ctx& c, int line, cm::AimAtBone ab) {
-    c.in.aimatbones.push_back(std::move(ab));
-    if (c.in.aimatbones.size() > static_cast<size_t>(pulse::limits::kMaxProceduralBones))
-        return c.Fail(line, "too many procedural bones");
-    return true;
 }
 
 // $proceduralbones "file.vrd" (Load_ProceduralBones -> Grab_QuatInterpBones).
@@ -6539,30 +5514,6 @@ bool CmdIllumPosition(Ctx& c, const Token& cmd) {
     return ApplyIllumPosition(c, cmd.line, pos, bone);
 }
 
-// The position as written, plus the bone it follows (empty = static). Shared by both loaders.
-bool ApplyIllumPosition(Ctx& c, int line, const pm::Vector3& pos, const std::string& bone) {
-    if (c.in.illumpositionSet)
-        return c.Fail(line, "duplicate $illumposition");
-
-    c.in.illumposition = pos;
-    c.in.illumpositionSet = true;
-
-    if (bone.empty()) {
-        c.in.illumposition = {-pos.y, pos.x, pos.z};
-        return true;
-    }
-
-    Ctx::PendingAttachment a;
-    a.name = "__illumPosition";
-    a.bone = bone;
-    a.origin = pos;
-    a.type = cm::kAttachIsRigid;
-    a.noscale = true;
-    c.in.illumpositionAttachment = a.name;
-    c.attachments.push_back(std::move(a));
-    return true;
-}
-
 // $eyeposition <x> <y> <z> [autoheight]: the ideal eye point, used by the engine to aim eyes and by
 // tools as the view origin. Same source -> model swizzle as the static $illumposition, but this one
 // IS scaled by $scale, which the compile stage applies. `autoheight` derives Z from the eyeballs
@@ -6615,26 +5566,6 @@ bool CmdRenameMaterial(Ctx& c, const Token& cmd) {
     return ApplyRenameMaterial(c, cmd.line, from, to);
 }
 
-// Rewrites the texture named `from`, exact match first, then a substring. Shared by both loaders.
-bool ApplyRenameMaterial(Ctx& c, int line, const std::string& from, std::string to) {
-    to = StripExtension(to); // names are stored extension-stripped
-    for (auto& tex : c.in.mats.textures) {
-        if (_stricmp(tex.name.c_str(), from.c_str()) == 0) {
-            tex.name = to;
-            return true;
-        }
-    }
-    for (auto& tex : c.in.mats.textures) {
-        if (Lower(tex.name).find(Lower(from)) != std::string::npos) {
-            std::printf("$renamematerial fell back to partial match: replacing %s with %s.\n",
-                        tex.name.c_str(), to.c_str());
-            tex.name = to;
-            return true;
-        }
-    }
-    return c.Fail(line, "$renamematerial: \"" + from + "\" is not a material of this model");
-}
-
 // $overridematerial <name> - point every loaded texture at one material. The
 // entries are not merged, so an N-material model still writes N identical slots.
 bool CmdOverrideMaterial(Ctx& c, const Token& cmd) {
@@ -6657,24 +5588,6 @@ bool CmdCollapseMaterial(Ctx& c, const Token& cmd) {
         !c.Want("a material to collapse to", cmd, to))
         return false;
     return ApplyCollapseMaterial(c, cmd.line, from, to);
-}
-
-// Merges `from` into `to` for every face that loads afterwards. Shared by both loaders.
-bool ApplyCollapseMaterial(Ctx& c, int line, std::string from, std::string to) {
-    from = StripExtension(from);
-    to = StripExtension(to);
-    if (_stricmp(from.c_str(), to.c_str()) == 0)
-        return c.Fail(line, "$collapsematerial: \"" + from + "\" collapses to itself");
-    for (const auto& tex : c.in.mats.textures) {
-        const size_t slash = tex.name.find_last_of("/\\");
-        const std::string base = slash == std::string::npos ? tex.name : tex.name.substr(slash + 1);
-        if (tex.material >= 0 && (_stricmp(tex.name.c_str(), from.c_str()) == 0 ||
-                                  _stricmp(base.c_str(), from.c_str()) == 0))
-            return c.Fail(line, "$collapsematerial: \"" + from +
-                                    "\" is already loaded; place it before the $body/$model that uses it");
-    }
-    c.in.mats.collapse.emplace_back(from, to);
-    return true;
 }
 
 // One $set body: `material <replaced> <replacement>` lines until '}'.
@@ -6708,33 +5621,6 @@ bool ParseTextureSet(Ctx& c, const Token& cmd, std::vector<cm::CompileInput::Ski
             return false;
         fam.push_back(std::move(r));
     }
-}
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
-// Path- and extension-stripped name, the comparison form every LOD command uses for a model.
-std::string ModelBaseName(const std::string& s) {
-    const std::string noExt = StripExtension(s);
-    const size_t slash = noExt.find_last_of("/\\");
-    return slash == std::string::npos ? noExt : noExt.substr(slash + 1);
-}
-
-// Resolve a model name written in replacemodel/decimatemodel to the source it
-// names: a $rendermesh alias first, then any loaded source's base filename.
-source::Source* FindModelSource(Ctx& c, const std::string& name) {
-    auto it = c.rendermeshes.find(name);
-    if (it != c.rendermeshes.end())
-        return it->second;
-    const std::string want = ModelBaseName(name);
-    for (auto& sp : c.in.sources)
-        // only a Model-kind source is drawable: an animation source has no
-        // geometry at all, and a collision source's materials index a private
-        // table, so neither can stand in as LOD geometry
-        if (sp->kind == source::LoadKind::Model &&
-            _stricmp(ModelBaseName(sp->filename).c_str(), want.c_str()) == 0)
-            return sp.get();
-    return nullptr;
 }
 
 // replacemodel <model> <rendermesh-or-file> - this LOD draws different geometry
@@ -6969,19 +5855,6 @@ bool CmdLod(Ctx& c, const Token& cmd) {
     return ApplyLod(c, cmd.line, std::move(lod));
 }
 
-// Appends one $lod / $shadowlod block; the shadow LOD must stay last. Shared by both loaders.
-bool ApplyLod(Ctx& c, int line, cm::ScriptLod lod) {
-    for (const cm::ScriptLod& prev : c.in.scriptLods)
-        if (prev.IsShadow())
-            return c.Fail(line, "$shadowlod must be the last LOD and there can be only one");
-    // +1 for the implicit root LOD, which no $lod block writes
-    if (c.in.scriptLods.size() + 2 > static_cast<size_t>(pulse::limits::kMaxNumLods))
-        return c.Fail(line, "too many $lod blocks");
-
-    c.in.scriptLods.push_back(std::move(lod));
-    return true;
-}
-
 // $lodcmdlist <name> { <$lod options> ... } - raw tokens `lodcmdlist <name>`
 // splices into a $lod / $shadowlod block. Names match case-insensitively.
 bool CmdLodCmdList(Ctx& c, const Token& cmd) {
@@ -7126,64 +5999,6 @@ bool CmdTextureGroup(Ctx& c, const Token& cmd) {
     return true;
 }
 
-// $meshsortorder also orders the bodyparts, since the renderer's outer draw
-// loop is the bodypart array. A part ranks by the last-drawn material it holds.
-// The choice list inside a part is never touched, so `mesh`/`studio`/`blank`
-// keep the indices SetBodygroup's second argument addresses.
-void SortBodyPartsForMeshOrder(Ctx& c) {
-    if (c.in.meshSortOrder.empty())
-        return;
-
-    auto partRank = [&](const cm::CompileInput::InBodyPart& bp) {
-        int rank = -1;
-        for (const auto& im : bp.models)
-            for (int mi = 0; im.source && mi < im.source->nummeshes; mi++)
-                rank = std::max(rank, cm::MeshSortRank(c.in, im.source->meshindex[mi]));
-        return rank;
-    };
-
-    std::vector<std::string> before;
-    for (const auto& bp : c.in.bodyparts)
-        before.push_back(bp.name);
-
-    std::stable_sort(c.in.bodyparts.begin(), c.in.bodyparts.end(),
-                     [&](const cm::CompileInput::InBodyPart& a,
-                         const cm::CompileInput::InBodyPart& b) {
-                         return partRank(a) < partRank(b);
-                     });
-
-    for (size_t i = 0; i < before.size(); i++) {
-        if (before[i] == c.in.bodyparts[i].name)
-            continue;
-        std::printf("$meshsortorder reordered $modelgroups - the index SetBodygroup's "
-                    "first argument takes has changed:\n");
-        for (size_t j = 0; j < c.in.bodyparts.size(); j++) {
-            const auto it = std::find(before.begin(), before.end(), c.in.bodyparts[j].name);
-            std::printf("  %s: %d -> %d\n", c.in.bodyparts[j].name.c_str(),
-                        static_cast<int>(it - before.begin()), static_cast<int>(j));
-        }
-        break;
-    }
-}
-
-// A $meshsortorder name no drawn mesh carries orders nothing. Silence there
-// would hide a typo as "my layering just didn't work".
-void CheckMeshSortOrder(Ctx& c) {
-    for (const std::string& want : c.in.meshSortOrder) {
-        bool found = false;
-        for (const auto& bp : c.in.bodyparts)
-            for (const auto& im : bp.models)
-                for (int mi = 0; im.source && mi < im.source->nummeshes; mi++)
-                    found = found || _stricmp(cm::MeshSortMaterialName(
-                                                  c.in, im.source->meshindex[mi]).c_str(),
-                                              StripExtension(want).c_str()) == 0;
-        if (!found)
-            pulse::diag::Warnf("$meshsortorder \"%s\" matches no material on any mesh; "
-                        "it orders nothing.\n",
-                        want.c_str());
-    }
-}
-
 // $meshsortorder { <material> ... } - draw order for the meshes of every
 // submodel, and for the $modelgroups holding them. The engine never sorts
 // meshes, so this is the only handle on which translucent surface lands on top.
@@ -7270,19 +6085,6 @@ bool ParseHbox(Ctx& c, const Token& cmd, cm::HitboxSet& set) {
     return ApplyHbox(c, cmd.line, set, std::move(hb));
 }
 
-// Scales the box like a vertex and appends it to its set. Shared by both loaders.
-bool ApplyHbox(Ctx& c, int line, cm::HitboxSet& set, cm::HitBox hb) {
-    // scaled at parse time, where stock studiomdl calls scale_vertex
-    hb.bmin = {hb.bmin.x * c.in.scale, hb.bmin.y * c.in.scale, hb.bmin.z * c.in.scale};
-    hb.bmax = {hb.bmax.x * c.in.scale, hb.bmax.y * c.in.scale, hb.bmax.z * c.in.scale};
-    if (hb.capsuleRadius > 0.0f) hb.capsuleRadius *= c.in.scale;
-
-    set.hitboxes.push_back(std::move(hb));
-    if (set.hitboxes.size() > static_cast<size_t>(pulse::limits::kMaxHitboxesPerSet))
-        return c.Fail(line, "too many $hbox entries in set \"" + set.name + "\"");
-    return true;
-}
-
 // $hboxset <name> [{ $hbox ... }] also accepts stock's flat, order-dependent
 // form. Declaring any set turns automatic hitbox generation off entirely.
 bool CmdHitboxSet(Ctx& c, const Token& cmd) {
@@ -7310,15 +6112,6 @@ bool CmdHitboxSet(Ctx& c, const Token& cmd) {
     }
 
     return ApplyHitboxSet(c, cmd.line, std::move(set));
-}
-
-// Appends a finished set and makes it the target of following bare $hbox lines. Shared by both loaders.
-bool ApplyHitboxSet(Ctx& c, int line, cm::HitboxSet set) {
-    c.in.hitboxsets.push_back(std::move(set));
-    if (c.in.hitboxsets.size() > static_cast<size_t>(pulse::limits::kMaxHitboxSets))
-        return c.Fail(line, "too many hitbox sets");
-    c.activeHitboxSet = static_cast<int>(c.in.hitboxsets.size() - 1);
-    return true;
 }
 
 bool CmdHboxOutsideSet(Ctx& c, const Token& cmd) {
@@ -7471,14 +6264,6 @@ bool CmdIkChain(Ctx& c, const Token& cmd) {
     return ApplyIkChain(c, cmd.line, std::move(chain));
 }
 
-// Adds one $ikchain. Shared by both loaders.
-bool ApplyIkChain(Ctx& c, int line, cm::IkChain chain) {
-    c.in.ikchains.push_back(std::move(chain));
-    if (c.in.ikchains.size() > static_cast<size_t>(pulse::limits::kMaxIkChains))
-        return c.Fail(line, "too many ik chains");
-    return true;
-}
-
 // $ikautoplaylock <chain> <position_weight> <rotation_weight>.
 bool CmdIkAutoplayLock(Ctx& c, const Token& cmd) {
     cm::IkLock lock;
@@ -7487,15 +6272,6 @@ bool CmdIkAutoplayLock(Ctx& c, const Token& cmd) {
         !c.WantFloat("a rotation weight", cmd, lock.flLocalQWeight))
         return false;
     return ApplyIkAutoplayLock(c, cmd.line, std::move(lock));
-}
-
-// Adds one $ikautoplaylock. Shared by both loaders.
-bool ApplyIkAutoplayLock(Ctx& c, int line, cm::IkLock lock) {
-    c.in.ikautoplaylocks.push_back(std::move(lock));
-    if (c.in.ikautoplaylocks.size() >
-        static_cast<size_t>(pulse::limits::kMaxIkAutoplayLocks))
-        return c.Fail(line, "too many ik autoplay locks");
-    return true;
 }
 
 // Shared body for $weightlist / $defaultweightlist, inline or braced. Each `<bone> <weight>` adds
@@ -7556,36 +6332,6 @@ bool CmdWeightList(Ctx& c, const Token& cmd) {
     if (!ParseWeightEntries(c, cmd, name, wl.entries))
         return false;
     return ApplyWeightList(c, cmd.line, std::move(wl));
-}
-
-// The semantic half of $weightlist: one list per name, and the named lists share
-// kMaxWeightlists - 1 because slot 0 is the default list.
-bool ApplyWeightList(Ctx& c, int line, cm::WeightList list) {
-    for (const auto& e : c.in.weightlists)
-        if (_stricmp(e.name.c_str(), list.name.c_str()) == 0)
-            return c.Fail(line, "duplicate weightlist \"" + list.name + "\"");
-    c.in.weightlists.push_back(std::move(list));
-    if (c.in.weightlists.size() > static_cast<size_t>(pulse::limits::kMaxWeightlists) - 1)
-        return c.Fail(line, "too many weightlists");
-    return true;
-}
-
-// A fully stated $poseparameter; a name declared before is updated in place, as LookupPoseParameter does.
-bool ApplyPoseParameter(Ctx& c, int line, const cm::PoseParam& param) {
-    cm::PoseParam* pp = nullptr;
-    for (auto& e : c.in.poseparams)
-        if (_stricmp(e.name.c_str(), param.name.c_str()) == 0) { pp = &e; break; }
-    if (!pp) {
-        c.in.poseparams.push_back(param);
-    } else {
-        pp->min = param.min;
-        pp->max = param.max;
-        pp->flags = param.flags;
-        pp->loop = param.loop;
-    }
-    if (c.in.poseparams.size() > static_cast<size_t>(pulse::limits::kMaxPoseParam))
-        return c.Fail(line, "too many pose parameters");
-    return true;
 }
 
 // $defaultweightlist { <bone> <weight> [posweight <val>] ... }. Fills weightlist slot 0;
@@ -7752,15 +6498,6 @@ bool WantVec3(Ctx& c, const Token& cmd, pm::Vector3& v) {
            c.WantFloat("a Z value", cmd, v.z);
 }
 
-bool LoadPhysicsFileShape(Ctx& c, int line, const std::string& ref, cm::PhysicsShape& sh) {
-    const std::string file = WithSourceExtension(c, ref);
-    sh.source = LoadSource(c, file, line, false, nullptr, source::LoadKind::Collision);
-    if (!sh.source)
-        return false;
-    sh.name = pulse::FilePath(file).stem().string();
-    return true;
-}
-
 // $physicsshape fromfile <file> { }, fromrendermesh <$rendermesh> { }, or
 // fromrender { }. Render modes share generation options; fromrendermesh
 // limits generation to the named source.
@@ -7845,78 +6582,6 @@ bool ParsePhysShape(Ctx& c, const Token& cmd, const std::string& mode,
     }
 
     return ApplyPhysShape(c, cmd.line, mode, ref, importType, sh);
-}
-
-// Validates one $physicsshape fromfile / fromrendermesh / fromrender and resolves its sources.
-// `importType` is perjoint, singlejoint or singlehull. Shared by both loaders.
-bool ApplyPhysShape(Ctx& c, int line, const std::string& mode, const std::string& ref,
-                    const std::string& importType, cm::PhysicsShape& sh) {
-    const bool fromRender = mode != "fromfile";
-    const bool fromMesh = mode == "fromrendermesh";
-    const std::string where = "$physicsshape " + mode;
-    if (sh.importScale <= 0.0f)
-        return c.Fail(line, where + ": importscale must be greater than 0");
-
-    if (fromMesh) {
-        auto it = c.rendermeshes.find(ref);
-        if (it == c.rendermeshes.end())
-            return c.Fail(line, where + ": references unknown rendermesh \"" +
-                                    ref + "\"");
-        sh.source = it->second;
-    }
-
-    if (fromRender) {
-        // parentbone carves ONE body out of a skinned character. A prop has no
-        // bone to cull against, so omitting it means "the whole render mesh",
-        // bound to the root - and extrabone/cullweight go unused.
-        sh.name = fromMesh ? ref : (sh.parentBone.empty() ? "generated" : sh.parentBone);
-        if (sh.decimationFactor > 1.0f) sh.decimationFactor = 1.0f;
-        if (sh.decimationFactor > 0.0f && sh.decimationFactor < 0.1f)
-            sh.decimationFactor = 0.1f;
-        if (sh.cullWeight < 0.0f) sh.cullWeight = 0.0f;
-        if (sh.cullWeight > 1.0f) sh.cullWeight = 1.0f;
-        // 0 = "however many the split produced", which still means the safety
-        // ceiling - VHACD merges down to whatever it is given.
-        if (sh.maxHulls <= 0) {
-            sh.maxHulls = pulse::limits::kMaxGeneratedHulls;
-        } else if (sh.maxHulls > pulse::limits::kMaxGeneratedHulls) {
-            pulse::diag::Warnf("PhysicsShapeFromRender \"%s\" asks for %d hulls, "
-                        "clamped to %d\n",
-                        sh.name.c_str(), sh.maxHulls, pulse::limits::kMaxGeneratedHulls);
-            sh.maxHulls = pulse::limits::kMaxGeneratedHulls;
-        }
-        if (sh.extraSkinnedBones.size() >
-            static_cast<size_t>(pulse::limits::kMaxExtraSkinnedBones))
-            return c.Fail(line, where + ": too many extrabone entries (max " +
-                                    std::to_string(pulse::limits::kMaxExtraSkinnedBones) + ")");
-        // the filter excludes rather than selects, so a name that resolves to
-        // nothing would silently fail to exclude anything
-        for (const std::string& name : sh.exceptionMeshNames) {
-            auto it = c.rendermeshes.find(name);
-            if (it == c.rendermeshes.end())
-                return c.Fail(line, where + ": filters unknown rendermesh \"" + name + "\"");
-            sh.exceptionSources.push_back(it->second);
-        }
-        return true;
-    }
-
-    if (!LoadPhysicsFileShape(c, line, ref, sh))
-        return false;
-
-    // perjoint = keep the source's own rigging (the only mode that can produce
-    // a ragdoll on its own); singlejoint = pin every part onto parentbone
-    // whatever it was rigged to; singlehull = keep only parentbone's share and
-    // drop the rest.
-    if (importType == "perjoint")         sh.importType = cm::PhysicsImportType::Skinned;
-    else if (importType == "singlejoint") sh.importType = cm::PhysicsImportType::ToOneBone;
-    else if (importType == "singlehull")  sh.importType = cm::PhysicsImportType::OneBoneOnly;
-    else
-        return c.Fail(line, where + ": unknown importtype \"" + importType +
-                                "\" (expected perjoint/singlejoint/singlehull)");
-    if (sh.importType != cm::PhysicsImportType::Skinned && sh.parentBone.empty())
-        return c.Fail(line, where + ": importtype " + importType +
-                                " but no parentbone");
-    return true;
 }
 
 // True when the next token is a bare number - the optional trailing friction,
@@ -8117,15 +6782,6 @@ bool ParsePhysMarkup(Ctx& c, const Token& cmd, cm::PhysicsMarkup& mk) {
         return c.Fail(cmd.line, where + ": sets both skip and mergeinto - pick one");
     if (mk.massSet && mk.massBiasSet)
         return c.Fail(cmd.line, where + ": sets both mass and massbias - pick one");
-    return true;
-}
-
-// Appends one finished shape. Shared by both loaders.
-bool ApplyPhysShapeAdd(Ctx& c, int line, cm::PhysicsShape sh) {
-    c.in.physShapes.push_back(std::move(sh));
-    if (c.in.physShapes.size() > static_cast<size_t>(pulse::limits::kMaxPhysShapes))
-        return c.Fail(line, "too many physics shapes (max " +
-                            std::to_string(pulse::limits::kMaxPhysShapes) + ")");
     return true;
 }
 
@@ -8515,43 +7171,6 @@ bool CmdDataModelPhysics(Ctx& c, const Token& cmd) {
     if (!c.Want("a source filename", cmd, file))
         return false;
     return ApplyDataModelPhysics(c, cmd.line, file);
-}
-
-// Reads the collision shapes of a DMX as one concave shape. Shared by both loaders.
-bool ApplyDataModelPhysics(Ctx& c, int line, const std::string& file) {
-    const Token cmd{"$datamodelphysics", line, false};
-    if (c.in.physBuildMode != cm::PhysicsBuildMode::Auto)
-        return c.Fail(cmd.line, "$datamodelphysics cannot be combined with $collisionmodel "
-                                "or $collisionjoints");
-
-    const std::string resolved = WithDmxExtension(file);
-    auto dm = LoadRigDmx(c, cmd, resolved, "physics");
-    if (!dm)
-        return false;
-    auto src = std::make_unique<source::Source>();
-    src->filename = resolved;
-    src->kind = source::LoadKind::Collision;
-    std::string err;
-    if (!source::LoadDmxSource(*dm, *src, c.physMats, c.in.scale, &err, false, nullptr, false,
-                               /*physicsShapes=*/true))
-        return c.Fail(cmd.line, "$datamodelphysics \"" + file + "\": " + err);
-    if (src->face.empty())
-        return c.Fail(cmd.line, "$datamodelphysics \"" + file + "\" has no DmePhysicsShape "
-                                "or physics primitive");
-
-    // concave: each shape is its own island, so it gets its own hull even when
-    // several shapes share a bone
-    cm::PhysicsShape sh;
-    sh.name = pulse::FilePath(resolved).stem().string();
-    sh.source = src.get();
-    sh.concave = true;
-    c.in.sources.push_back(std::move(src));
-    c.in.physShapes.push_back(std::move(sh));
-    if (c.in.physShapes.size() > static_cast<size_t>(pulse::limits::kMaxPhysShapes))
-        return c.Fail(cmd.line, "too many physics shapes (max " +
-                                std::to_string(pulse::limits::kMaxPhysShapes) + ")");
-    c.dataModelPhysics = true;
-    return true;
 }
 
 // The $physicsmodel body commands, written at top level. Listed in the command
@@ -10031,60 +8650,6 @@ std::string SupportedList() {
         os << kCommands[i].name;
     }
     return os.str();
-}
-
-// The passes that need the whole script read, shared by both script loaders.
-bool FinishScript(Ctx& c, cm::CompileInput& out, std::string* err) {
-    if (out.outname.empty()) {
-        if (err) *err = c.file + ": no $modelname";
-        return false;
-    }
-    // animation-only models (.mdl + .ani, no geometry) are legal; a script with
-    // geometry that never groups it is not - the meshes would not ship.
-    if (out.bodyparts.empty() && !c.rendermeshes.empty())
-        pulse::diag::WarnAt({c.Path(), 0}, "$rendermesh but no $modelgroup");
-    if (c.shapelessPhysicsModelLine && !c.dataModelPhysics)
-        pulse::diag::WarnAt({c.Path(), c.shapelessPhysicsModelLine}, "$physicsmodel has no $physicsshape");
-
-    // set once every source has been read (the DMX loader latches it on the
-    // first model carrying an upAxis attribute)
-    out.upAxisY = source::DmxUpAxisY();
-
-    // $renamemorph: before anything below resolves a morph by name
-    if (!ApplyMorphRenames(c))
-        return false;
-
-    // $wrinklescale: every source, including the merged ones a `mesh` line built,
-    // so it never depends on where in the script it was written
-    if (!c.wrinkleScales.empty()) {
-        for (auto& src : c.in.sources)
-            source::ApplyWrinkleScales(*src, c.wrinkleScales);
-        for (const source::WrinkleScaleOption& w : c.wrinkleScales)
-            if (!w.matched)
-                return c.Fail(w.line, "$wrinklescale names \"" + w.shape +
-                                          "\", which is not a morph in any $rendermesh");
-    }
-
-    // both need every $modelgroup parsed. The sort must run HERE: RegisterFlex
-    // below flattens model indices by walking c.in.bodyparts, so permuting them
-    // any later leaves every FlexKey::imodel pointing at the wrong model.
-    CheckMeshSortOrder(c);
-    SortBodyPartsForMeshOrder(c);
-
-    // flex/morph: the automatic per-body DMX rig plus the $flexcontroller /
-    // $flexlocalvar / $flexrule / $flexcorrective block. Needs the finished
-    // bodygroup list, so it runs here rather than per command.
-    {
-        std::string flexErr;
-        if (!RegisterFlex(out, c.manual, &flexErr, &c.face)) {
-            if (err) *err = c.file + ": " + flexErr;
-            return false;
-        }
-    }
-
-    // needs the final rotation/scale, so it runs after everything above
-    FinishAttachments(c);
-    return true;
 }
 
 } // namespace detail

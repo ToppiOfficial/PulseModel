@@ -4,7 +4,10 @@
 #ifndef PULSEMODEL_SCRIPTAPPLY_H
 #define PULSEMODEL_SCRIPTAPPLY_H
 
+#include <initializer_list>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "script/dmxrig.h"
 #include "script/scriptctx.h"
@@ -36,6 +39,10 @@ bool ApplyDefineBone(Ctx& c, int line, cm::ImportBone ib);
 bool ApplyRealignBone(Ctx& c, int line, const std::string& name, const cm::BoneRealignEdit& edit);
 cm::BoneMarkup& FindOrAddMarkup(Ctx& c, const std::string& name);
 
+// Script degrees to radians and back, rounded the way stock studiomdl does.
+float DegToRad(float deg);
+float RadToDeg(float rad);
+
 // Attachments, hitboxes and bone markup. AddTrigger appends one $driverbone trigger (degrees in,
 // scaled position).
 bool ApplyAttachment(Ctx& c, Ctx::PendingAttachment a);
@@ -63,8 +70,6 @@ bool ApplySequence(Ctx& c, int line, cm::CompileInput::InSequence seq, std::vect
 // `command` is how the script spelled the command, for the messages.
 bool ApplyIncludeModel(Ctx& c, int line, const std::string& command, const std::string& name);
 void ApplyDeclareSequence(Ctx& c, std::string name);
-// Loads `file` (an embedded source's virtual name or a path) as an animation source.
-source::Source* LoadAnimationSource(Ctx& c, int line, const std::string& file);
 
 // A $lod / $shadowlod block, and the model lookup its rules use: a render mesh name, a source
 // file name or a fused choice by its name.
@@ -75,6 +80,9 @@ source::Source* FindModelSource(Ctx& c, const std::string& name);
 bool ApplyPhysShape(Ctx& c, int line, const std::string& mode, const std::string& ref,
                     const std::string& importType, cm::PhysicsShape& sh);
 bool ApplyPhysShapeAdd(Ctx& c, int line, cm::PhysicsShape sh);
+bool LoadPhysicsFileShape(Ctx& c, int line, const std::string& ref, cm::PhysicsShape& sh);
+// The rig parts an import takes, comma-joined for the load print.
+std::string RigImportList(std::initializer_list<std::pair<bool, const char*>> opts);
 bool ApplyDataModelJoints(Ctx& c, int line, const std::string& file, bool jiggle, bool procedural,
                           bool hitboxes, bool attachments, const HitboxImport* hitboxImport = nullptr);
 bool ApplyDataModelPhysics(Ctx& c, int line, const std::string& file);
