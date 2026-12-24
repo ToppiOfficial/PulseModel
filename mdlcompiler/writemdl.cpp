@@ -568,7 +568,7 @@ bool WriteRLEAnimationData(cm::CompiledModel& m, cm::Anim& srcanim, Buf& buf, in
                 *err = "animation \"" + srcanim.name +
                        "\": RLE animation cannot encode bone index " + std::to_string(j) +
                        " (255 is the end-of-list sentinel) - reduce bones to <= 255 or use "
-                       "$animblocksize";
+                       "$animblocksize with highres";
             return false;
         }
 
