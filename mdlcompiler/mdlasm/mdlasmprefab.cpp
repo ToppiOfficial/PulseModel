@@ -401,7 +401,10 @@ std::set<Uid> ImportOutliner(Document& merged, const Document& source, const Pre
         const auto unnamedEntry = [](const BoneMarkupNode&) { return std::string(); };
         importer.Nodes(merged.boneMarkups, entries, unnamedEntry, [](BoneMarkupNode&) {}, taken);
     }
-    if (has(PrefabScope::Jigglebones)) importer.Nodes(merged.jiggleChainOptimizers, source.jiggleChainOptimizers, unnamed);
+    if (has(PrefabScope::Jigglebones)) {
+        importer.Nodes(merged.jiggleChainOptimizers, source.jiggleChainOptimizers, unnamed);
+        importer.Nodes(merged.softChains, source.softChains, [](const SoftChainNode& chain) { return chain.root; });
+    }
     if (has(PrefabScope::Attachments))
         importer.Nodes(merged.attachments, source.attachments,
                        [](const Attachment& attachment) { return attachment.declare ? std::string() : attachment.name; });

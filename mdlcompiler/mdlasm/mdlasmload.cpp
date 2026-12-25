@@ -1092,6 +1092,67 @@ bool BoneMarkups(Load& l) {
     return true;
 }
 
+// The place among the enabled Jigglebone Chain Optimize nodes of the one that holds a node, as JiggleChainOptimizers
+// numbers them; -1 without one.
+int OptimizerOf(const md::Document& document, md::Uid node) {
+    int index = 0;
+    for (const md::JiggleChainOptimize& optimizer : document.jiggleChainOptimizers) {
+        if (!optimizer.enabled) continue;
+        if (std::ranges::find(optimizer.members, node) != optimizer.members.end()) return index;
+        ++index;
+    }
+    return -1;
+}
+
+// The compile turns each enabled node into jigglebones once the skeleton is known (softchain.h).
+bool SoftChains(Load& l) {
+    for (const md::SoftChainNode& node : l.d.softChains) {
+        if (!node.enabled) continue;
+        if (node.root.empty()) {
+            l.Warn(l.Node("Jigglebone Chain"), "no root bone, skipped");
+            continue;
+        }
+
+        const int line = l.Node("Jigglebone Chain: " + Quoted(node.root));
+        if (node.pull < 0.0f || node.pull > 1.0f) return l.c.Fail(line, "Pull must be from 0 to 1");
+        if (node.spring < 0.0f || node.spring > 1.0f) return l.c.Fail(line, "Spring must be from 0 to 1");
+        if (node.stiffness < 0.0f || node.stiffness > 1.0f) return l.c.Fail(line, "Stiffness must be from 0 to 1");
+        if (node.gravity < -1.0f || node.gravity > 1.0f) return l.c.Fail(line, "Gravity must be from -1 to 1");
+        if (node.massAmount <= 0.0f) return l.c.Fail(line, "Heaviness must be more than 0");
+        if (node.massShape < 0.0f || node.massShape > float(cm::FalloffShape::Constant))
+            return l.c.Fail(line, "unknown falloff shape");
+        if (node.limitsYaw && node.minYaw > node.maxYaw) l.Warn(line, "Minimum yaw is above Maximum yaw");
+        if (node.limitsPitch && node.minPitch > node.maxPitch) l.Warn(line, "Minimum pitch is above Maximum pitch");
+
+        cm::SoftChain chain;
+        chain.root = node.root;
+        chain.optimizer = OptimizerOf(l.d, node.uid);
+        chain.rootMoves = node.rootMoves;
+        chain.align = node.align;
+        chain.pull = node.pull;
+        chain.spring = node.spring;
+        chain.stiffness = node.stiffness;
+        chain.gravity = node.gravity;
+        chain.limitsAngle = node.limitsAngle;
+        chain.angleLimit = Radians(node.angleLimit);
+        chain.limitsYaw = node.limitsYaw;
+        chain.minYaw = Radians(node.minYaw);
+        chain.maxYaw = Radians(node.maxYaw);
+        chain.limitsPitch = node.limitsPitch;
+        chain.minPitch = Radians(node.minPitch);
+        chain.maxPitch = Radians(node.maxPitch);
+        for (const md::FalloffPoint& point : node.limitCurve)
+            chain.limitCurve.push_back({point.place, point.value, point.corner});
+        chain.massCenter = node.massCenter;
+        chain.massRootWidth = node.massRootWidth;
+        chain.massTipWidth = node.massTipWidth;
+        chain.massAmount = node.massAmount;
+        chain.massShape = cm::FalloffShape(int(node.massShape));
+        l.c.in.softChains.push_back(std::move(chain));
+    }
+    return true;
+}
+
 // Each enabled node takes the enabled jigglebones under it; the compile reduces their chains (jigglechains.h).
 bool JiggleChainOptimizers(Load& l) {
     for (const md::JiggleChainOptimize& node : l.d.jiggleChainOptimizers) {
@@ -1605,6 +1666,7 @@ constexpr Pass kPasses[] = {
     Attachments,
     Hitboxes,
     BoneMarkups,
+    SoftChains,
     JiggleChainOptimizers,
     Animations,
     Physics,

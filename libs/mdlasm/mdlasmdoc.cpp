@@ -198,6 +198,7 @@ void ApplyOutline(Document& document)
     Reorder(document.physicsNodes, order, RowType::Physics);
     Reorder(document.boneMarkups, order, RowType::BoneMarkup);
     Reorder(document.jiggleChainOptimizers, order, RowType::JiggleChainOptimize);
+    Reorder(document.softChains, order, RowType::SoftChain);
     Reorder(document.prefabs, order, RowType::Prefab);
     Reorder(document.lods, order, RowType::Lod);
     Reorder(document.folders, order, RowType::Folder);
@@ -236,6 +237,7 @@ void ApplyOutline(Document& document)
     follow(document.physicsNodes, RowType::Physics);
     follow(document.boneMarkups, RowType::BoneMarkup);
     follow(document.jiggleChainOptimizers, RowType::JiggleChainOptimize);
+    follow(document.softChains, RowType::SoftChain);
     follow(document.prefabs, RowType::Prefab);
 
     for (auto& optimizer : document.jiggleChainOptimizers) optimizer.members.clear();
@@ -245,6 +247,13 @@ void ApplyOutline(Document& document)
 
         const auto optimizer = std::ranges::find(document.jiggleChainOptimizers, place->optimizer, &JiggleChainOptimize::uid);
         if (optimizer != document.jiggleChainOptimizers.end()) optimizer->members.push_back(markup.uid);
+    }
+    for (const auto& chain : document.softChains) {
+        const auto* place = placeOf(RowType::SoftChain, chain.uid);
+        if (!place || !place->optimizer) continue;
+
+        const auto optimizer = std::ranges::find(document.jiggleChainOptimizers, place->optimizer, &JiggleChainOptimize::uid);
+        if (optimizer != document.jiggleChainOptimizers.end()) optimizer->members.push_back(chain.uid);
     }
 
     for (auto& bone : document.bones) {

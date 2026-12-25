@@ -192,6 +192,41 @@ struct JiggleChainScope {
     std::vector<std::string> bones;
 };
 
+// How a value of a Jigglebone Chain falls off from full to nothing along the chain.
+enum class FalloffShape { Smooth, Sphere, Root, Sharp, Linear, Constant };
+
+// A point of a curve over the chain, from 0 at its start to 1 at the tips. The curve runs smoothly through it, or turns
+// there at a corner.
+struct FalloffPoint {
+    float place = 0.0f, value = 0.0f;
+    bool corner = false;
+
+    bool operator==(const FalloffPoint&) const = default;
+};
+
+// A .mdlasm Jigglebone Chain node: `root` and the bones below it become jigglebones that share these settings
+// (softchain.h). Every value is that of the whole chain.
+struct SoftChain {
+    std::string root;
+    int optimizer = -1; // index of the JiggleChainScope that reduces its bones
+    bool rootMoves = true; // false holds the root still, and every bone right below it starts a chain
+    bool align = false;    // turns the bones in the rest pose, so their Z axis points down the chain
+    float pull = 0.0f;      // 0..1, how strongly the chain returns to the rest pose
+    float spring = 0.0f;    // 0..1, how much it wobbles before it settles
+    float stiffness = 0.0f; // 0..1, how little it bends; 1 holds the pose
+    float gravity = 0.0f;   // -1..1, how far it hangs down; 1 is nearly straight down, below 0 is up
+    // How far the tips turn from the rest pose, in radians. Yaw turns toward the X axis of the bones, pitch toward Y.
+    bool limitsAngle = false, limitsYaw = false, limitsPitch = false;
+    float angleLimit = 0.0f;
+    float minYaw = 0.0f, maxYaw = 0.0f, minPitch = 0.0f, maxPitch = 0.0f;
+    // How much of yaw and pitch holds along the chain, 1 for all of them. Without points they hold everywhere.
+    std::vector<FalloffPoint> limitCurve;
+    // The heavy region: its middle as a place on the chain, how far it reaches toward the start and toward the tips, and
+    // how many times heavier the middle is than the rest.
+    float massCenter = 0.0f, massRootWidth = 0.0f, massTipWidth = 0.0f, massAmount = 1.0f;
+    FalloffShape massShape = FalloffShape::Smooth;
+};
+
 // one `triggerlist` entry. Everything here is already RADIANS/quaternions - the loader converts the
 // authored degrees.
 struct ProceduralBoneTrigger {
@@ -1208,6 +1243,8 @@ struct CompileInput {
     std::vector<JiggleBone> jigglebones;
     // .mdlasm Jigglebone Chain Optimize nodes, applied after the bind pose bake
     std::vector<JiggleChainScope> jiggleChainScopes;
+    // .mdlasm Jigglebone Chain nodes, turned into jigglebones after the bind pose bake
+    std::vector<SoftChain> softChains;
     // animconstraintlist ($driverbone / VRD quatinterp helpers)
     std::vector<ProceduralBone> proceduralbones;
     // aim-at helpers ($driveraimat / VRD <aimconstraint>)

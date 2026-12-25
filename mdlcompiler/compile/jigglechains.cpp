@@ -2,6 +2,8 @@
 
 #include "compile/jigglechains.h"
 
+#include "compile/softchain.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -687,6 +689,13 @@ struct ChainFit {
     Vector3 endPoint;
 };
 
+// The chain ends past its last bone, on the line the last two bones make.
+Vector3 ChainEnd(const ChainLayout& layout) {
+    const std::size_t n = layout.origins.size();
+    const Vector3 last = layout.origins[n - 1];
+    return Add(last, Scale(Unit(Sub(last, layout.origins[n - 2])), layout.end - layout.arc[n - 1]));
+}
+
 ChainFit PrepareFit(const std::vector<ChainLink>& links, const ChainLayout& layout, const matrix3x4& hanger,
                     const matrix3x4& sourceToModel) {
     ChainFit fit;
@@ -706,11 +715,7 @@ ChainFit PrepareFit(const std::vector<ChainLink>& links, const ChainLayout& layo
                                   CombineGroup(group, links[layout.kept[j]].jiggle)});
     }
 
-    // The chain ends past its last bone, on the line the last two bones make.
-    const std::size_t n = links.size();
-    const Vector3 last = layout.origins[n - 1];
-    const Vector3 beyond = Scale(Unit(Sub(last, layout.origins[n - 2])), layout.end - layout.arc[n - 1]);
-    fit.endPoint = pm::VectorTransform(Add(last, beyond), sourceToModel);
+    fit.endPoint = pm::VectorTransform(ChainEnd(layout), sourceToModel);
     return fit;
 }
 
@@ -755,8 +760,8 @@ bool JiggleChainPlan::Removes(const std::string& bone) const {
 }
 
 bool PlanJiggleChains(const std::vector<const Source*>& sources, const std::vector<cm::JiggleChainScope>& scopes,
-                      const std::vector<cm::JiggleBone>& jiggles, const matrix3x4& sourceToModel,
-                      JiggleChainPlan& plan, std::string* err) {
+                      const std::vector<cm::JiggleBone>& jiggles, const std::map<std::string, matrix3x4>& turned,
+                      const matrix3x4& sourceToModel, JiggleChainPlan& plan, std::string* err) {
     plan = {};
     if (scopes.empty())
         return true;
@@ -831,8 +836,23 @@ bool PlanJiggleChains(const std::vector<const Source*>& sources, const std::vect
         chain.kept = layout.kept;
         chain.shares = layout.shares;
 
-        const auto hanger = skeleton.find(skeleton.at(head).parent);
-        fits.push_back(PrepareFit(links, layout, hanger == skeleton.end() ? links.front().bind : hanger->second.bind,
+        // The fit swings the bones in the frames they end up with.
+        const auto standing = [&](const std::string& bone) {
+            const auto frame = turned.find(bone);
+            return frame == turned.end() ? skeleton.at(bone).bind : frame->second;
+        };
+        std::vector<ChainLink> swinging = links;
+        for (std::size_t i = 0; i < n; ++i)
+            swinging[i].bind = standing(chain.bones[i]);
+        ChainLayout stance = LayOutChain(swinging, std::size_t(scope.outputBones));
+        for (std::size_t j = 0; j < stance.kept.size(); ++j)
+            if (turned.count(chain.bones[stance.kept[j]])) {
+                const Vector3 next = j + 1 < stance.kept.size() ? Origin(stance.binds[j + 1]) : ChainEnd(stance);
+                stance.binds[j] = AimAlong(stance.binds[j], Unit(Sub(next, Origin(stance.binds[j]))));
+            }
+
+        const std::string& hanger = skeleton.at(head).parent;
+        fits.push_back(PrepareFit(swinging, stance, skeleton.count(hanger) ? standing(hanger) : swinging.front().bind,
                                   sourceToModel));
 
         for (std::string& bone : chain.bones)

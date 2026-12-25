@@ -57,13 +57,14 @@ struct JiggleChainPlan {
 };
 
 // Finds the chains of every scope on the skeleton the sources form, each bone as the first source that has it
-// defines it. `sourceToModel` stands that skeleton up as the finished model does (Z up), for gravity.
+// defines it. `turned` are the frames Align Chain gives bones later (softchain.h AlignedFrames), which they swing in, and
+// `sourceToModel` stands the skeleton up as the finished model does (Z up), for gravity.
 //
 // A jigglebone continues the chain of its parent bone when that is a jigglebone of the same scope; a bone with two or
 // more such children ends its chain, and each child starts its own.
 bool PlanJiggleChains(const std::vector<const Source*>& sources, const std::vector<compile::JiggleChainScope>& scopes,
-                      const std::vector<compile::JiggleBone>& jiggles, const matrix3x4& sourceToModel,
-                      JiggleChainPlan& plan, std::string* err);
+                      const std::vector<compile::JiggleBone>& jiggles, const std::map<std::string, matrix3x4>& turned,
+                      const matrix3x4& sourceToModel, JiggleChainPlan& plan, std::string* err);
 
 // Moves the weight each vertex of one source has on the chains onto their kept bones. Runs before
 // JiggleChainOperations, which removes the bones it empties.

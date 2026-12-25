@@ -929,6 +929,11 @@ bool Compile(CompileInput& input, CompiledModel& out, std::string* err) {
             return false;
     }
     {
+        PULSE_TIME_PASS("GrowSoftChains");
+        if (!GrowSoftChains(ctx, err))
+            return false;
+    }
+    {
         PULSE_TIME_PASS("OptimizeJiggleChains");
         if (!OptimizeJiggleChains(ctx, err))
             return false;
@@ -1013,6 +1018,7 @@ bool Compile(CompileInput& input, CompiledModel& out, std::string* err) {
 
     { PULSE_TIME_PASS("RealignBones"); // unconditional; rebuilds boneToPose + srcRealign
       if (!RealignBones(ctx, err)) return false; }
+    WarnSoftChainAxes(ctx);
 
     // Push the animconstraint triggers/poses through the realign. stock studiomdl defers this to a
     // later stage, but nothing between there and here touches srcRealign/boneToPose/parent, so the

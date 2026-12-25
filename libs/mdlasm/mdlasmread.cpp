@@ -539,6 +539,49 @@ JiggleChainOptimize readJiggleChainOptimize(core::BinaryReader& in)
     return node;
 }
 
+SoftChainNode readSoftChain(core::BinaryReader& in)
+{
+    SoftChainNode node;
+    node.uid = in.read<Uid>();
+    if (!node.uid) throw std::runtime_error("Invalid Jigglebone Chain ID.");
+
+    node.enabled = node.userEnabled = in.read<bool>();
+    node.root = in.text();
+
+    // Every setting comes with its name, so the list can change within a format.
+    const std::pair<std::string_view, bool*> switches[] = {
+        {"rootMoves", &node.rootMoves}, {"align", &node.align}, {"limitsAngle", &node.limitsAngle},
+        {"limitsYaw", &node.limitsYaw}, {"limitsPitch", &node.limitsPitch}};
+    const std::pair<std::string_view, float*> values[] = {
+        {"pull", &node.pull}, {"spring", &node.spring}, {"stiffness", &node.stiffness}, {"gravity", &node.gravity},
+        {"angleLimit", &node.angleLimit}, {"minYaw", &node.minYaw}, {"maxYaw", &node.maxYaw},
+        {"minPitch", &node.minPitch}, {"maxPitch", &node.maxPitch}, {"massCenter", &node.massCenter},
+        {"massRootWidth", &node.massRootWidth}, {"massTipWidth", &node.massTipWidth},
+        {"massAmount", &node.massAmount}, {"massShape", &node.massShape}};
+    for (auto remaining = in.count(12); remaining; --remaining) {
+        const std::string name = in.text();
+        const float value = in.read<float>();
+        if (!std::isfinite(value)) throw std::runtime_error("Invalid Jigglebone Chain value.");
+
+        for (const auto& [setting, target] : switches)
+            if (setting == name) *target = value != 0.0f;
+        for (const auto& [setting, target] : values)
+            if (setting == name) *target = value;
+    }
+    if (!in.remaining()) return node;
+
+    for (auto remaining = in.count(9); remaining; --remaining) {
+        FalloffPoint point;
+        point.place = in.read<float>();
+        point.value = in.read<float>();
+        point.corner = in.read<bool>();
+        if (!std::isfinite(point.place) || !std::isfinite(point.value))
+            throw std::runtime_error("Invalid Jigglebone Chain curve.");
+        node.limitCurve.push_back(point);
+    }
+    return node;
+}
+
 EyelidNode readEyelid(core::BinaryReader& in)
 {
     EyelidNode eyelid;
@@ -1582,6 +1625,7 @@ private:
         case RowType::Physics: return push(d.physicsNodes, type, readPhysicsNode(in));
         case RowType::BoneMarkup: return push(d.boneMarkups, type, readBoneMarkup(in));
         case RowType::JiggleChainOptimize: return push(d.jiggleChainOptimizers, type, readJiggleChainOptimize(in));
+        case RowType::SoftChain: return push(d.softChains, type, readSoftChain(in));
         case RowType::Prefab: return push(d.prefabs, type, readPrefab(in));
         case RowType::HitboxRename: {
             auto& prefab = owner(d.prefabs, parent, RowType::Prefab);
@@ -1654,7 +1698,8 @@ bool BelongsIn(const Document& document, const RowRef& row, Band band)
     case RowType::SetFlex: return band == Band::FaceMarkup;
     case RowType::HitboxSet: return band == Band::Hitboxes;
     case RowType::Lod: return band == Band::Lods;
-    case RowType::JiggleChainOptimize: return band == Band::Jigglebones;
+    case RowType::JiggleChainOptimize:
+    case RowType::SoftChain: return band == Band::Jigglebones;
     case RowType::Physics: {
         const auto* node = findNode(document.physicsNodes, row.uid);
         return node && band == (node->isShape() ? Band::PhysicsShapes : Band::Physics);
@@ -1680,8 +1725,8 @@ void RequireFit(const Document& document)
     const auto fits = [&](const RowRef& row, Band band, const RowRef* owner) {
         if (!owner) return BelongsIn(document, row, band);
         if (owner->type == RowType::BoneDefinition) return row.type == RowType::BoneDefinition;
-        return owner->type == RowType::JiggleChainOptimize && row.type == RowType::BoneMarkup
-            && BelongsIn(document, row, band);
+        return owner->type == RowType::JiggleChainOptimize
+            && (row.type == RowType::BoneMarkup || row.type == RowType::SoftChain) && BelongsIn(document, row, band);
     };
     const auto check = [&](const auto& self, const std::vector<OutlineItem>& items, Band band, const RowRef* owner) -> void {
         for (const auto& item : items) {
@@ -1886,6 +1931,7 @@ Document readDocument(core::ChunkReader& reader)
     keepOwnSwitch(document.physicsNodes);
     keepOwnSwitch(document.boneMarkups);
     keepOwnSwitch(document.jiggleChainOptimizers);
+    keepOwnSwitch(document.softChains);
     keepOwnSwitch(document.prefabs);
     RequireFit(document);
     ApplyOutline(document);

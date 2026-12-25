@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "compile/compile.h"
+#include "compile/softchain.h"
 #include "strcompat.h"
 
 namespace pulse::compile::detail {
@@ -125,6 +126,8 @@ struct Ctx {
     // into bone space
     float eyeAbsZSum = 0.0f;
     int eyeAbsZCount = 0;
+    // the bones of each Jigglebone Chain, checked again on the finished skeleton
+    std::vector<src::SoftChainLayout> softChains;
 };
 
 inline Vector3 VecSub(const Vector3& a, const Vector3& b) {
@@ -167,6 +170,8 @@ bool GhostJiggleHelpers(Ctx& ctx, std::string* err);
 bool ChainProceduralBones(Ctx& ctx, std::string* err);
 bool RemapProceduralBones(Ctx& ctx, std::string* err);
 void FitSmartBlends(Ctx& ctx);
+bool GrowSoftChains(Ctx& ctx, std::string* err);
+void WarnSoftChainAxes(const Ctx& ctx);
 bool OptimizeJiggleChains(Ctx& ctx, std::string* err);
 void ResolveProceduralParentCollapse(Ctx& ctx, int k);
 

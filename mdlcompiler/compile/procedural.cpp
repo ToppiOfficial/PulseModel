@@ -693,6 +693,63 @@ void FitSmartBlends(Ctx& ctx) {
 }
 
 // ---------------------------------------------------------------------------
+// GrowSoftChains: .mdlasm Jigglebone Chain (softchain.h). It runs after the bind pose bake, on the final rest skeleton
+// of the sources, and before anything reads the jigglebones, so the bones it adds are kept like authored ones.
+// ---------------------------------------------------------------------------
+bool GrowSoftChains(Ctx& ctx, std::string* err) {
+    const CompileInput& in = *ctx.in;
+    CompiledModel& m = *ctx.out;
+    if (in.softChains.empty() || in.archetype == Archetype::Static)
+        return true;
+
+    std::vector<const src::Source*> sources;
+    for (const auto& sp : in.sources)
+        sources.push_back(sp.get());
+    std::vector<std::pair<std::string, std::string>> parents;
+    for (const ImportBone& bone : in.importbones)
+        parents.push_back({bone.name, bone.parent});
+
+    std::vector<std::string> taken;
+    for (const JiggleBone& jb : m.jigglebones)
+        taken.push_back(jb.bonename);
+    for (const ProceduralBone& pb : m.proceduralbones)
+        taken.push_back(pb.helpername);
+    for (const AimAtBone& ab : m.aimatbones)
+        taken.push_back(ab.bonename);
+    for (const IkChain& chain : in.ikchains)
+        taken.push_back(chain.bonename);
+
+    src::SoftChainPlan plan = src::PlanSoftChains(sources, parents, in.softChains, taken);
+    for (const auto& note : plan.warnings)
+        pulse::diag::WarnAt({}, note.text);
+
+    for (const src::SoftChainLayout& layout : plan.layouts) {
+        const std::vector<JiggleBone> jiggles = src::SoftChainJiggles(in.softChains[layout.chain], layout);
+        for (std::size_t i = 0; i < jiggles.size(); ++i)
+            if (layout.bones[i].jiggles)
+                m.jigglebones.push_back(jiggles[i]);
+    }
+    if (m.jigglebones.size() > static_cast<size_t>(lim::kMaxJiggleBones)) {
+        if (err) *err = "too many jigglebones";
+        return false;
+    }
+    ctx.softChains = std::move(plan.layouts);
+    return true;
+}
+
+// Realign Bone may turn a chain's bones after the chain was laid out, so the axes are checked on the final frames.
+void WarnSoftChainAxes(const Ctx& ctx) {
+    const auto frameOf = [&](const std::string& name) -> std::optional<matrix3x4> {
+        const int bone = FindGlobalBone(*ctx.out, name);
+        if (bone < 0) return std::nullopt;
+        return ctx.out->bones[bone].boneToPose;
+    };
+    for (const src::SoftChainLayout& layout : ctx.softChains)
+        for (const std::string& warning : src::SoftChainAxisWarnings(ctx.in->softChains[layout.chain], layout, frameOf))
+            pulse::diag::WarnAt({}, warning);
+}
+
+// ---------------------------------------------------------------------------
 // OptimizeJiggleChains: .mdlasm Jigglebone Chain Optimize (jigglechains.h). It runs after the bind pose bake, so the
 // chains are found on the final rest skeleton, and before the bone table, so a removed bone is gone from every
 // source. What hangs from a moved bone keeps its place; a reference that cannot follow it stops the compile.
@@ -824,7 +881,9 @@ bool OptimizeJiggleChains(Ctx& ctx, std::string* err) {
     MatrixSetColumn(pm::VectorRotate({-adjust.x, -adjust.y, -adjust.z}, sourceToModel), 3, sourceToModel);
 
     src::JiggleChainPlan plan;
-    if (!src::PlanJiggleChains(sources, ctx.in->jiggleChainScopes, m.jigglebones, sourceToModel, plan, err))
+    const auto scopes = src::ScopesWithSoftChains(ctx.in->jiggleChainScopes, ctx.in->softChains, ctx.softChains);
+    const auto turned = src::AlignedFrames(sources, ctx.in->softChains, ctx.softChains);
+    if (!src::PlanJiggleChains(sources, scopes, m.jigglebones, turned, sourceToModel, plan, err))
         return false;
     for (const auto& note : plan.warnings)
         pulse::diag::WarnAt({}, note.text);
@@ -835,6 +894,9 @@ bool OptimizeJiggleChains(Ctx& ctx, std::string* err) {
         if (err) *err = problem;
         return false;
     }
+
+    for (src::SoftChainLayout& layout : ctx.softChains)
+        layout = src::ReducedSoftChain(layout, plan, sources);
 
     for (auto& sp : ctx.in->sources) {
         src::MoveJiggleChainWeights(*sp, plan);

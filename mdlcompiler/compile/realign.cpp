@@ -199,6 +199,38 @@ static void AlignHelpersToParents(Ctx& ctx, std::vector<matrix3x4>& boneToPose, 
     }
 }
 
+static bool AlignsSoftChain(const Ctx& ctx) {
+    return std::any_of(ctx.softChains.begin(), ctx.softChains.end(),
+                       [&](const src::SoftChainLayout& layout) { return ctx.in->softChains[layout.chain].align; });
+}
+
+// The bones of a Jigglebone Chain with Align Chain on take their aligned frame (softchain.h) about their own origin, from
+// the frames every other edit leaves. `placed` marks the bones a Realign Bone turned, which stay as they are.
+static void AlignSoftChains(Ctx& ctx, const std::vector<char>& placed, std::vector<matrix3x4>& boneToPose,
+                            std::vector<bool>& rebuildLocal) {
+    const auto frameOf = [&](const std::string& name) -> std::optional<matrix3x4> {
+        const int bone = FindGlobalBone(*ctx.out, name);
+        if (bone < 0) return std::nullopt;
+        return boneToPose[bone];
+    };
+
+    for (const src::SoftChainLayout& layout : ctx.softChains) {
+        if (!ctx.in->softChains[layout.chain].align) continue;
+
+        const auto aligned = src::AlignedSoftChain(layout, frameOf);
+        for (size_t i = 0; i < layout.bones.size(); i++) {
+            if (!layout.bones[i].jiggles || !aligned[i]) continue;
+
+            const int k = FindGlobalBone(*ctx.out, layout.bones[i].name);
+            if (placed[k] || !src::TurnsBone(boneToPose[k], *aligned[i])) continue;
+
+            FoldBoneEditDelta(ctx, k, boneToPose[k], *aligned[i], false);
+            boneToPose[k] = *aligned[i];
+            rebuildLocal[k] = true;
+        }
+    }
+}
+
 // Align selected axes, preserve bind-pose compensation, then rebuild locals.
 // Unselected pre-aligned bones retain their supplied realignment transforms.
 bool RealignBones(Ctx& ctx, std::string* err) {
@@ -210,7 +242,8 @@ bool RealignBones(Ctx& ctx, std::string* err) {
     std::vector<const std::vector<BoneRealignEdit>*> edits(numbones, nullptr);
     std::vector<bool> manual(numbones, false);
     std::vector<bool> rebuildLocal(numbones, false);
-    bool hasRealign = false;
+    const bool alignsChain = AlignsSoftChain(ctx);
+    bool hasRealign = alignsChain;
 
     for (const BoneMarkup& bm : ctx.in->bonemarkups) {
         if (!bm.noRealign && bm.realigns.empty()) continue;
@@ -399,6 +432,12 @@ bool RealignBones(Ctx& ctx, std::string* err) {
             FoldBoneEditDelta(ctx, static_cast<int>(k), before, boneToPose[k],
                               edits[k]->back().ignoreAnimation);
             rebuildLocal[k] = true;
+        }
+        if (alignsChain) {
+            std::vector<char> placed(numbones, 0);
+            for (size_t k = 0; k < numbones; k++)
+                placed[k] = edits[k] != nullptr;
+            AlignSoftChains(ctx, placed, boneToPose, rebuildLocal);
         }
         for (size_t k = 0; k < numbones; k++)
             if (m.bones[k].parent >= 0 && rebuildLocal[m.bones[k].parent])

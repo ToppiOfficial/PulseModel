@@ -30,7 +30,7 @@ namespace limits = pulse::limits;
 
 // The only format read; Studio converts older files when it opens them and mirrors this as CompilerOldestFormat
 // (assembly.cpp).
-inline constexpr int kFormatVersion = 33;
+inline constexpr int kFormatVersion = 34;
 
 using Uid = std::uint64_t;
 
@@ -320,8 +320,8 @@ struct SetBindPoseNode
     bool userEnabled = true;
 };
 
-// A Jigglebone Chain Optimize node: the jigglebones under it in the Outliner (`members`, from the tree) have each
-// chain of them compiled with `outputBones` bones.
+// A Jigglebone Chain Optimize node: the jigglebones and Jigglebone Chains under it in the Outliner (`members`, from the
+// tree) have each chain of them compiled with `outputBones` bones.
 struct JiggleChainOptimize
 {
     Uid uid = 0;
@@ -329,6 +329,31 @@ struct JiggleChainOptimize
     bool enabled = true;
     bool userEnabled = true;
     std::vector<Uid> members;
+};
+
+// A point of a curve over a Jigglebone Chain (compile.h FalloffPoint).
+struct FalloffPoint
+{
+    float place = 0, value = 0;
+    bool corner = false;
+};
+
+// A Jigglebone Chain node: `root` and the bones below it become jigglebones that share these settings
+// (compile.h SoftChain). The limits are in degrees, the shape is a compile.h FalloffShape value.
+struct SoftChainNode
+{
+    Uid uid = 0;
+    std::string root;
+    bool enabled = true;
+    bool userEnabled = true;
+    bool rootMoves = true;
+    bool align = false;
+    float pull = 0, spring = 0, stiffness = 0, gravity = 0;
+    bool limitsAngle = false, limitsYaw = false, limitsPitch = false;
+    float angleLimit = 0;
+    float minYaw = 0, maxYaw = 0, minPitch = 0, maxPitch = 0;
+    std::vector<FalloffPoint> limitCurve;
+    float massCenter = 0, massRootWidth = 0, massTipWidth = 0, massAmount = 1, massShape = 0;
 };
 
 enum class BoneFlag : std::uint32_t { BoneMerge, AlwaysCollapse };
@@ -834,9 +859,9 @@ enum class RowType : std::uint32_t
     RetiredMaterialRename, RetiredMaterialCollapse, BoneDefinition, Realign, RetiredHierarchy, BoneContents,
     Attachment, Eyeball, Eyelid, HitboxSet, Hitbox, Physics, BoneMarkup, Trigger, HitboxRename, Prefab, Lod, Folder,
     BoneFlag, SetFlex, SetBindPose, JiggleChainOptimize, MeshOperation, SkeletonOperation, ModelGroupChoice, MeshMorph,
-    MeshSimplify, MaterialReplace
+    MeshSimplify, MaterialReplace, SoftChain
 };
-inline constexpr std::uint32_t kRowTypeLast = std::uint32_t(RowType::MaterialReplace);
+inline constexpr std::uint32_t kRowTypeLast = std::uint32_t(RowType::SoftChain);
 
 struct RowRef
 {
@@ -1090,6 +1115,7 @@ struct Document
     std::vector<PhysicsNode> physicsNodes;
     std::vector<BoneMarkupNode> boneMarkups;
     std::vector<JiggleChainOptimize> jiggleChainOptimizers;
+    std::vector<SoftChainNode> softChains;
     std::vector<PrefabNode> prefabs;
     std::vector<LodNode> lods;
     LodSettings lodSettings;
