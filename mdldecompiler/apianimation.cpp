@@ -154,6 +154,7 @@ void RecordAnimationData(const Mdl& m, const std::string& dir) {
                 r["nostallframes"] = u.localSections * a.sectionframes;
         }
         r["ikrules"] = IkRuleRecords(m, a);
+        r["weightlist"] = weights.animLists[i];
         pulse::api::Record("animation", r.dump());
     }
 
