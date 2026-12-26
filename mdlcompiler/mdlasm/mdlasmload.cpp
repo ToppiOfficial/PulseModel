@@ -19,6 +19,7 @@
 #include "common/dependencies.h"
 #include "common/diagnostic.h"
 #include "mdlasm/mdlasmanim.h"
+#include "mdlasm/mdlasmcheck.h"
 #include "mdlasm/mdlasmdoc.h"
 #include "mdlasm/mdlasmflex.h"
 #include "pathcompat.h"
@@ -311,6 +312,7 @@ bool BoneDefinitions(Load& l) {
     // A .mdlasm realigns only through Realign Bone nodes, and Always Collapse also takes a defined bone.
     c.in.realignIkChains = false;
     c.in.alwaysCollapseDefined = true;
+    c.in.warnAuthoring = true;
 
     // $definebone finds a parent only among the bones already inserted, so a nested one follows its owner.
     const auto order = l.d.definitionOrder();
@@ -1022,7 +1024,7 @@ bool BoneMarkups(Load& l) {
                             const float helperSign = trigger.invertHelperTwist ? -sign : sign;
                             const pm::Quaternion turn = TwistRotation(trigger.twistAxis, sign * trigger.twistAngle);
                             const pm::Quaternion helperTurn =
-                                TwistRotation(trigger.twistAxis, helperSign * trigger.twistAngle);
+                                TwistRotation(trigger.helperTwistAxis, helperSign * trigger.twistAngle);
                             const pm::Quaternion pose = twisted.trigger, turnedHelper = twisted.quat;
                             pm::QuaternionMult(pose, turn, twisted.trigger);
                             if (trigger.twistHelpers) pm::QuaternionMult(turnedHelper, helperTurn, twisted.quat);
@@ -1586,6 +1588,7 @@ bool Animations(Load& l) {
         const md::Problem& first = script.problems.front();
         return c.Fail(l.Node(AnimNodeLabel(l.d, first.node)), first.message);
     }
+    md::WarnAnimationInputs(l.d, script);
 
     for (const cm::WeightList& list : script.weightLists)
         if (!ApplyWeightList(c, l.Node("Weight List " + Quoted(list.name)), list))
@@ -1600,6 +1603,10 @@ bool Animations(Load& l) {
     for (size_t i = 0; i < script.anims.size(); ++i) {
         cm::CompileInput::InAnim anim = script.anims[i].anim;
         const int node = l.Node(AnimNodeLabel(l.d, script.anims[i].node));
+        using Command = cm::CompileInput::InAnim::InCmd;
+        const auto skipsNothing = [](const Command& cmd) { return cmd.kind == Command::Compress && cmd.compressFrames < 1; };
+        if (std::ranges::any_of(anim.cmds, skipsNothing))
+            return c.Fail(node, "the frame skip of a Compress must be 1 or more");
 
         if (script.anims[i].source) {
             const md::SourceFile* source = l.d.findSource(script.anims[i].source);
@@ -1708,6 +1715,8 @@ bool LoadMdlAsm(const char* rawPath, compile::CompileInput& out, std::string* er
     }
     for (const std::string& tag : document.unknownChunks)
         pulse::diag::WarnAt({}, "the model assembly has a section \"" + tag + "\" this compiler does not know; it was ignored");
+    for (const std::string& text : prefabs.warnings) pulse::diag::WarnAt({}, text);
+    md::WarnInputs(document);
 
     pulse::dependencies::Note(path.string(), pulse::dependencies::Kind::Script);
 

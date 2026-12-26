@@ -8,10 +8,10 @@
 #include <cstring>
 #include <memory>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "parallel.h"
 #include "perf.h"
 
 namespace pulse::compile::detail {
@@ -56,84 +56,85 @@ bool IsMeshRemoved(const Ctx& ctx, const ScriptLod& lod, int nMaterialID) {
     return false;
 }
 
-// RemoveSmallMeshes results by (source, limit). Every LOD starts from a fresh copy
-// of the same unedited source, so a repeat would compute the same faces.
+// The faces RemoveSmallMeshes leaves, shared by the LODs of one source with the same limit.
 struct SmallMeshResult {
     const src::Source* from;
     float limit;
+    std::size_t firstJob; // the job that finds them
     std::vector<src::SrcFace> face;
     std::vector<uint16_t> faceTag;
     std::vector<std::pair<int, int>> meshFaces; // per meshindex entry: faceoffset, numfaces
 };
-using SmallMeshCache = std::vector<SmallMeshResult>;
 
-// dst must still be an unedited copy of *from
-static void RemoveSmallMeshesCached(SmallMeshCache& cache, const src::Source* from, src::Source& dst,
-                             float limit) {
-    PULSE_PERF("lod", "RemoveSmallMeshes");
-    for (const SmallMeshResult& r : cache) {
-        if (r.from != from || r.limit != limit)
-            continue;
-        dst.face = r.face;
-        dst.faceTag = r.faceTag;
-        for (int mi = 0; mi < dst.nummeshes; ++mi) {
-            src::SrcMesh& mesh = dst.mesh[dst.meshindex[mi]];
-            mesh.faceoffset = r.meshFaces[mi].first;
-            mesh.numfaces = r.meshFaces[mi].second;
-        }
-        return;
-    }
-    src::RemoveSmallMeshes(dst, limit);
-    SmallMeshResult r{from, limit, dst.face, dst.faceTag, {}};
-    for (int mi = 0; mi < dst.nummeshes; ++mi) {
-        const src::SrcMesh& mesh = dst.mesh[dst.meshindex[mi]];
-        r.meshFaces.emplace_back(mesh.faceoffset, mesh.numfaces);
-    }
-    cache.push_back(std::move(r));
+// One LOD source to build. Jobs only read `from`, which is never a job's own output, so they run
+// in parallel once all of them are listed.
+struct LodJob {
+    enum class Kind { RemoveSmallMeshes, Decimate, Simplify };
+    Kind kind;
+    const src::Source* from;
+    src::Source* dst;
+    const ScriptLod* lod;
+    int lodID;
+    float factor = 1.0f;         // Decimate
+    float smallMeshLimit = 0.0f; // 0 = keep them
+    int smallMesh = -1;          // index of the shared SmallMeshResult
+    src::SimplifyResult result;  // Simplify
+};
+
+// Registers an empty source for the job to fill. Being a source is what gets a LOD bone-remapped
+// along with everything else.
+static LodJob& AddLodJob(Ctx& ctx, std::vector<LodJob>& jobs, LodJob::Kind kind, const src::Source* from,
+                         const ScriptLod& lod, int lodID) {
+    ctx.in->sources.push_back(std::make_unique<src::Source>());
+    jobs.push_back({kind, from, ctx.in->sources.back().get(), &lod, lodID});
+    return jobs.back();
 }
 
-// GenerateDecimatedSource: a meshoptimizer-simplified copy
-// of pSrc. The vertex pool is copied verbatim and only the face lists shrink,
-// so the LOD is already rigged - there is no weight transfer step. Registering
-// it as a source is what gets it bone-remapped along with everything else.
-static src::Source* GenerateDecimatedSource(Ctx& ctx, SmallMeshCache& smallCache, const src::Source* pSrc,
-                                     float factor, const ScriptLod& lod, float smallMeshLimit) {
-    pulse::perf::Timer tCopy("lod", "copy source");
-    auto owned = std::make_unique<src::Source>(*pSrc);
-    tCopy.Stop();
-    src::Source* pDst = owned.get();
-    pDst->isActiveModel = false; // LOD geometry, never a bodygroup choice itself
-    ctx.in->sources.push_back(std::move(owned));
+static void StoreSmallMeshResult(const src::Source& edited, SmallMeshResult& r) {
+    r.face = edited.face;
+    r.faceTag = edited.faceTag;
+    for (int mi = 0; mi < edited.nummeshes; ++mi) {
+        const src::SrcMesh& mesh = edited.mesh[edited.meshindex[mi]];
+        r.meshFaces.emplace_back(mesh.faceoffset, mesh.numfaces);
+    }
+}
 
-    if (smallMeshLimit > 0.0f)
-        RemoveSmallMeshesCached(smallCache, pSrc, *pDst, smallMeshLimit);
+// dst must still be an unedited copy of *r.from
+static void ApplySmallMeshResult(const SmallMeshResult& r, src::Source& dst) {
+    dst.face = r.face;
+    dst.faceTag = r.faceTag;
+    for (int mi = 0; mi < dst.nummeshes; ++mi) {
+        src::SrcMesh& mesh = dst.mesh[dst.meshindex[mi]];
+        mesh.faceoffset = r.meshFaces[mi].first;
+        mesh.numfaces = r.meshFaces[mi].second;
+    }
+}
 
+// GenerateDecimatedSource: the vertex pool is copied verbatim and only the face lists shrink, so
+// the LOD is already rigged - there is no weight transfer step.
+static void DecimateLod(const Ctx& ctx, const LodJob& job) {
     // no point simplifying geometry this LOD is about to drop
     std::vector<bool> skip(lim::kMaxSkins, false);
-    { PULSE_PERF("lod", "removemesh lookup");
+    { PULSE_PERF("lod", "removemesh lookup (cpu)");
       for (int matID = 0; matID < lim::kMaxSkins; matID++)
-          skip[matID] = IsMeshRemoved(ctx, lod, matID); }
+          skip[matID] = IsMeshRemoved(ctx, *job.lod, matID); }
 
     // static props have no skeleton to hold a seam together, so pin the border
-    PULSE_PERF("lod", "SimplifyFaces");
-    src::SimplifyFaces(*pDst, *pDst, factor,
-                       ctx.in->archetype == Archetype::Static, &skip, -1,
-                       lod.skeletalAwareDecimation);
-    return pDst;
+    PULSE_PERF("lod", "SimplifyFaces (cpu)");
+    src::SimplifyFaces(*job.dst, *job.dst, job.factor, ctx.in->archetype == Archetype::Static, &skip, -1,
+                       job.lod->skeletalAwareDecimation);
 }
 
 // A .mdlasm LOD: the full-detail source without the removed components, simplified as a whole with the node's
 // settings.
-static src::Source* GenerateSimplifiedSource(Ctx& ctx, const src::Source* pSrc, const ScriptLod& lod, int lodID) {
-    auto owned = std::make_unique<src::Source>(*pSrc);
-    src::Source* pDst = owned.get();
-    pDst->isActiveModel = false;
-    ctx.in->sources.push_back(std::move(owned));
+static src::SimplifyResult SimplifyLod(const Ctx& ctx, const LodJob& job) {
+    src::Source& dst = *job.dst;
+    const ScriptLod& lod = *job.lod;
 
     const src::MaterialTable& mats = ctx.in->mats;
-    std::vector<bool> materials(pDst->mesh.size(), false);
-    for (int mi = 0; mi < pDst->nummeshes; ++mi) {
-        const int matID = pDst->meshindex[mi];
+    std::vector<bool> materials(dst.mesh.size(), false);
+    for (int mi = 0; mi < dst.nummeshes; ++mi) {
+        const int matID = dst.meshindex[mi];
         if (matID < 0 || matID >= static_cast<int>(mats.materialToTexture.size()))
             continue;
         const std::string base = FileBaseName(mats.textures[mats.materialToTexture[matID]].name);
@@ -141,28 +142,74 @@ static src::Source* GenerateSimplifiedSource(Ctx& ctx, const src::Source* pSrc, 
             if (_stricmp(FileBaseName(name).c_str(), base.c_str()) == 0)
                 materials[matID] = true;
     }
-    std::vector<bool> parts(pDst->mergedParts.size(), false);
-    for (size_t i = 0; i < parts.size(); ++i)
-        parts[i] = std::find(lod.removedSources.begin(), lod.removedSources.end(), pDst->mergedParts[i]) !=
-                   lod.removedSources.end();
-    src::RemoveFaces(*pDst, materials, parts);
 
-    const src::SimplifyResult r = src::SimplifyModel(*pDst, *lod.simplify);
-    std::printf("LOD %d \"%s\": %d -> %d triangles, error %g\n", lodID, pSrc->filename.c_str(),
+    std::vector<bool> parts(dst.mergedParts.size(), false);
+    for (size_t i = 0; i < parts.size(); ++i)
+        parts[i] = std::find(lod.removedSources.begin(), lod.removedSources.end(), dst.mergedParts[i]) !=
+                   lod.removedSources.end();
+
+    src::RemoveFaces(dst, materials, parts);
+    return src::SimplifyModel(dst, *lod.simplify);
+}
+
+static void ReportSimplifiedLod(const LodJob& job) {
+    const src::SimplifyResult& r = job.result;
+    std::printf("LOD %d \"%s\": %d -> %d triangles, error %g\n", job.lodID, job.from->filename.c_str(),
                 r.trianglesBefore, r.trianglesAfter, r.error);
     if (r.droppedTriangles)
         std::fprintf(stderr,
                      "warning: LOD %d \"%s\": Simplify Across Seams joined %d triangles to a material they could "
                      "not keep; those triangles were left out\n",
-                     lodID, pSrc->filename.c_str(), r.droppedTriangles);
-    return pDst;
+                     job.lodID, job.from->filename.c_str(), r.droppedTriangles);
+}
+
+static void RunLodJobs(const Ctx& ctx, std::vector<LodJob>& jobs) {
+    std::vector<SmallMeshResult> smallMeshes;
+    for (size_t j = 0; j < jobs.size(); ++j) {
+        LodJob& job = jobs[j];
+        if (job.smallMeshLimit <= 0.0f)
+            continue;
+        const auto known = std::find_if(smallMeshes.begin(), smallMeshes.end(), [&](const SmallMeshResult& r) {
+            return r.from == job.from && r.limit == job.smallMeshLimit;
+        });
+        job.smallMesh = static_cast<int>(known - smallMeshes.begin());
+        if (known == smallMeshes.end())
+            smallMeshes.push_back({job.from, job.smallMeshLimit, j, {}, {}, {}});
+    }
+
+    ParallelFor(jobs.size(), [&](size_t j) {
+        LodJob& job = jobs[j];
+        { PULSE_PERF("lod", "copy source (cpu)"); *job.dst = *job.from; }
+        job.dst->isActiveModel = false; // LOD geometry, never a bodygroup choice itself
+
+        if (job.smallMesh < 0 || smallMeshes[job.smallMesh].firstJob != j)
+            return;
+        PULSE_PERF("lod", "RemoveSmallMeshes (cpu)");
+        src::RemoveSmallMeshes(*job.dst, job.smallMeshLimit);
+        StoreSmallMeshResult(*job.dst, smallMeshes[job.smallMesh]);
+    });
+
+    ParallelFor(jobs.size(), [&](size_t j) {
+        LodJob& job = jobs[j];
+        if (job.smallMesh >= 0 && smallMeshes[job.smallMesh].firstJob != j)
+            ApplySmallMeshResult(smallMeshes[job.smallMesh], *job.dst);
+
+        if (job.kind == LodJob::Kind::Decimate)
+            DecimateLod(ctx, job);
+        else if (job.kind == LodJob::Kind::Simplify)
+            job.result = SimplifyLod(ctx, job);
+    });
+
+    for (const LodJob& job : jobs)
+        if (job.kind == LodJob::Kind::Simplify)
+            ReportSimplifiedLod(job);
 }
 
 // GetLODSources: what geometry each LOD draws for one
 // model. Priority is replacemodel, then decimatemodel, then decimateallmodel,
 // and failing all three the LOD reuses the model's own full-detail source.
 // A .mdlasm LOD carries only whole-model simplification settings.
-static void GetLodSources(Ctx& ctx, SmallMeshCache& smallCache, Model& model) {
+static void GetLodSources(Ctx& ctx, std::vector<LodJob>& jobs, Model& model) {
     const CompiledModel& m = *ctx.out;
     const int nNumLODs = static_cast<int>(m.scriptLods.size());
     model.lodSources.assign(nNumLODs, nullptr);
@@ -172,7 +219,8 @@ static void GetLodSources(Ctx& ctx, SmallMeshCache& smallCache, Model& model) {
         if (lod.simplify) {
             const bool removed = std::find(lod.removedSources.begin(), lod.removedSources.end(), model.source) !=
                                  lod.removedSources.end();
-            model.lodSources[lodID] = removed ? nullptr : GenerateSimplifiedSource(ctx, model.source, lod, lodID);
+            model.lodSources[lodID] =
+                removed ? nullptr : AddLodJob(ctx, jobs, LodJob::Kind::Simplify, model.source, lod, lodID).dst;
             continue;
         }
         src::Source* pSource = nullptr;
@@ -182,6 +230,17 @@ static void GetLodSources(Ctx& ctx, SmallMeshCache& smallCache, Model& model) {
              std::find(lod.smallMeshSources.begin(), lod.smallMeshSources.end(), model.source) !=
                  lod.smallMeshSources.end());
         bool smallRemoved = false;
+
+        // always decimate the full-detail source, never the previous LOD's - the factor means
+        // "share of the original triangles"
+        auto decimate = [&](float factor) {
+            LodJob& job = AddLodJob(ctx, jobs, LodJob::Kind::Decimate, model.source, lod, lodID);
+            job.factor = factor;
+            job.smallMeshLimit = removeSmall ? lod.smallMeshLimit : 0.0f;
+            pSource = job.dst;
+            bFound = true;
+            smallRemoved = removeSmall;
+        };
 
         for (const LodReplacement& r : lod.modelReplacements) {
             if (r.srcSource != model.source)
@@ -195,35 +254,21 @@ static void GetLodSources(Ctx& ctx, SmallMeshCache& smallCache, Model& model) {
             for (const LodReplacement& r : lod.generateLods) {
                 if (r.srcSource != model.source)
                     continue;
-                // always decimate the full-detail source, never the previous
-                // LOD's - the factor means "share of the original triangles"
-                pSource = GenerateDecimatedSource(
-                    ctx, smallCache, model.source, r.decimation, lod,
-                    removeSmall ? lod.smallMeshLimit : 0.0f);
-                bFound = true;
-                smallRemoved = removeSmall;
+                decimate(r.decimation);
                 break;
             }
         }
 
-        if (!bFound && lod.HasDecimateAll()) {
-            pSource = GenerateDecimatedSource(
-                ctx, smallCache, model.source, lod.decimateAllFactor, lod,
-                removeSmall ? lod.smallMeshLimit : 0.0f);
-            bFound = true;
-            smallRemoved = removeSmall;
-        }
+        if (!bFound && lod.HasDecimateAll())
+            decimate(lod.decimateAllFactor);
 
         if (!bFound)
             pSource = model.source;
 
         if (removeSmall && !smallRemoved && pSource) {
-            PULSE_PERF("lod", "smallmesh-only copy");
-            auto owned = std::make_unique<src::Source>(*pSource);
-            RemoveSmallMeshesCached(smallCache, pSource, *owned, lod.smallMeshLimit);
-            pSource = owned.get();
-            pSource->isActiveModel = false;
-            ctx.in->sources.push_back(std::move(owned));
+            LodJob& job = AddLodJob(ctx, jobs, LodJob::Kind::RemoveSmallMeshes, pSource, lod, lodID);
+            job.smallMeshLimit = lod.smallMeshLimit;
+            pSource = job.dst;
         }
 
         model.lodSources[lodID] = pSource;
@@ -231,14 +276,15 @@ static void GetLodSources(Ctx& ctx, SmallMeshCache& smallCache, Model& model) {
 }
 
 void LoadLodSources(Ctx& ctx) {
-    SmallMeshCache smallCache;
+    std::vector<LodJob> jobs;
     for (Model& model : ctx.out->models) {
         if (!model.source) { // "blank" - nothing to draw at any LOD
             model.lodSources.assign(ctx.out->scriptLods.size(), nullptr);
             continue;
         }
-        GetLodSources(ctx, smallCache, model);
+        GetLodSources(ctx, jobs, model);
     }
+    RunLodJobs(ctx, jobs);
 }
 
 // ReplaceBonesRecursive: a bonetreecollapse names a bone
@@ -439,10 +485,12 @@ static bool AreVerticesEqual(const LodVertex& d, const LodVertex& v) {
     return d.tangentS.w == v.tangentS.w;
 }
 
-// Bucket index over one mesh's slice of the dictionary. Pure accelerator: a
+// Hash index over one mesh's vertices, chained in ascending vertex order. Pure accelerator: a
 // hit still runs AreVerticesEqual.
 struct DictIndex {
-    std::unordered_map<uint64_t, std::vector<int>> buckets;
+    std::vector<int> head, tail;  // per slot: first and last vertex of its chain, -1 = empty
+    std::vector<int> next;        // per vertex, -1 ends the chain
+    std::vector<uint64_t> hashes; // per vertex
 
     // -0.0f folds to +0.0f so bit-hashing agrees with float ==.
     static void Mix(uint64_t& h, float f) {
@@ -475,24 +523,35 @@ struct DictIndex {
         return h;
     }
 
-    void Build(const std::vector<LodVertex>& dict, int nStart, int nEnd) {
-        buckets.clear();
-        for (int i = nStart; i < nEnd; ++i)
-            buckets[Hash(dict[i])].push_back(i);
+    size_t Slot(uint64_t hash) const { return (hash ^ (hash >> 32)) & (head.size() - 1); }
+
+    void Build(const std::vector<LodVertex>& dict) {
+        size_t slots = 64; // a power of two, for Slot
+        while (slots < dict.size() * 2) slots *= 2;
+        head.assign(slots, -1);
+        tail.assign(slots, -1);
+        next.reserve(dict.size());
+        hashes.reserve(dict.size());
+        for (const LodVertex& v : dict) Add(v);
     }
-    void Add(const std::vector<LodVertex>& dict, int id) {
-        buckets[Hash(dict[id])].push_back(id);
+    // v is the next vertex of the dictionary, in order
+    void Add(const LodVertex& v) {
+        const int id = static_cast<int>(next.size());
+        hashes.push_back(Hash(v));
+        next.push_back(-1);
+
+        const size_t slot = Slot(hashes.back());
+        if (head[slot] == -1) head[slot] = id;
+        else next[tail[slot]] = id;
+        tail[slot] = id;
     }
     // An identical tangent wins, otherwise the lowest-index match: candidates
     // are inserted in ascending index order.
     int Find(const std::vector<LodVertex>& dict, const LodVertex& v) const {
-        auto it = buckets.find(Hash(v));
-        if (it == buckets.end())
-            return -1;
-
+        const uint64_t hash = Hash(v);
         int first = -1;
-        for (int id : it->second) {
-            if (!AreVerticesEqual(dict[id], v))
+        for (int id = head[Slot(hash)]; id != -1; id = next[id]) {
+            if (hashes[id] != hash || !AreVerticesEqual(dict[id], v))
                 continue;
             if (AreTangentsEqual(dict[id], v))
                 return id;
@@ -513,17 +572,15 @@ static int AddDictVertex(std::vector<LodVertex>& dict, const LodVertex& v) {
 }
 
 // FindOrCreateExactVertexInDictionary
-static int FindOrCreateDictVertex(std::vector<LodVertex>& dict, const LodVertex& v,
-                           src::SrcMesh* pDstMesh, DictIndex& index) {
+static int FindOrCreateDictVertex(std::vector<LodVertex>& dict, const LodVertex& v, DictIndex& index) {
     int id = index.Find(dict, v);
     if (id != -1) {
         dict[id].lodFlag |= v.lodFlag;
-        return id - pDstMesh->vertexoffset;
+        return id;
     }
     id = AddDictVertex(dict, v);
-    index.Add(dict, id);
-    ++pDstMesh->numvertices;
-    return id - pDstMesh->vertexoffset;
+    index.Add(dict[id]);
+    return id;
 }
 
 // FindMeshByMaterial: null when this LOD's source has no
@@ -533,6 +590,108 @@ const src::SrcMesh* FindMeshByMaterial(const src::Source* pSrc, int nMaterialID)
         if (pSrc->meshindex[i] == nMaterialID)
             return &pSrc->mesh[nMaterialID];
     return nullptr;
+}
+
+// One mesh's share of the model's vertex pool, with mesh-relative indices.
+struct MeshPool {
+    std::vector<LodVertex> vertices;
+    std::vector<src::SrcFace> faces;
+    std::vector<int> boneFlags; // per global bone, the LODs its vertices use it at
+};
+
+// Meshes run in parallel: each writes its own pool and its own range of meshVertIndexMaps.
+static void UnifyMeshLods(const Ctx& ctx, Model& model, int nMeshID, MeshPool& pool) {
+    const CompiledModel& m = *ctx.out;
+    const int nNumLODs = static_cast<int>(model.lodSources.size());
+    pool.boneFlags.assign(m.bones.size(), 0);
+
+    const src::Source* pLod0 = model.lodSources[0];
+    const int nMaterialID = pLod0->meshindex[nMeshID];
+    const src::SrcMesh* pLod0Mesh = FindMeshByMaterial(pLod0, nMaterialID);
+    if (!pLod0Mesh)
+        return;
+
+    // CopyVerts: the whole root LOD, in source order
+    pulse::perf::Timer tRoot("unify lods", "root lod verts (cpu)");
+    pool.vertices.reserve(pLod0Mesh->numvertices);
+    for (int v = 0; v < pLod0Mesh->numvertices; v++) {
+        const int nSrcID = pLod0Mesh->vertexoffset + v;
+        const src::SrcVertex& sv = pLod0->globalVertices[nSrcID];
+        LodVertex lv;
+        lv.boneweight = sv.boneweight;
+        lv.position = sv.position;
+        lv.normal = sv.normal;
+        lv.texcoord = sv.texcoord;
+        lv.tangentS = sv.tangentS;
+        lv.lodFlag = 1 << 0;
+        model.meshVertIndexMaps[0][nSrcID] = AddDictVertex(pool.vertices, lv);
+    }
+
+    // MarkRootLODBones: collapse + weight-sort + bone LOD flags
+    std::vector<int> boneMap;
+    BuildBoneLodMapping(m, m.scriptLods[0], boneMap);
+    for (LodVertex& v : pool.vertices) {
+        src::SrcBoneWeight& bw = v.boneweight;
+        RemapBoneWeights(boneMap, bw);
+        CollapseBoneWeights(bw);
+        SortBoneWeightByWeight(bw);
+        for (int j = 0; j < bw.numbones; ++j)
+            pool.boneFlags[bw.bone[j]] |= BONE_USED_BY_VERTEX_LOD0;
+    }
+
+    // CopyFaces: only the root LOD's faces are stored; every lower LOD's
+    // faces are rebuilt from its own source through meshVertIndexMaps
+    const auto firstFace = pLod0->face.begin() + pLod0Mesh->faceoffset;
+    pool.faces.assign(firstFace, firstFace + pLod0Mesh->numfaces);
+    tRoot.Stop();
+
+    // Lower LODs reuse root-LOD vertices that match exactly and append the rest. The index comes
+    // after MarkRootLODBones, which rewrites the LOD0 bone weights in place.
+    bool anyLowerLod = false;
+    for (int lodID = 1; lodID < nNumLODs && !anyLowerLod; ++lodID)
+        anyLowerLod = model.lodSources[lodID] != nullptr;
+    if (!anyLowerLod)
+        return;
+
+    DictIndex dictIndex;
+    { PULSE_PERF("unify lods", "dict index build (cpu)"); dictIndex.Build(pool.vertices); }
+
+    PULSE_PERF("unify lods", "lower lod match (cpu)");
+    for (int lodID = 1; lodID < nNumLODs; ++lodID) {
+        const src::Source* pCurrLod = model.lodSources[lodID];
+        if (!pCurrLod)
+            continue;
+        // the material may be absent from this LOD, or removemesh'd away
+        if (IsMeshRemoved(ctx, m.scriptLods[lodID], nMaterialID))
+            continue;
+        const src::SrcMesh* pCurrMesh = FindMeshByMaterial(pCurrLod, nMaterialID);
+        if (!pCurrMesh)
+            continue;
+
+        BuildBoneLodMapping(m, m.scriptLods[lodID], boneMap);
+
+        for (int v = 0; v < pCurrMesh->numvertices; ++v) {
+            const int nSrcID = pCurrMesh->vertexoffset + v;
+            const src::SrcVertex& sv = pCurrLod->globalVertices[nSrcID];
+
+            LodVertex lv;
+            lv.boneweight = sv.boneweight;
+            lv.position = sv.position;
+            lv.normal = sv.normal;
+            lv.texcoord = sv.texcoord;
+            lv.tangentS = sv.tangentS;
+            lv.lodFlag = 1 << lodID;
+
+            RemapBoneWeights(boneMap, lv.boneweight);
+            CollapseBoneWeights(lv.boneweight);
+            SortBoneWeightByWeight(lv.boneweight);
+
+            for (int j = 0; j < lv.boneweight.numbones; ++j)
+                pool.boneFlags[lv.boneweight.bone[j]] |= (BONE_USED_BY_VERTEX_LOD0 << lodID);
+
+            model.meshVertIndexMaps[lodID][nSrcID] = FindOrCreateDictVertex(pool.vertices, lv, dictIndex);
+        }
+    }
 }
 
 // UnifyModelLODs
@@ -546,123 +705,42 @@ static void UnifyModelLods(Ctx& ctx, Model& model) {
             model.meshVertIndexMaps[lodID].assign(
                 model.lodSources[lodID]->globalVertices.size(), 0);
 
-    model.meshes.assign(lim::kMaxSkins, src::SrcMesh{});
-
     // the mesh loop is driven by the model's own source, so the mesh slots line
     // up with what the .mdl writer emits regardless of what a LOD replaced
-    for (int nMeshID = 0; nMeshID < model.source->nummeshes; nMeshID++) {
-        src::SrcMesh* pVertexDictMesh = &model.meshes[model.source->meshindex[nMeshID]];
-        pVertexDictMesh->numvertices = 0;
-        pVertexDictMesh->vertexoffset = static_cast<int>(model.vertices.size());
-        pVertexDictMesh->numfaces = 0;
-        pVertexDictMesh->faceoffset = static_cast<int>(model.faces.size());
-
-        const src::Source* pLod0 = model.lodSources[0];
-        if (!pLod0)
-            continue;
-
-        const int nMaterialID = pLod0->meshindex[nMeshID];
+    std::vector<MeshPool> pools(model.source->nummeshes);
+    if (const src::Source* pLod0 = model.lodSources[0]) {
         const src::MaterialTable& mats = ctx.in->mats;
-        if (nMaterialID >= 0 && nMaterialID < static_cast<int>(mats.materialToTexture.size()))
-            std::printf("Processing LOD for material: %s\n",
-                mats.textures[mats.materialToTexture[nMaterialID]].name.c_str());
-        const src::SrcMesh* pLod0Mesh = FindMeshByMaterial(pLod0, nMaterialID);
-        if (!pLod0Mesh)
-            continue;
-
-        // CopyVerts: the whole root LOD, in source order
-        pulse::perf::Timer tRoot("unify lods", "root lod verts");
-        const int nStart = static_cast<int>(model.vertices.size());
-        for (int v = 0; v < pLod0Mesh->numvertices; v++) {
-            const int nSrcID = pLod0Mesh->vertexoffset + v;
-            const src::SrcVertex& sv = pLod0->globalVertices[nSrcID];
-            LodVertex lv;
-            lv.boneweight = sv.boneweight;
-            lv.position = sv.position;
-            lv.normal = sv.normal;
-            lv.texcoord = sv.texcoord;
-            lv.tangentS = sv.tangentS;
-            lv.lodFlag = 1 << 0;
-            const int id = AddDictVertex(model.vertices, lv);
-            model.meshVertIndexMaps[0][nSrcID] = id - pVertexDictMesh->vertexoffset;
+        for (int nMeshID = 0; nMeshID < model.source->nummeshes; nMeshID++) {
+            const int nMaterialID = pLod0->meshindex[nMeshID];
+            if (nMaterialID >= 0 && nMaterialID < static_cast<int>(mats.materialToTexture.size()))
+                std::printf("Processing LOD for material: %s\n",
+                    mats.textures[mats.materialToTexture[nMaterialID]].name.c_str());
         }
-        pVertexDictMesh->numvertices = pLod0Mesh->numvertices;
+        ParallelFor(pools.size(), [&](size_t i) { UnifyMeshLods(ctx, model, static_cast<int>(i), pools[i]); });
+    }
 
-        // MarkRootLODBones: collapse + weight-sort + bone LOD flags
-        {
-            std::vector<int> boneMap;
-            BuildBoneLodMapping(m, m.scriptLods[0], boneMap);
-            for (int v = nStart; v < static_cast<int>(model.vertices.size()); v++) {
-                src::SrcBoneWeight& bw = model.vertices[v].boneweight;
-                RemapBoneWeights(boneMap, bw);
-                CollapseBoneWeights(bw);
-                SortBoneWeightByWeight(bw);
-                for (int j = 0; j < bw.numbones; ++j)
-                    m.bones[bw.bone[j]].flags |= BONE_USED_BY_VERTEX_LOD0;
-            }
-        }
+    size_t numVertices = 0, numFaces = 0;
+    for (const MeshPool& pool : pools) {
+        numVertices += pool.vertices.size();
+        numFaces += pool.faces.size();
+    }
+    model.vertices.reserve(numVertices);
+    model.faces.reserve(numFaces);
 
-        // CopyFaces: only the root LOD's faces are stored; every lower LOD's
-        // faces are rebuilt from its own source through meshVertIndexMaps
-        for (int f = 0; f < pLod0Mesh->numfaces; f++) {
-            model.faces.push_back(pLod0->face[pLod0Mesh->faceoffset + f]);
-            pVertexDictMesh->numfaces++;
-        }
+    // join the pools in mesh order
+    model.meshes.assign(lim::kMaxSkins, src::SrcMesh{});
+    for (size_t i = 0; i < pools.size(); ++i) {
+        const MeshPool& pool = pools[i];
+        src::SrcMesh& mesh = model.meshes[model.source->meshindex[i]];
+        mesh.vertexoffset = static_cast<int>(model.vertices.size());
+        mesh.numvertices = static_cast<int>(pool.vertices.size());
+        mesh.faceoffset = static_cast<int>(model.faces.size());
+        mesh.numfaces = static_cast<int>(pool.faces.size());
 
-        // Lower LODs reuse root-LOD vertices wherever they match exactly, and
-        // append to the shared pool where they do not. Built after
-        // MarkRootLODBones, which rewrites the LOD0 bone weights in place.
-        // hashing the root LOD is only worth it if something looks it up
-        bool anyLowerLod = false;
-        for (int lodID = 1; lodID < nNumLODs && !anyLowerLod; ++lodID)
-            anyLowerLod = model.lodSources[lodID] != nullptr;
-
-        tRoot.Stop();
-        DictIndex dictIndex;
-        if (anyLowerLod) {
-            PULSE_PERF("unify lods", "dict index build");
-            dictIndex.Build(model.vertices, pVertexDictMesh->vertexoffset,
-                            pVertexDictMesh->vertexoffset + pVertexDictMesh->numvertices);
-        }
-
-        PULSE_PERF("unify lods", "lower lod match");
-        for (int lodID = 1; lodID < nNumLODs; ++lodID) {
-            const src::Source* pCurrLod = model.lodSources[lodID];
-            if (!pCurrLod)
-                continue;
-            // the material may be absent from this LOD, or removemesh'd away
-            if (IsMeshRemoved(ctx, m.scriptLods[lodID], nMaterialID))
-                continue;
-            const src::SrcMesh* pCurrMesh = FindMeshByMaterial(pCurrLod, nMaterialID);
-            if (!pCurrMesh)
-                continue;
-
-            std::vector<int> boneMap;
-            BuildBoneLodMapping(m, m.scriptLods[lodID], boneMap);
-
-            for (int v = 0; v < pCurrMesh->numvertices; ++v) {
-                const int nSrcID = pCurrMesh->vertexoffset + v;
-                const src::SrcVertex& sv = pCurrLod->globalVertices[nSrcID];
-
-                LodVertex lv;
-                lv.boneweight = sv.boneweight;
-                lv.position = sv.position;
-                lv.normal = sv.normal;
-                lv.texcoord = sv.texcoord;
-                lv.tangentS = sv.tangentS;
-                lv.lodFlag = 1 << lodID;
-
-                RemapBoneWeights(boneMap, lv.boneweight);
-                CollapseBoneWeights(lv.boneweight);
-                SortBoneWeightByWeight(lv.boneweight);
-
-                for (int j = 0; j < lv.boneweight.numbones; ++j)
-                    m.bones[lv.boneweight.bone[j]].flags |= (BONE_USED_BY_VERTEX_LOD0 << lodID);
-
-                model.meshVertIndexMaps[lodID][nSrcID] =
-                    FindOrCreateDictVertex(model.vertices, lv, pVertexDictMesh, dictIndex);
-            }
-        }
+        model.vertices.insert(model.vertices.end(), pool.vertices.begin(), pool.vertices.end());
+        model.faces.insert(model.faces.end(), pool.faces.begin(), pool.faces.end());
+        for (size_t b = 0; b < pool.boneFlags.size(); ++b)
+            m.bones[b].flags |= pool.boneFlags[b];
     }
 }
 

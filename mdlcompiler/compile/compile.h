@@ -1168,6 +1168,9 @@ struct CompileInput {
     std::vector<std::string> alwaysCollapse;
     // Lets alwaysCollapse remove a bone $definebone supplies, which otherwise always stays.
     bool alwaysCollapseDefined = false;
+    // Also warns about drawn vertices whose weight no bone takes and joints of one body that set the same axis. Only the
+    // .mdlasm front end sets this.
+    bool warnAuthoring = false;
     std::vector<std::string> limitRotationBones;
     // $renamebone <from> <to>, script order. Applied to the final bone table at
     // the very end of the compile, so every other command still names the

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "common/diagnostic.h"
+#include "parallel.h"
 
 namespace pulse::compile::detail {
 
@@ -622,22 +623,43 @@ static bool EnforceHierarchy(Ctx& ctx, std::string* err) {
 // reached warns once, like a .mdlasm Meshes band edit.
 // ---------------------------------------------------------------------------
 bool ApplySourceSkeletonEdits(Ctx& ctx, std::string* err) {
-    for (const auto& edit : ctx.in->sourceSkeletonEdits) {
-        std::vector<char> reached(edit.operations.size(), 0);
-        for (auto& sp : ctx.in->sources) {
-            src::Source& source = *sp;
-            if (source.numbones == 0)
-                continue;
+    const auto& edits = ctx.in->sourceSkeletonEdits;
+    const auto& sources = ctx.in->sources;
+    if (edits.empty())
+        return true;
 
-            std::vector<char> sourceReached;
-            std::string editError;
+    struct Outcome {
+        bool failed = false;
+        std::string error;
+        std::vector<char> reached; // per operation
+    };
+
+    // Sources share no data, so each one takes all its edits on one thread.
+    std::vector<std::vector<Outcome>> outcomes(sources.size(), std::vector<Outcome>(edits.size()));
+    ParallelFor(sources.size(), [&](size_t s) {
+        src::Source& source = *sources[s];
+        for (size_t e = 0; e < edits.size() && source.numbones != 0; ++e) {
+            Outcome& outcome = outcomes[s][e];
             int errorLine = 0;
-            if (!src::ApplyEditSkeleton(source, edit.operations, &editError, &errorLine, &sourceReached)) {
-                if (err) *err = edit.label + ": " + editError;
+            outcome.failed = !src::ApplyEditSkeleton(source, edits[e].operations, &outcome.error, &errorLine,
+                                                     &outcome.reached);
+            if (outcome.failed)
+                return;
+        }
+    });
+
+    // Errors and warnings come in edit order, then source order.
+    for (size_t e = 0; e < edits.size(); ++e) {
+        const auto& edit = edits[e];
+        std::vector<char> reached(edit.operations.size(), 0);
+        for (const std::vector<Outcome>& perEdit : outcomes) {
+            const Outcome& outcome = perEdit[e];
+            if (outcome.failed) {
+                if (err) *err = edit.label + ": " + outcome.error;
                 return false;
             }
-            for (size_t i = 0; i < reached.size(); ++i)
-                reached[i] |= sourceReached[i];
+            for (size_t i = 0; i < outcome.reached.size(); ++i)
+                reached[i] |= outcome.reached[i];
         }
 
         for (size_t i = 0; i < reached.size(); ++i) {

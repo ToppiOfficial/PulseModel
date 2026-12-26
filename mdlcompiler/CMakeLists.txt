@@ -23,11 +23,12 @@ add_executable(mdlcompiler
     qc/qcmodel.cpp qc/qcmeshedit.cpp qc/qcmaterials.cpp qc/qcbones.cpp qc/qcflex.cpp
     qc/qcanimation.cpp qc/qcsequence.cpp qc/qcphysics.cpp
     # .mdlasm
-    mdlasm/mdlasmanim.cpp mdlasm/mdlasmflex.cpp mdlasm/mdlasmload.cpp mdlasm/mdlasmprefab.cpp)
+    mdlasm/mdlasmanim.cpp mdlasm/mdlasmcheck.cpp mdlasm/mdlasmflex.cpp mdlasm/mdlasmload.cpp
+    mdlasm/mdlasmprefab.cpp)
 target_include_directories(mdlcompiler PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 # Each tool owns its own version; there is no project-wide one.
-set(TOOL_VERSION 1.99.0)
+set(TOOL_VERSION 1.100.3)
 string(REPLACE "." "," TOOL_VERSION_COMMA "${TOOL_VERSION}")
 target_compile_definitions(mdlcompiler PRIVATE PULSEMODEL_VERSION="${TOOL_VERSION}")
 

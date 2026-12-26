@@ -255,6 +255,11 @@ bool FinishScript(ScriptState& c, cm::CompileInput& out, std::string* err) {
         if (err) *err = c.file + ": no $modelname";
         return false;
     }
+    if (!(out.scale > 0.0f)) {
+        const std::string text = "the model scale is " + std::to_string(out.scale) + ", so ";
+        pulse::diag::WarnAt({c.Path(), 0}, text + (out.scale == 0.0f ? "every vertex lands on the origin"
+                                                                     : "the model is mirrored through the origin"));
+    }
     // animation-only models (.mdl + .ani, no geometry) are legal; a script with
     // geometry that never groups it is not - the meshes would not ship.
     if (out.bodyparts.empty() && !c.rendermeshes.empty())

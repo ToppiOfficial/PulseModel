@@ -4,10 +4,8 @@
 #include "write/mdlbuffer.h"
 
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include "format/vtx.h"
@@ -124,18 +122,6 @@ static int Log2i(int v) {
         r++;
     }
     return r;
-}
-
-static int CompareUsedVertexes(const void* a, const void* b) {
-    const UsedVertex* va = static_cast<const UsedVertex*>(a);
-    const UsedVertex* vb = static_cast<const UsedVertex*>(b);
-    int lodA = Log2i(va->lodFlags);
-    int lodB = Log2i(vb->lodFlags);
-    int sort = lodB - lodA;
-    if (sort) return sort;
-    sort = va->vertexOffset - vb->vertexOffset;
-    if (sort) return sort;
-    return va->meshVertID - vb->meshVertID;
 }
 
 static void FindVertexOffsets(int vertexOffset, int* offsets, int* counts, int numLODs,
@@ -286,34 +272,26 @@ bool FixupBuffers(cm::CompiledModel& m, std::vector<uint8_t>& mdlBuf,
     }
     int numVertexes = static_cast<int>(vertexList.size());
 
-    if (numVertexes > 0)
-        qsort(vertexList.data(), numVertexes, sizeof(UsedVertex), CompareUsedVertexes);
-
-    // map (vertexOffset, meshVertID) -> sorted index. Indexed rather than scanned: stock studiomdl
-    // scans vertexList for every vertex, which is O(numVertexes^2) and dominated write time on
-    // character models. Building the index k-ascending and keeping the first entry per key
-    // reproduces the scan's first-match-wins result exactly.
+    // Sort by lowest-detail LOD first, then mesh, then vertex. The list is already in mesh and vertex
+    // order, so one stable pass into a bucket per LOD is enough.
     {
-        std::unordered_map<uint64_t, int> sortedIndex;
-        sortedIndex.reserve(static_cast<size_t>(numVertexes) * 2);
-        for (int k = 0; k < numVertexes; k++) {
-            uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(vertexList[k].vertexOffset))
-                            << 32) |
-                           static_cast<uint32_t>(vertexList[k].meshVertID);
-            sortedIndex.emplace(key, k); // first k wins
-        }
+        int bucketStart[lim::kMaxNumLods + 1] = {};
+        for (const UsedVertex& v : vertexList)
+            bucketStart[lim::kMaxNumLods - Log2i(v.lodFlags)]++;
+        for (int n = 1; n <= lim::kMaxNumLods; n++)
+            bucketStart[n] += bucketStart[n - 1];
 
-        int vertexOffset = 0;
+        std::vector<UsedVertex> sorted(vertexList.size());
+        int listed = 0;
         for (VertexPool& pool : pools) {
             for (int j = 0; j < pool.numVertexes; j++) {
-                uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(vertexOffset)) << 32) |
-                               static_cast<uint32_t>(j);
-                auto it = sortedIndex.find(key);
-                if (it != sortedIndex.end())
-                    pool.vertexMap[j] = it->second;
+                const UsedVertex& v = vertexList[listed++];
+                const int k = bucketStart[lim::kMaxNumLods - 1 - Log2i(v.lodFlags)]++;
+                sorted[k] = v;
+                pool.vertexMap[j] = k;
             }
-            vertexOffset += pool.numVertexes;
         }
+        vertexList.swap(sorted);
     }
 
     // per-mesh lod runs + final vertex ids

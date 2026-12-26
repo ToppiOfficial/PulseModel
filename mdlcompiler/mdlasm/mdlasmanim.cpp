@@ -195,31 +195,6 @@ const AnimLink* inputLink(const Document& document, Uid uid, int socket)
     return nullptr;
 }
 
-// The node feeding an input, null when the input is free or its source is muted.
-const AnimNode* inputNode(const Document& document, const AnimNode& node, int socket)
-{
-    const auto* link = inputLink(document, node.uid, socket);
-    if (!link) return nullptr;
-
-    const auto source = animSourceOf(document, link->from, link->fromSocket);
-    return source.muted ? nullptr : source.node;
-}
-
-// The entries of one type a Sequence or Animation lists, in order; muted ones are left out.
-std::vector<Uid> animEntries(const Document& document, const AnimNode& node, AnimNodeType type)
-{
-    if (node.type != AnimNodeType::Sequence && node.type != AnimNodeType::Animation) return {};
-
-    const int first = animOrderedFirst(node.type);
-    std::vector<Uid> found;
-    for (int i = 0; i < linkedInputCount(document, node.uid, first); ++i) {
-        const auto* source = inputNode(document, node, first + i);
-        if (source && source->type == type) found.push_back(source->uid);
-    }
-    return found;
-}
-
-
 // The root graph's Animation Out nodes in document order.
 std::vector<Uid> animOuts(const Document& document)
 {
@@ -301,6 +276,52 @@ AnimSource animSourceOf(const Document& document, Uid from, int fromSocket)
         fromSocket = link->fromSocket;
     }
     return {};
+}
+
+const AnimNode* animInput(const Document& document, const AnimNode& node, int socket)
+{
+    const auto* link = inputLink(document, node.uid, socket);
+    if (!link) return nullptr;
+
+    const auto source = animSourceOf(document, link->from, link->fromSocket);
+    return source.muted ? nullptr : source.node;
+}
+
+std::vector<Uid> animEntries(const Document& document, const AnimNode& node, AnimNodeType type)
+{
+    if (node.type != AnimNodeType::Sequence && node.type != AnimNodeType::Animation) return {};
+
+    const int first = animOrderedFirst(node.type);
+    std::vector<Uid> found;
+    for (int i = 0; i < linkedInputCount(document, node.uid, first); ++i) {
+        const auto* source = animInput(document, node, first + i);
+        if (source && source->type == type) found.push_back(source->uid);
+    }
+    return found;
+}
+
+std::vector<const AnimNode*> animSequenceCells(const Document& document, const AnimNode& sequence)
+{
+    const auto* top = animInput(document, sequence, 0);
+    if (!top) return {};
+    if (top->type != AnimNodeType::Blend && top->type != AnimNodeType::Walk) return {top};
+
+    const bool walk = top->type == AnimNodeType::Walk;
+    const int first = walk ? 0 : animOrderedFirst(top->type);
+    const int count = walk ? int(std::size(WalkInputs)) : linkedInputCount(document, top->uid, first);
+
+    std::vector<const AnimNode*> cells;
+    for (int i = 0; i < count; ++i)
+        if (const auto* cell = animInput(document, *top, first + i)) cells.push_back(cell);
+    return cells;
+}
+
+bool animUsesClipSettings(const Document& document, const AnimNode& sequence)
+{
+    const auto cells = animSequenceCells(document, sequence);
+    return cells.empty() || std::ranges::any_of(cells, [](const AnimNode* cell) {
+        return cell->type != AnimNodeType::Animation && cell->type != AnimNodeType::DeclareAnimation;
+    });
 }
 
 AnimSocket animLinkKind(const Document& document, const AnimLink& link)

@@ -6,16 +6,15 @@
 
 #include "strcompat.h"
 
+#include "parallel.h"
 #include "perf.h"
 #include "write/writer.h"
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cstring>
 #include <map>
-#include <thread>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
 
 #include "format/mdl.h"
@@ -341,15 +340,17 @@ bool GenerateStripGroupVerticesFromFace(Builder& b, const source::SrcFace& face,
     return bFaceIsFlexed;
 }
 
-int FindOrCreateVertex(std::vector<fmt::vtx::Vertex_t>& list,
-                       std::unordered_map<int, int>& lookup, const fmt::vtx::Vertex_t& vert) {
-    auto it = lookup.find(vert.origMeshVertID);
-    if (it != lookup.end())
-        return it->second;
-    int result = static_cast<int>(list.size());
-    list.push_back(vert);
-    lookup[vert.origMeshVertID] = result;
-    return result;
+// origMeshVertID is 16 bit, so a flat table covers every value it can hold.
+constexpr size_t kNumMeshVertIDs = UINT16_MAX + 1;
+
+int FindOrCreateVertex(std::vector<fmt::vtx::Vertex_t>& list, std::vector<int>& lookup,
+                       const fmt::vtx::Vertex_t& vert) {
+    int& id = lookup[vert.origMeshVertID];
+    if (id == -1) {
+        id = static_cast<int>(list.size());
+        list.push_back(vert);
+    }
+    return id;
 }
 
 // BuildFaceBoneData. A face carries at most 9 bones, so scanning what is
@@ -694,7 +695,7 @@ void ProcessStripGroup(Builder& b, StripGroup* pStripGroup, bool bIsHWSkinned, b
     tFlexFlags.Stop();
     std::vector<Face> stripGroupSourceFaces;
     std::vector<fmt::vtx::Vertex_t> stripGroupVertices;
-    std::unordered_map<int, int> vertexLookup;
+    std::vector<int> vertexLookup(kNumMeshVertIDs, -1);
 
     pulse::perf::Timer tGather("vtx", "gather faces (cpu)");
     for (size_t n = 0; n < srcFaces.size(); ++n) {
@@ -772,11 +773,16 @@ void ProcessStripGroup(Builder& b, StripGroup* pStripGroup, bool bIsHWSkinned, b
 // own copy of every vertex it touches - see PostProcessStripGroup's per-strip
 // lookup, which starts empty)
 int CountStripVerts(const Strip& strip) {
-    std::unordered_set<int> seen;
-    seen.reserve(static_cast<size_t>(strip.numIndices));
-    for (int j = 0; j < strip.numIndices; j++)
-        seen.insert(strip.verts[strip.indices[j]].origMeshVertID);
-    return static_cast<int>(seen.size());
+    std::vector<bool> seen(kNumMeshVertIDs, false);
+    int count = 0;
+    for (int j = 0; j < strip.numIndices; j++) {
+        const uint16_t id = strip.verts[strip.indices[j]].origMeshVertID;
+        if (seen[id])
+            continue;
+        seen[id] = true;
+        ++count;
+    }
+    return count;
 }
 
 // PostProcessStripGroup, packing `src`'s strips into the
@@ -803,23 +809,14 @@ void PostProcessStripGroup(StripGroup* src, std::vector<StripGroup>& out) {
         strip.stripGroupVertexOffset = vertOffset;
         strip.stripGroupIndexOffset = static_cast<int>(pStripGroup->indices.size());
 
-        std::unordered_map<int, int> lookup; // origMeshVertID -> stripgroup vert id
-        for (size_t k = vertOffset; k < pStripGroup->verts.size(); k++)
-            lookup[pStripGroup->verts[k].origMeshVertID] = static_cast<int>(k);
+        // origMeshVertID -> stripgroup vert id, empty for each strip
+        std::vector<int> lookup(kNumMeshVertIDs, -1);
 
         int maxNumBones = 0;
         for (int j = 0; j < strip.numIndices; j++) {
             int index = strip.indices[j];
             fmt::vtx::Vertex_t* pVert = &strip.verts[index];
-            int newIndex;
-            auto it = lookup.find(pVert->origMeshVertID);
-            if (it != lookup.end()) {
-                newIndex = it->second;
-            } else {
-                newIndex = static_cast<int>(pStripGroup->verts.size());
-                pStripGroup->verts.push_back(*pVert);
-                lookup[pVert->origMeshVertID] = newIndex;
-            }
+            const int newIndex = FindOrCreateVertex(pStripGroup->verts, lookup, *pVert);
             pStripGroup->indices.push_back(static_cast<uint16_t>(newIndex));
             if (pVert->numBones > maxNumBones)
                 maxNumBones = pVert->numBones;
@@ -877,6 +874,7 @@ std::vector<uint8_t> BuildVtx(cm::CompiledModel& m, std::vector<uint8_t>& mdlBuf
         fmt::mstudiomodel_t* pStudioModel;
         int modelIdx;
         int meshID;
+        int lodID;
         size_t work;
     };
     std::vector<MeshTask> tasks;
@@ -899,66 +897,60 @@ std::vector<uint8_t> BuildVtx(cm::CompiledModel& m, std::vector<uint8_t>& mdlBuf
             if (!model.source)
                 continue;
             for (int meshID = 0; meshID < pStudioModel->nummeshes; meshID++) {
-                size_t work = 0;
-                for (const auto& faces : model.outMeshes[meshID].lodFaces)
-                    work += faces.size();
-                tasks.push_back({pStudioModel, modelIdx, meshID, work});
+                const auto& lodFaces = model.outMeshes[meshID].lodFaces;
+                for (int lodID = 0; lodID < numLODs; lodID++) {
+                    const size_t work =
+                        lodID < static_cast<int>(lodFaces.size()) ? lodFaces[lodID].size() : 0;
+                    tasks.push_back({pStudioModel, modelIdx, meshID, lodID, work});
+                }
             }
         }
     }
 
-    // One mesh's LODs, in order. Meshes own disjoint vvdCopy vertex ranges, so
-    // tasks only share read-only data and can run on separate threads.
+    // One mesh at one LOD. The shared vvd copy is only read: a stored vertex never has more than
+    // maxBonesPerVert bones, so TryToReduceBoneInfluence has nothing to drop.
     auto runMesh = [&](const MeshTask& t) {
         Builder tb = base;
         fmt::mstudiomodel_t* pStudioModel = t.pStudioModel;
         fmt::mstudiomesh_t* pStudioMesh = tb.mesh(pStudioModel, t.meshID);
         const cm::Model& model = m.models[t.modelIdx];
         const cm::OutMesh& outMesh = model.outMeshes[t.meshID];
+        const cm::ScriptLod& scriptLod = m.scriptLods[t.lodID];
+        // null = removemodel dropped this model at this LOD
+        const source::Source* pLodSource =
+            t.lodID < static_cast<int>(model.lodSources.size()) ? model.lodSources[t.lodID] : nullptr;
 
-        for (int lodID = 0; lodID < numLODs; lodID++) {
-            const cm::ScriptLod& scriptLod = m.scriptLods[lodID];
-            // null = removemodel dropped this model at this LOD
-            const source::Source* pLodSource =
-                lodID < static_cast<int>(model.lodSources.size()) ? model.lodSources[lodID]
-                                                                 : nullptr;
+        VtxMesh& newMesh = b.models[t.modelIdx].modelLODs[t.lodID].meshes[t.meshID];
+        // A non-zero materialtype means the eyeball pass claimed this mesh. MESH_IS_TEETH is
+        // never set: its trigger is a non-zero .mdl texture flag, and those are written as 0.
+        newMesh.flags = pStudioMesh->materialtype != 0 ? kMeshIsEyes : 0;
 
-            VtxMesh& newMesh = b.models[t.modelIdx].modelLODs[lodID].meshes[t.meshID];
-            // A non-zero materialtype means the eyeball pass claimed this mesh. MESH_IS_TEETH is
-            // never set: its trigger is a non-zero .mdl texture flag, and those are written as 0.
-            newMesh.flags = pStudioMesh->materialtype != 0 ? kMeshIsEyes : 0;
+        // removemodel / removemesh leave the mesh header in place with no strip groups: the per-LOD
+        // mesh count has to stay equal to the .mdl's or FixupToSortedLODVertexes rejects the pair.
+        // BuildOutputMeshes already left the list empty for both.
+        if (!pLodSource || t.lodID >= static_cast<int>(outMesh.lodFaces.size()))
+            return;
+        const std::vector<source::SrcFace>& meshFaces = outMesh.lodFaces[t.lodID];
+        if (meshFaces.empty())
+            return;
 
-            // removemodel / removemesh leave the mesh header in place with no strip groups: the
-            // per-LOD mesh count has to stay equal to the .mdl's or FixupToSortedLODVertexes
-            // rejects the pair. (stock studiomdl `continue`s the whole LOD here, writing zero
-            // meshes - which only holds together for a blank model, and is why its removemodel
-            // produces nothing.) BuildOutputMeshes already left the list empty for both.
-            if (!pLodSource || lodID >= static_cast<int>(outMesh.lodFaces.size()))
-                continue;
-            const std::vector<source::SrcFace>& meshFaces = outMesh.lodFaces[lodID];
-            if (meshFaces.empty())
-                continue;
+        std::vector<bool> facesProcessed(meshFaces.size(), false);
 
-            std::vector<bool> facesProcessed(meshFaces.size(), false);
-
-            // 4 passes: hw+flexed, hw+nonflexed, sw+flexed, sw+nonflexed.
-            // Empty groups are dropped below, so a model with no flexes
-            // still emits only hw+nonflexed. dx90 (hwFlex) keeps flexed
-            // groups hardware-skinned; dx80 clamps them to 1 bone, which
-            // routes them into the software-skinned pass.
-            const bool anyFlexed = scriptLod.facialAnimation && MeshHasFlexedVerts(pStudioMesh);
-            for (int isHWSkinned = 1; isHWSkinned >= 0; --isHWSkinned) {
-                for (int isFlexed = 1; isFlexed >= 0; --isFlexed) {
-                    if (isFlexed && !anyFlexed)
-                        continue;
-                    StripGroup sg;
-                    ProcessStripGroup(tb, &sg, isHWSkinned != 0, isFlexed != 0, hwFlex,
-                                      pStudioModel, pStudioMesh, meshFaces, facesProcessed,
-                                      tb.maxBonesPerVert, tb.maxBonesPerFace,
-                                      tb.maxBonesPerStrip, !scriptLod.facialAnimation);
-                    PULSE_PERF("vtx", "PostProcessStripGroup (cpu)");
-                    PostProcessStripGroup(&sg, newMesh.stripGroups);
-                }
+        // 4 passes: hw+flexed, hw+nonflexed, sw+flexed, sw+nonflexed; empty groups are dropped.
+        // dx90 (hwFlex) keeps flexed groups hardware-skinned, dx80 clamps them to 1 bone, which
+        // routes them into the software-skinned pass.
+        const bool anyFlexed = scriptLod.facialAnimation && MeshHasFlexedVerts(pStudioMesh);
+        for (int isHWSkinned = 1; isHWSkinned >= 0; --isHWSkinned) {
+            for (int isFlexed = 1; isFlexed >= 0; --isFlexed) {
+                if (isFlexed && !anyFlexed)
+                    continue;
+                StripGroup sg;
+                ProcessStripGroup(tb, &sg, isHWSkinned != 0, isFlexed != 0, hwFlex,
+                                  pStudioModel, pStudioMesh, meshFaces, facesProcessed,
+                                  tb.maxBonesPerVert, tb.maxBonesPerFace,
+                                  tb.maxBonesPerStrip, !scriptLod.facialAnimation);
+                PULSE_PERF("vtx", "PostProcessStripGroup (cpu)");
+                PostProcessStripGroup(&sg, newMesh.stripGroups);
             }
         }
     };
@@ -966,35 +958,14 @@ std::vector<uint8_t> BuildVtx(cm::CompiledModel& m, std::vector<uint8_t>& mdlBuf
     // biggest meshes first so one large mesh does not finish last alone
     std::stable_sort(tasks.begin(), tasks.end(),
                      [](const MeshTask& a, const MeshTask& c) { return a.work > c.work; });
-    const size_t numWorkers =
-        std::min<size_t>(tasks.size(), std::max(1u, std::thread::hardware_concurrency()));
     // the slowest task bounds the wall time however many threads run
     std::atomic<double> slowestMs{0};
-    auto timedMesh = [&](const MeshTask& t) {
+    ParallelFor(tasks.size(), [&](size_t i) {
         pulse::perf::Timer tTask("vtx", "mesh tasks (cpu)");
-        runMesh(t);
+        runMesh(tasks[i]);
         const double ms = tTask.Elapsed();
         for (double cur = slowestMs; ms > cur && !slowestMs.compare_exchange_weak(cur, ms);) {}
-    };
-    if (numWorkers <= 1) {
-        for (const MeshTask& t : tasks)
-            timedMesh(t);
-    } else {
-        std::atomic<size_t> next{0};
-        auto worker = [&] {
-            for (size_t i = next++; i < tasks.size(); i = next++)
-                timedMesh(tasks[i]);
-        };
-        std::vector<std::thread> pool;
-        for (size_t w = 1; w < numWorkers; ++w)
-            pool.emplace_back([&] {
-                pulse::perf::DeferThisThread();
-                worker();
-            });
-        worker();
-        for (std::thread& th : pool)
-            th.join();
-    }
+    });
     if (pulse::perf::g_enabled)
         pulse::perf::Record("vtx", "slowest mesh task", slowestMs);
 

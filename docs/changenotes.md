@@ -1,7 +1,10 @@
-## mdlcompiler (1.92.1 -> 1.99.0)
+## mdlcompiler (1.99.0 -> 1.100.3)
 
-- New `.mdlasm` node: Jigglebone Chain. It turns a bone and every bone below it, branches included, into jigglebones that swing as one soft chain, with Pull, Spring, Stiffness and Gravity as on a soft bone in Unity. Needs PulseStudio 45.30.0.
-- Jigglebone Chain: a heavy region with its own reach to either side, and angle, yaw and pitch limits for the whole chain. A curve sets how much of yaw and pitch holds along it.
-- Jigglebone Chain: Align Chain turns its bones in the rest pose, so their Z axis points down the chain and they share one roll.
-- Jigglebone Chain works inside Jigglebone Chain Optimize, which compiles each branch of it with Output Bones bones.
-- `.mdlasm` files use format 34. Open and save older ones in PulseStudio before compiling.
+- `.mdlasm`: a Twist trigger of a procedural bone can twist its helpers on another axis than its driver. Needs PulseStudio 45.35.0.
+- `.mdlasm` files use format 35. Open and save older ones in PulseStudio before compiling.
+- Faster compiles with the same output, most of all for models with LODs and for `.mdlasm` files with many Bone Markup skeleton edits.
+- Removed the warnings about aim-at bones that may flick or point opposite their aim axis. They did not catch models that really have the problem.
+- `.mdlasm`: warnings for input the compiler skips, ignores or changes, such as nodes with no bone, file or morph chosen, repeated nodes, names that are too long and animation nodes that are not connected.
+- `.mdlasm`: a warning when a drawn vertex has no bone to take its weight, in any LOD.
+- `.mdlasm`: a Compress with a frame skip below 1 is an error. The compile did not finish before.
+- A warning when `$scale` is 0 or less.

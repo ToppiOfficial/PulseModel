@@ -5,9 +5,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <optional>
 #include <random>
+#include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -52,6 +55,105 @@ void MapSources(Ctx& ctx) {
                 global = FindGlobalBone(m, pSource->localBone[n].name);
 
             pSource->boneLocalToGlobal[j] = (global == -1) ? 0 : global;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// WarnBoneWeights: a drawn vertex without weight, or one on a bone the model lost with every
+// bone above it, which MapSources puts on bone 0
+// ---------------------------------------------------------------------------
+static std::vector<char> LostBones(const CompiledModel& m, const src::Source& source) {
+    std::vector<char> lost(source.numbones, 0);
+    for (int j = 0; j < source.numbones; ++j) {
+        int bone = j;
+        while (bone != -1 && FindGlobalBone(m, source.localBone[bone].name) == -1)
+            bone = source.localBone[bone].parent;
+        lost[j] = bone == -1;
+    }
+    return lost;
+}
+
+// Why no bone takes part of a vertex's weight: the lost bone, or -1 for a vertex without weight.
+static std::optional<int> VertexFault(const src::SrcBoneWeight& bw, const std::vector<char>& lost) {
+    bool weighted = false;
+    for (int i = 0; i < bw.numbones; ++i) {
+        const float weight = bw.weight[i];
+        const int bone = bw.bone[i];
+        if (weight == 0.0f)
+            continue;
+        if (!std::isfinite(weight) || weight < 0.0f || bone < 0 || bone >= static_cast<int>(lost.size()))
+            return -1;
+        if (lost[bone])
+            return bone;
+        weighted = true;
+    }
+    return weighted ? std::nullopt : std::optional(-1);
+}
+
+// The faulty vertices one LOD of a model draws, by fault. The root LOD writes every vertex of its
+// meshes, a lower one only those its faces use.
+static std::map<int, std::set<int>> LodWeightFaults(const src::Source& source, const std::vector<char>& lost,
+                                                    bool rootLod) {
+    std::map<int, std::set<int>> faults;
+    const auto check = [&](int vertex) {
+        if (const auto fault = VertexFault(source.vertex[vertex].boneweight, lost))
+            faults[*fault].insert(vertex);
+    };
+
+    for (int i = 0; i < source.nummeshes; ++i) {
+        const src::SrcMesh& mesh = source.mesh[source.meshindex[i]];
+        if (mesh.numfaces == 0)
+            continue;
+
+        if (rootLod) {
+            for (int v = 0; v < mesh.numvertices; ++v)
+                check(mesh.vertexoffset + v);
+            continue;
+        }
+        for (int f = 0; f < mesh.numfaces; ++f) {
+            const src::SrcFace& face = source.face[mesh.faceoffset + f];
+            for (const uint32_t corner : {face.a, face.b, face.c})
+                check(mesh.vertexoffset + static_cast<int>(corner));
+        }
+    }
+    return faults;
+}
+
+void WarnBoneWeights(const Ctx& ctx) {
+    struct Found {
+        std::set<int> vertices;
+        std::string bone, lods;
+    };
+
+    const CompiledModel& m = *ctx.out;
+    for (const Model& model : m.models) {
+        std::map<int, Found> faults;
+        for (size_t lod = 0; lod < model.lodSources.size(); ++lod) {
+            const src::Source* source = model.lodSources[lod];
+            if (!source)
+                continue;
+
+            const std::string label = m.scriptLods[lod].IsShadow() ? "shadow LOD" : "LOD " + std::to_string(lod);
+            for (const auto& [bone, vertices] : LodWeightFaults(*source, LostBones(m, *source), lod == 0)) {
+                Found& found = faults[bone];
+                found.vertices.insert(vertices.begin(), vertices.end());
+                if (bone >= 0)
+                    found.bone = source->localBone[bone].name;
+                found.lods += (found.lods.empty() ? "" : ", ") + label;
+            }
+        }
+
+        for (const auto& [bone, found] : faults) {
+            const bool one = found.vertices.size() == 1;
+            std::string text = "model \"" + model.name + "\": " + std::to_string(found.vertices.size()) +
+                               (one ? " vertex " : " vertices ");
+            if (found.bone.empty())
+                text += one ? "has no bone weight" : "have no bone weight";
+            else
+                text += std::string(one ? "is" : "are") + " weighted to bone \"" + found.bone +
+                        "\", which is not in the model and has no parent to take its weights";
+            pulse::diag::WarnAt({}, text + " (" + found.lods + ")");
         }
     }
 }

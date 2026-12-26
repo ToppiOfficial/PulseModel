@@ -307,7 +307,7 @@ void RemoveFaces(Source& model, const std::vector<bool>& materials, const std::v
 
 SimplifyResult SimplifyModel(Source& model, const SimplifySettings& settings, std::vector<SimplifyMark>* marks)
 {
-    PULSE_PERF("lod", "SimplifyModel");
+    PULSE_PERF("lod", "SimplifyModel (cpu)");
     SimplifyResult result;
     const std::size_t vertexCount = model.vertex.size();
     model.faceTag.clear();

@@ -30,7 +30,7 @@ namespace limits = pulse::limits;
 
 // The only format read; Studio converts older files when it opens them and mirrors this as CompilerOldestFormat
 // (assembly.cpp).
-inline constexpr int kFormatVersion = 34;
+inline constexpr int kFormatVersion = 35;
 
 using Uid = std::uint64_t;
 
@@ -581,8 +581,8 @@ struct JiggleSettings
 
 
 // Twist compiles three triggers: the pose, then the driver turned by +twistAngle and -twistAngle degrees about its
-// own twistAxis, each with the helper pose turned the same way about the helper's own twistAxis, or the opposite
-// way with invertHelperTwist. Without twistHelpers the helpers keep their pose in all three.
+// own twistAxis, each with the helper pose turned the same way about the helper's own helperTwistAxis, or the
+// opposite way with invertHelperTwist. Without twistHelpers the helpers keep their pose in all three.
 enum class TriggerKind : std::uint32_t { Pose, Twist };
 enum class TwistAxis : std::uint32_t { X, Y, Z };
 
@@ -599,7 +599,7 @@ struct ProceduralTrigger
     float tolerance = 90;
     math::Vector3 driverAngles, helperAngles, helperPosition;
     TriggerKind kind = TriggerKind::Pose;
-    TwistAxis twistAxis = TwistAxis::X;
+    TwistAxis twistAxis = TwistAxis::X, helperTwistAxis = TwistAxis::X;
     float twistAngle = 100;
     bool invertHelperTwist = false;
     bool twistHelpers = true;

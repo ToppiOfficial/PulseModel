@@ -71,6 +71,15 @@ bool animGraphMuted(const Document& document, Uid graph);
 // The nodes a Sequence or Animation reads, upstream of `uid` (not including it).
 std::vector<Uid> animUpstream(const Document& document, Uid uid);
 
+// The node feeding an input, null when the input is free or its source is muted.
+const AnimNode* animInput(const Document& document, const AnimNode& node, int socket);
+// The entries of one type a Sequence or Animation lists, in order; muted ones are left out.
+std::vector<Uid> animEntries(const Document& document, const AnimNode& node, AnimNodeType type);
+// What a Sequence plays: the cells of its blend, else the one clip or animation linked to it.
+std::vector<const AnimNode*> animSequenceCells(const Document& document, const AnimNode& sequence);
+// Whether a Sequence's own clip settings apply: false when it only plays Animation nodes, which have their own.
+bool animUsesClipSettings(const Document& document, const AnimNode& sequence);
+
 // Whether the command takes a second clip (its reference animation) as an input.
 bool animCommandHasReference(const AnimCommand& command);
 

@@ -320,6 +320,14 @@ void AddHitboxes(const dmx::Element* root, cm::CompileInput& in, const HitboxImp
     const std::vector<dmx::ElementPtr>* sets = list->GetElementArray("hitboxSetList");
     if (!sets || sets->empty())
         return;
+    if (merge)
+        for (const auto& rename : merge->renames) {
+            const bool held = std::any_of(sets->begin(), sets->end(), [&](const dmx::Element* set) {
+                return set && _stricmp(set->name.c_str(), rename.first.c_str()) == 0;
+            });
+            if (!held) pulse::diag::Warnf("the imported file has no hitbox set \"%s\" to rename\n", rename.first.c_str());
+        }
+
     for (const dmx::Element* set : *sets) {
         if (!set) continue;
         const std::vector<dmx::ElementPtr>* boxes = set->GetElementArray("hitboxList");

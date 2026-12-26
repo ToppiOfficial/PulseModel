@@ -1509,7 +1509,7 @@ void SimplifyFaces(Source& dst, const Source& src, float factor, bool lockBorder
                 targetIdx = (targetIdx / 3) * 3;
                 if (targetIdx < 3)
                     targetIdx = 3;
-                PULSE_PERF("lod", "meshopt simplify");
+                PULSE_PERF("lod", "meshopt simplify (cpu)");
                 if (rigAware)
                     newIdxCount = meshopt_simplifyWithAttributes(
                         dstIdx.data(), srcIdx.data(), srcIdx.size(), pPositions,
@@ -1547,7 +1547,7 @@ void RemoveSmallMeshes(Source& src, float limit) {
     std::vector<SrcFace> faces;
     std::vector<uint16_t> tags;
     const bool tagged = !src.faceTag.empty();
-    pulse::perf::Timer tIds("lod", "  smallmesh: position ids");
+    pulse::perf::Timer tIds("lod", "  smallmesh: position ids (cpu)");
     int numPositions = 0;
     const std::vector<int> posId = PositionIds(src, numPositions);
     std::vector<int> localId(numPositions, -1);

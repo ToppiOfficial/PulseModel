@@ -37,6 +37,8 @@ struct PrefabResult
 {
     // One sentence per prefab node that could not import, led by the node.
     std::vector<std::string> problems;
+    // What the document still holds for a prefab without effect.
+    std::vector<std::string> warnings;
     // Every prefab file read, nested ones included.
     std::vector<std::filesystem::path> files;
 };

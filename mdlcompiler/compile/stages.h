@@ -164,7 +164,6 @@ int FindProcBone(const CompiledModel& m, const std::string& name, bool strict);
 void MapJiggleBones(Ctx& ctx);
 bool MapAimAtBones(Ctx& ctx, std::string* err);
 void WarnAimAtTargetOrder(const Ctx& ctx);
-void WarnAimAtFlickRisk(const Ctx& ctx);
 bool MapProceduralBones(Ctx& ctx, std::string* err);
 bool GhostJiggleHelpers(Ctx& ctx, std::string* err);
 bool ChainProceduralBones(Ctx& ctx, std::string* err);
@@ -201,6 +200,7 @@ bool GenerateVertexAveragedAttachments(Ctx& ctx, std::string* err);
 
 // skinning.cpp
 void MapSources(Ctx& ctx);
+void WarnBoneWeights(const Ctx& ctx);
 void RemapVertices(Ctx& ctx);
 void BalanceGlobalBoneWeights(Ctx& ctx);
 void SortBoneWeightByWeight(src::SrcBoneWeight& bw);

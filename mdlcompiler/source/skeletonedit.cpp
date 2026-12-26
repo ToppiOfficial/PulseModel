@@ -140,6 +140,9 @@ void RebindBones(Source& src, const std::vector<pm::matrix3x4>& bnew, const std:
 
 // The first skinned bone whose weights have no destination, or -1.
 int StrandedBone(const Source& src, const std::vector<int>& weightTo) {
+    if (std::none_of(weightTo.begin(), weightTo.end(), [](int target) { return target < 0; }))
+        return -1;
+
     const int n = static_cast<int>(weightTo.size());
     for (const SrcVertex& v : src.vertex)
         for (int k = 0; k < v.boneweight.numbones; ++k) {
@@ -153,7 +156,24 @@ int StrandedBone(const Source& src, const std::vector<int>& weightTo) {
 // Re-points every influence from bone b to newIndex[b], merging duplicates and dropping -1.
 void MoveWeights(Source& src, const std::vector<int>& newIndex) {
     const int n = static_cast<int>(newIndex.size());
+
+    // Renumbers in place when no influence is dropped or merged.
+    auto renumber = [&](SrcBoneWeight& bw) {
+        int moved[pulse::limits::kMaxSrcBoneWeights];
+        for (int k = 0; k < bw.numbones; ++k) {
+            const int b = bw.bone[k];
+            moved[k] = b >= 0 && b < n ? newIndex[b] : -1;
+            if (moved[k] < 0 || std::find(moved, moved + k, moved[k]) != moved + k)
+                return false;
+        }
+        std::copy(moved, moved + bw.numbones, bw.bone);
+        return true;
+    };
+
     for (SrcVertex& v : src.vertex) {
+        if (renumber(v.boneweight))
+            continue;
+
         SrcBoneWeight merged;
         for (int k = 0; k < v.boneweight.numbones; ++k) {
             const int b = v.boneweight.bone[k];

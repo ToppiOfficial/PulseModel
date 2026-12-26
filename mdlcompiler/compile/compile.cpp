@@ -1037,6 +1037,8 @@ bool Compile(CompileInput& input, CompiledModel& out, std::string* err) {
     ExpandLodBoneCollapses(ctx);
     FixupReplacedBones(ctx);
 
+    if (input.warnAuthoring)
+        WarnBoneWeights(ctx);
     { PULSE_TIME_PASS("RemapVertices"); RemapVertices(ctx); }
     if (!input.bboxMeshes.empty()) {
         out.bbox[0] = out.bbox[1] = input.bboxMeshes.front()->globalVertices.front().position;
@@ -1084,7 +1086,6 @@ bool Compile(CompileInput& input, CompiledModel& out, std::string* err) {
     if (!LinkAttachments(ctx, err))
         return false;
     WarnAimAtTargetOrder(ctx);
-    WarnAimAtFlickRisk(ctx);
 
     // $lockbonelengths, immediately before the rules like stock studiomdl
     { PULSE_TIME_PASS("LockBoneLengths");

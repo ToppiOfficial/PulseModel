@@ -889,6 +889,20 @@ bool Merge(Document& document, const std::filesystem::path& ownPath, std::vector
         ImportFlex(document, node, *file);
     }
 
+    // A switch stays stored when the prefab no longer holds its node. Those of a prefab's own prefabs are not judged.
+    for (const auto& entry : local.importedSwitches) {
+        const auto file = std::ranges::find_if(files, [&](const auto& loaded) { return loaded.first->uid == entry.prefab; });
+        if (chain.size() > 1 || file == files.end()) continue;
+
+        bool held = false;
+        VisitOutline(*file->second, [&](const OutlineItem& item, Band, const OutlineItem*) {
+            held = held || item.row.uid == entry.original;
+        });
+        if (!held)
+            out.warnings.push_back(PrefabLabel(*file->first) + ": a node " + (entry.enabled ? "enabled" : "disabled") +
+                                   " in this file is no longer in the prefab");
+    }
+
     ApplyOutline(document);
     return out.problems.size() == before;
 }

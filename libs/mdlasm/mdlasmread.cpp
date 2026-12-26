@@ -659,6 +659,7 @@ ProceduralTrigger readTrigger(core::BinaryReader& in)
     for (auto remaining = in.count(6 * sizeof(float)); remaining; --remaining)
         trigger.additionalPoses.push_back({readVector(in), readVector(in)});
     trigger.twistHelpers = in.read<bool>();
+    trigger.helperTwistAxis = readEnum<TwistAxis>(in, std::uint32_t(TwistAxis::Z));
     return trigger;
 }
 
@@ -1289,6 +1290,8 @@ BoneMarkupNode readBoneMarkup(core::BinaryReader& in)
         procedural.smartBlend = in.read<bool>();
         procedural.twistRange = in.read<float>();
         if (!std::isfinite(procedural.twistRange)) throw std::runtime_error("Invalid twist range.");
+        for (auto& trigger : procedural.triggers)
+            trigger.helperTwistAxis = readEnum<TwistAxis>(in, std::uint32_t(TwistAxis::Z));
         break;
     }
     case BoneMarkupKind::Ik: {

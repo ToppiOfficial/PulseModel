@@ -3,6 +3,7 @@
 #include "compile/stages.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -1278,6 +1279,7 @@ static bool BuildRagdollCollision(Ctx& ctx, const std::vector<GeneratedShape>& g
         pulse::diag::Warnf("$rootbone \"%s\" has no collision body - the hull meant for it "
                     "is weighted to some other bone\n", in.physRootBone.c_str());
     }
+    std::vector<std::array<bool, 3>> jointed(m.physSolids.size());
     for (const PhysicsJoint& j : in.physJoints) {
         int gb = FindGlobalBone(m, j.bonename);
         if (gb < 0) {
@@ -1312,6 +1314,9 @@ static bool BuildRagdollCollision(Ctx& ctx, const std::vector<GeneratedShape>& g
             return false;
         }
         for (const PhysicsJointAxis& a : j.axes) {
+            if (std::exchange(jointed[idx][a.axis], true) && in.warnAuthoring)
+                pulse::diag::Warnf("another joint already sets the %c axis of \"%s\"\n", 'X' + a.axis, solid.name.c_str());
+
             switch (a.type) {
             case 1: // limit
                 solid.axisMin[a.axis] = a.min;
