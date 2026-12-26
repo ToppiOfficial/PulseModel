@@ -74,24 +74,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
       - uses: actions/download-artifact@v8
         with:
           pattern: release-*
           merge-multiple: true
-
-      - name: Build notes
-        shell: bash
-        run: |
-          prev=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
-          [ -n "$prev" ] && range="$prev..HEAD" || range="HEAD"
-          git log --reverse --pretty=format:%x00%B "$range" | python3 .github/scripts/release-notes.py > notes.txt
-          cat notes.txt
 
       - name: Create draft release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ needs.prepare.outputs.tag }}" pulsemodel-*.zip --target "${{ github.sha }}" --title "${{ needs.prepare.outputs.tag }}" --notes-file notes.txt --draft
+          gh release create "${{ needs.prepare.outputs.tag }}" pulsemodel-*.zip --target "${{ github.sha }}" --title "${{ needs.prepare.outputs.tag }}" --notes "" --draft

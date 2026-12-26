@@ -18,7 +18,7 @@
 #include <vector>
 
 #include "apiprotocol.h"
-#include "diagnostic.h"
+#include "common/diagnostic.h"
 #include "format/mdl.h"
 #include "pathcompat.h"
 

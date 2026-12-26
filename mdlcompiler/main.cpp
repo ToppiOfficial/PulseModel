@@ -1,7 +1,7 @@
 // mdlcompiler - Source engine model compiler (.mdl/.vvd/.vtx/.phy).
 //
 // Usage:
-//   mdlcompiler <file.pulseqc> [-game <dir>] [-pause]
+//   mdlcompiler <file.qc|file.mdlasm> [-game <dir>] [-pause]
 //   mdlcompiler -renamemdl <file.mdl> <new $modelname> [-game <dir>] [-move]
 
 #include <cctype>
@@ -18,23 +18,25 @@
 #include <system_error>
 #include <vector>
 
-#include "compile.h"
-#include "api.h"
+#include "compile/compile.h"
+#include "common/api.h"
 #include "fatalerror.h"
-#include "dependencies.h"
-#include "diagnostic.h"
+#include "common/dependencies.h"
+#include "common/diagnostic.h"
 #include "pathcompat.h"
 #include "perf.h"
 #include "pulselimits.h"
-#include "qcloader.h"
+#include "mdlasm/mdlasmdoc.h"
+#include "mdlasm/mdlasmload.h"
+#include "qc/qcloader.h"
 #include "rename.h"
-#include "writer.h"
+#include "write/writer.h"
 
 #include <nlohmann/json.hpp>
 
 // Defined by CMake from TOOL_VERSION, same value the .exe version resource gets.
 static constexpr const char* kAppVersion = PULSEMODEL_VERSION;
-static constexpr const char* kScriptFormats = ".qc";
+static constexpr const char* kScriptFormats = ".qc or .mdlasm";
 
 static int Fail(const char* what, const std::string& detail) {
     pulse::diag::RecordFatal(detail);
@@ -197,7 +199,7 @@ static int RunCompile(int argc, char** argv, const ApiCall* api = nullptr) {
                 return Fail("bad option", "-modelname needs a model path");
             modelname = argv[++i];
         } else if (std::strcmp(argv[i], "-defvar") == 0) {
-            // a .pulseqc $definevariable, set from the launch line and pinned
+            // a .qc $definevariable, set from the launch line and pinned
             if (i + 2 >= argc)
                 return Fail("bad option", "-defvar needs two arguments: <name> <value>");
             defvars.emplace_back(argv[i + 1], argv[i + 2]);
@@ -298,7 +300,8 @@ static int RunCompile(int argc, char** argv, const ApiCall* api = nullptr) {
         return std::chrono::duration<double, std::milli>(b - a).count();
     };
 
-    if (!pulse::loader::IsQcScriptPath(script))
+    const bool assembly = pulse::loader::IsMdlAsmPath(script);
+    if (!assembly && !pulse::loader::IsQcScriptPath(script))
         return Fail("unsupported script", std::string(script) +
                                               ": only " + kScriptFormats + " files are supported");
 
@@ -308,8 +311,23 @@ static int RunCompile(int argc, char** argv, const ApiCall* api = nullptr) {
     input.outname = modelname;
     input.stripLods = stripLods;
     g_stage = "script load";
-    const bool loaded = pulse::loader::LoadQcScript(script, input, &err, defvars, includeDirs, fileDirs,
-                                                    api ? &api->unsaved : nullptr);
+    bool loaded;
+    if (assembly && analyze) {
+        // A model assembly is binary, so analyze only checks that it decodes.
+        pulse::dependencies::Note(script, pulse::dependencies::Kind::Script);
+        try {
+            pulse::mdlasm::LoadDocument(script);
+            loaded = true;
+        } catch (const std::exception& error) {
+            err = std::string(script) + ": " + error.what();
+            loaded = false;
+        }
+    } else if (assembly) {
+        loaded = pulse::loader::LoadMdlAsm(script, input, &err);
+    } else {
+        loaded = pulse::loader::LoadQcScript(script, input, &err, defvars, includeDirs, fileDirs,
+                                             api ? &api->unsaved : nullptr);
+    }
     if (analyze) pulse::dependencies::Print(loaded);
     if (!loaded)
         return Fail("script error", err);
@@ -441,13 +459,13 @@ int main(int argc, char** argv) {
     int rc;
     try {
         if (api) {
-            pulse::api::Begin();
+            pulse::api::Begin(nullptr, kAppVersion);
             const nlohmann::json request = pulse::api::ReadRequest();
 
             if (request.at("method") == "catalog") {
                 pulse::api::CheckMembers(request, {});
                 pulse::api::Record("capability", "{\"api\":2,\"catalog\":1,\"analyze\":1,\"compile\":1,"
-                                                 "\"files\":1,\"diagnostics\":1,\"warnings\":1,\"branches\":1,\"dependencies\":1,"
+                                                 "\"files\":1,\"mdlasm\":1,\"diagnostics\":1,\"warnings\":1,\"branches\":1,\"dependencies\":1,"
                                                  "\"rename\":1}");
                 pulse::loader::PrintCommandNames();
                 rc = 0;

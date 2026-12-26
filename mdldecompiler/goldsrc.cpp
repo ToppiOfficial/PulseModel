@@ -17,7 +17,7 @@
 #include <vector>
 
 #include "apioutput.h"
-#include "mdlfile.h"
+#include "read/mdlfile.h"
 
 namespace fs = std::filesystem;
 

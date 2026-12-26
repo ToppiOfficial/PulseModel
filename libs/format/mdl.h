@@ -86,6 +86,10 @@ inline constexpr uint8_t STUDIO_ANIM_ANIMPOS = 0x04; // mstudioanim_valueptr_t
 inline constexpr uint8_t STUDIO_ANIM_ANIMROT = 0x08; // mstudioanim_valueptr_t
 inline constexpr uint8_t STUDIO_ANIM_DELTA = 0x10;
 inline constexpr uint8_t STUDIO_ANIM_RAWROT2 = 0x20; // Quaternion64
+// Bone scale, read only by engines that support it. Animated values are (scale - 1) * 1024.
+inline constexpr uint8_t STUDIO_ANIM_RAWSCALE = 0x40;  // Vector48
+inline constexpr uint8_t STUDIO_ANIM_ANIMSCALE = 0x80; // mstudioanim_valueptr_t
+inline constexpr float STUDIO_ANIM_SCALE_STEP = 1.0f / 1024.0f;
 
 // --- per-bone frame-animation flags (STUDIO_FRAMEANIM sections) --------------
 // One byte per bone, ahead of the constant block. "CONST" values live once in
@@ -121,6 +125,7 @@ inline constexpr int32_t STUDIO_NOFORCELOOP = 0x8000;
 inline constexpr int32_t STUDIO_EVENT_CLIENT = 0x10000;
 inline constexpr int32_t STUDIO_WORLD_AND_RELATIVE = 0x20000;
 inline constexpr int32_t STUDIO_ROOTXFORM = 0x40000;
+inline constexpr int32_t STUDIO_BONESCALE = 0x200000; // some bone in the clip is scaled
 
 // motion type flags (movement / bone controllers)
 inline constexpr int32_t STUDIO_X = 0x00000001;
