@@ -309,7 +309,7 @@ bool MaterialReplaces(Load& l) {
 bool BoneDefinitions(Load& l) {
     ScriptState& c = l.c;
 
-    // A .mdlasm realigns only through Realign Bone nodes, and Always Collapse also takes a defined bone.
+    // A .mdlasm realigns only through its skeleton edits, and Always Collapse also takes a defined bone.
     c.in.realignIkChains = false;
     c.in.alwaysCollapseDefined = true;
     c.in.warnAuthoring = true;
@@ -358,20 +358,6 @@ bool BoneFlags(Load& l) {
             FindOrAddMarkup(l.c, node.bone).isBonemerge = true;
         else
             l.c.in.alwaysCollapse.push_back(node.bone);
-    }
-    return true;
-}
-
-// The Realign Bone nodes in list order, each from the result of the one before on its bone.
-bool RealignBones(Load& l) {
-    for (const md::RealignNode& node : l.d.realigns) {
-        if (!node.targetsBone()) continue;
-
-        const int line = l.Node("Realign Bone: " + Quoted(node.name.empty() ? node.bone : node.name));
-        cm::BoneRealignEdit edit = node.edit;
-        edit.line = line;
-        if (!ApplyRealignBone(l.c, line, node.bone, edit))
-            return false;
     }
     return true;
 }
@@ -598,13 +584,14 @@ bool Meshes(Load& l) {
     return true;
 }
 
-// The Bone Markup Skeleton Edits; Compile runs them on every source after the Meshes edits.
+// The Skeleton and Bone Markup Skeleton Edits; Compile runs them on every source after the Meshes edits.
 bool SourceSkeletonEdits(Load& l) {
-    for (const md::MeshEditNode* node : md::BoneMarkupSkeletonEdits(l.d)) {
+    for (const md::MeshEditNode* node : md::EverySourceEdits(l.d)) {
         if (!node->enabled) continue;
 
+        const std::string band = node->band == md::EditBand::Skeleton ? "Skeleton" : "Bone Markup";
         const auto name = node->editorName.empty() ? std::string() : " " + Quoted(node->editorName);
-        const int line = l.Node("Bone Markup: Skeleton Stack Operation" + name);
+        const int line = l.Node(band + ": Skeleton Stack Operation" + name);
         auto& edit = l.c.in.sourceSkeletonEdits.emplace_back();
         for (const auto& op : node->skeletonOperations) {
             if (!op.enabled) continue;
@@ -1658,7 +1645,6 @@ constexpr Pass kPasses[] = {
     Definition,
     MaterialDirectories,
     BoneDefinitions,
-    RealignBones,
     BoneFlags,
     BoneContents,
     Meshes,

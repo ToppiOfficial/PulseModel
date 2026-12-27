@@ -30,7 +30,7 @@ namespace limits = pulse::limits;
 
 // The only format read; Studio converts older files when it opens them and mirrors this as CompilerOldestFormat
 // (assembly.cpp).
-inline constexpr int kFormatVersion = 35;
+inline constexpr int kFormatVersion = 36;
 
 using Uid = std::uint64_t;
 
@@ -189,14 +189,19 @@ struct MeshEntry
     float importScale = 1; // scales the source before $scale
 };
 
-// A Mesh Edit or Skeleton Edit in the Meshes band instead of under one mesh. It edits every mesh listed before it in
-// MeshOrder, after that mesh's own blocks.
+// The categories an edit sits in when it is not under one mesh.
+enum class EditBand : std::uint32_t { Meshes, BoneMarkup, Skeleton };
+
+// A Mesh Edit or Skeleton Edit in a category instead of under one mesh. In the Meshes band it edits every mesh listed
+// before it in MeshOrder, after that mesh's own blocks.
 struct MeshEditNode : MeshEditBlock
 {
     bool userEnabled = true;
-    // A Skeleton Edit in the Bone Markup category: it runs on every source of the compile after the Meshes edits.
     // Follows the band the node sits in (ApplyOutline).
-    bool boneMarkup = false;
+    EditBand band = EditBand::Meshes;
+
+    // A Skeleton Edit in Bone Markup or Skeleton runs on every source of the compile after the Meshes edits.
+    bool onEverySource() const { return band != EditBand::Meshes; }
 };
 
 // One choice of a body group: the render meshes it draws (fused when several), or blank when none. An empty
@@ -279,18 +284,6 @@ struct BoneDefinition
     Uid owner = 0;
     // False for a definition Studio has no pose for; it cannot compile.
     bool poseSet = true;
-    bool userEnabled = true;
-
-    bool targetsBone() const { return enabled && !bone.empty(); }
-};
-
-// One `$realignbone` edit. The nodes apply in list order, and nothing else realigns a bone.
-struct RealignNode
-{
-    Uid uid = 0;
-    std::string name, bone;
-    bool enabled = true;
-    compile::BoneRealignEdit edit;
     bool userEnabled = true;
 
     bool targetsBone() const { return enabled && !bone.empty(); }
@@ -856,7 +849,7 @@ inline constexpr std::size_t kBandCount = kBandLast + 1;
 enum class RowType : std::uint32_t
 {
     Render, BoundingBox, ViewBox, LightingOrigin, Mesh, MeshEdit, MeshBandEdit, ModelGroup, TextureGroup, MaterialPath,
-    RetiredMaterialRename, RetiredMaterialCollapse, BoneDefinition, Realign, RetiredHierarchy, BoneContents,
+    RetiredMaterialRename, RetiredMaterialCollapse, BoneDefinition, RetiredRealign, RetiredHierarchy, BoneContents,
     Attachment, Eyeball, Eyelid, HitboxSet, Hitbox, Physics, BoneMarkup, Trigger, HitboxRename, Prefab, Lod, Folder,
     BoneFlag, SetFlex, SetBindPose, JiggleChainOptimize, MeshOperation, SkeletonOperation, ModelGroupChoice, MeshMorph,
     MeshSimplify, MaterialReplace, SoftChain
@@ -1102,7 +1095,6 @@ struct Document
     std::vector<TextureGroup> textureGroups;
     MaterialMarkup materials;
     std::vector<BoneDefinition> bones;
-    std::vector<RealignNode> realigns;
     std::vector<BoneFlagNode> boneFlags;
     std::vector<BoneContentsNode> boneContents;
     std::vector<Attachment> attachments;
@@ -1207,9 +1199,9 @@ void ApplyOutline(Document& document);
 // with each Assembly prefab's at its spot once merged (Studio meshBandOrder).
 std::vector<Uid> MeshOrder(const Document& document);
 
-// The Skeleton Edits of the Bone Markup category in Outliner order, disabled ones included (Studio
-// boneMarkupSkeletonEdits).
-std::vector<const MeshEditNode*> BoneMarkupSkeletonEdits(const Document& document);
+// The Skeleton Edits of the Skeleton category and then those of Bone Markup, in Outliner order, disabled ones included
+// (Studio everySourceEdits).
+std::vector<const MeshEditNode*> EverySourceEdits(const Document& document);
 
 } // namespace pulse::mdlasm
 

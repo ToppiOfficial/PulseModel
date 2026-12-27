@@ -314,15 +314,22 @@ std::set<Uid> ImportOutliner(Document& merged, const Document& source, const Pre
         });
     }
 
-    // Meshes band edits and Bone Markup Skeleton Edits share one list but belong to different categories.
-    const auto editsIn = [&](bool boneMarkup) {
+    // The edits of every category share one list, and a name only conflicts within its own category.
+    const auto editsIn = [&](EditBand band) {
         std::vector<MeshEditNode> edits;
         for (const auto& node : source.meshEdits)
-            if (node.boneMarkup == boneMarkup) edits.push_back(node);
+            if (node.band == band) edits.push_back(node);
         return edits;
     };
     const auto editKey = [](const MeshEditNode& node) {
-        return node.boneMarkup ? "bonemarkup:" + node.editorName : node.editorName;
+        if (node.editorName.empty()) return std::string();
+
+        switch (node.band) {
+        case EditBand::BoneMarkup: return "bonemarkup:" + node.editorName;
+        case EditBand::Skeleton: return "skeleton:" + node.editorName;
+        case EditBand::Meshes: break;
+        }
+        return node.editorName;
     };
     const auto remapBlock = [&](MeshEditBlock& block) {
         for (auto& op : block.operations) op.uid = importer.Mapped(op.uid);
@@ -336,7 +343,7 @@ std::set<Uid> ImportOutliner(Document& merged, const Document& source, const Pre
                            for (auto& morph : mesh.edit.morphParams) morph.uid = importer.Mapped(morph.uid);
                            for (auto& simplify : mesh.edit.simplifies) simplify.uid = importer.Mapped(simplify.uid);
                        });
-        importer.Nodes(merged.meshEdits, editsIn(false), editKey, remapBlock);
+        importer.Nodes(merged.meshEdits, editsIn(EditBand::Meshes), editKey, remapBlock);
     }
     if (has(PrefabScope::ModelGroups))
         importer.Nodes(merged.groups, source.groups, name, [&](ModelGroup& group) {
@@ -356,7 +363,7 @@ std::set<Uid> ImportOutliner(Document& merged, const Document& source, const Pre
         importer.Nodes(merged.bones, source.bones, [](const BoneDefinition& bone) { return bone.bone; },
                        [&](BoneDefinition& bone) { bone.owner = importer.Mapped(bone.owner); });
         AdoptNestedDefinitions(merged, source, node.uid, first);
-        importer.Nodes(merged.realigns, source.realigns, name);
+        importer.Nodes(merged.meshEdits, editsIn(EditBand::Skeleton), editKey, remapBlock);
         // The compiler takes one bind pose, so an enabled node of the merged document keeps the prefab's out.
         importer.Nodes(merged.setBindPoses, source.setBindPoses,
                        [](const SetBindPoseNode&) { return std::string("bindpose"); },
@@ -365,7 +372,7 @@ std::set<Uid> ImportOutliner(Document& merged, const Document& source, const Pre
     if (has(PrefabScope::BoneMarkup)) {
         importer.Nodes(merged.boneContents, source.boneContents, unnamed);
         importer.Nodes(merged.boneFlags, source.boneFlags, unnamed);
-        importer.Nodes(merged.meshEdits, editsIn(true), editKey, remapBlock);
+        importer.Nodes(merged.meshEdits, editsIn(EditBand::BoneMarkup), editKey, remapBlock);
     }
     if (has(PrefabScope::ProceduralBones) || has(PrefabScope::Jigglebones) || has(PrefabScope::IkData)) {
         std::vector<BoneMarkupNode> entries;
@@ -935,13 +942,15 @@ std::vector<Uid> MeshOrder(const Document& document)
     return order;
 }
 
-std::vector<const MeshEditNode*> BoneMarkupSkeletonEdits(const Document& document)
+std::vector<const MeshEditNode*> EverySourceEdits(const Document& document)
 {
     std::vector<const MeshEditNode*> edits;
-    for (const auto& row : BandRows(document, Band::BoneMarkup)) {
-        if (row.type != RowType::MeshBandEdit) continue;
+    for (const Band band : {Band::Skeleton, Band::BoneMarkup}) {
+        for (const auto& row : BandRows(document, band)) {
+            if (row.type != RowType::MeshBandEdit) continue;
 
-        if (const auto* node = document.findMeshEdit(row.uid); node && node->skeleton) edits.push_back(node);
+            if (const auto* node = document.findMeshEdit(row.uid); node && node->skeleton) edits.push_back(node);
+        }
     }
     return edits;
 }

@@ -4,18 +4,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "common/diagnostic.h"
 
 namespace pulse::compile::detail {
-
-// DotProduct of two matrix ROWS (first three components) - stock studiomdl's
-// DotProduct(boneToPose[k][0], boneToPose[k][1]) in the orthonormality check.
-static float RowDot(const matrix3x4& m, int r1, int r2) {
-    return m.m[r1][0] * m.m[r2][0] + m.m[r1][1] * m.m[r2][1] + m.m[r1][2] * m.m[r2][2];
-}
 
 static void FoldBoneEditDelta(Ctx& ctx, int t, const matrix3x4& Bold,
                        const matrix3x4& Bnew, bool ignoreAnimation) {
@@ -205,7 +200,7 @@ static bool AlignsSoftChain(const Ctx& ctx) {
 }
 
 // The bones of a Jigglebone Chain with Align Chain on take their aligned frame (softchain.h) about their own origin, from
-// the frames every other edit leaves. `placed` marks the bones a Realign Bone turned, which stay as they are.
+// the frames every other edit leaves. `placed` marks the bones a realign turned, which stay as they are.
 static void AlignSoftChains(Ctx& ctx, const std::vector<char>& placed, std::vector<matrix3x4>& boneToPose,
                             std::vector<bool>& rebuildLocal) {
     const auto frameOf = [&](const std::string& name) -> std::optional<matrix3x4> {
@@ -231,6 +226,98 @@ static void AlignSoftChains(Ctx& ctx, const std::vector<char>& placed, std::vect
     }
 }
 
+static void RealignManually(Ctx& ctx, int k, const BoneRealignEdit& edit, std::vector<matrix3x4>& boneToPose,
+                            std::vector<bool>& rebuildLocal) {
+    CompiledModel& m = *ctx.out;
+    const matrix3x4 base = m.bones[k].boneToPose;
+    const Vector3 origin = MatrixGetColumn(base, 3);
+    if (edit.hasAngles) {
+        matrix3x4 rotation;
+        pm::AngleMatrixDeg(edit.angles, rotation);
+        boneToPose[k] = edit.absolute ? rotation :
+            (edit.worldAxes ? pm::ConcatTransforms(rotation, base) :
+                              pm::ConcatTransforms(base, rotation));
+        MatrixSetColumn(origin, 3, boneToPose[k]);
+    }
+    if (edit.hasOrigin) {
+        const Vector3 offset = edit.worldAxes || edit.absolute ? edit.origin :
+                               pm::VectorRotate(edit.origin, base);
+        MatrixSetColumn(edit.absolute ? offset :
+                        Vector3{origin.x + offset.x, origin.y + offset.y, origin.z + offset.z},
+                        3, boneToPose[k]);
+    }
+
+    FoldBoneEditDelta(ctx, k, base, boneToPose[k], edit.ignoreAnimation);
+    rebuildLocal[k] = true;
+    if (!edit.affectChildren) return;
+
+    const std::vector<int> children = CollectBoneDescendants(m, k);
+    CarryBoneEditToDescendants(ctx, children, base, boneToPose[k], edit.ignoreAnimation);
+    for (int child : children) {
+        boneToPose[child] = m.bones[child].boneToPose;
+        rebuildLocal[child] = true;
+    }
+}
+
+static std::string QuotedList(const std::vector<std::string>& names) {
+    constexpr size_t kShown = 5;
+    std::string text;
+    for (size_t i = 0; i < names.size() && i < kShown; ++i)
+        text += (i ? ", \"" : "\"") + names[i] + "\"";
+    if (names.size() > kShown)
+        text += " and " + std::to_string(names.size() - kShown) + " more";
+    return text;
+}
+
+// The realign steps the source edits left for the finished skeleton, in step order and parents first within a step.
+// `placed` marks every bone they turn.
+static bool RunFinishedRealigns(Ctx& ctx, std::vector<matrix3x4>& boneToPose, std::vector<bool>& rebuildLocal,
+                                std::vector<char>& placed, std::string* err) {
+    CompiledModel& m = *ctx.out;
+    std::vector<int> onlyChild(m.bones.size(), -1), children(m.bones.size(), 0);
+    for (size_t k = 0; k < m.bones.size(); k++)
+        if (m.bones[k].parent >= 0 && ++children[m.bones[k].parent] == 1)
+            onlyChild[m.bones[k].parent] = static_cast<int>(k);
+
+    for (const FinishedRealign& step : ctx.finishedRealigns) {
+        std::set<int> bones;
+        for (const std::string& name : step.bones)
+            if (const int k = FindGlobalBone(m, name); k >= 0) bones.insert(k);
+        if (bones.empty()) {
+            pulse::diag::WarnAt({}, step.label + ": realign bone: " + QuotedList(step.bones) +
+                                    (step.bones.size() == 1 ? " is" : " are") + " not in the model, skipped");
+            continue;
+        }
+
+        std::vector<std::string> unaligned;
+        for (const int k : bones) {
+            if (!step.automatic) {
+                RealignManually(ctx, k, step.edit, boneToPose, rebuildLocal);
+                placed[k] = 1;
+                continue;
+            }
+            if (children[k] != 1) {
+                unaligned.push_back(m.bones[k].name);
+                continue;
+            }
+
+            const Vector3 child = MatrixGetColumn(boneToPose[onlyChild[k]], 3);
+            if (!src::AimsAtChild(boneToPose[k], child) && !src::TurnToChild(boneToPose[k], child)) {
+                if (err) *err = step.label + ": error with realigning bone " + m.bones[k].name;
+                return false;
+            }
+            FoldBoneEditDelta(ctx, k, m.bones[k].boneToPose, boneToPose[k], step.edit.ignoreAnimation);
+            rebuildLocal[k] = true;
+            placed[k] = 1;
+        }
+        if (!unaligned.empty())
+            pulse::diag::WarnAt({}, step.label + ": auto realign: " + QuotedList(unaligned) +
+                                    (unaligned.size() == 1 ? " does" : " do") +
+                                    " not have exactly one child, skipped");
+    }
+    return true;
+}
+
 // Align selected axes, preserve bind-pose compensation, then rebuild locals.
 // Unselected pre-aligned bones retain their supplied realignment transforms.
 bool RealignBones(Ctx& ctx, std::string* err) {
@@ -243,7 +330,7 @@ bool RealignBones(Ctx& ctx, std::string* err) {
     std::vector<bool> manual(numbones, false);
     std::vector<bool> rebuildLocal(numbones, false);
     const bool alignsChain = AlignsSoftChain(ctx);
-    bool hasRealign = alignsChain;
+    bool hasRealign = alignsChain || !ctx.finishedRealigns.empty();
 
     for (const BoneMarkup& bm : ctx.in->bonemarkups) {
         if (!bm.noRealign && bm.realigns.empty()) continue;
@@ -329,38 +416,9 @@ bool RealignBones(Ctx& ctx, std::string* err) {
             continue;
         }
 
-        // FoldBoneEditDelta updates boneToPose, so each edit starts from the last.
-        for (const BoneRealignEdit& edit : *edits[k]) {
-            const matrix3x4 base = m.bones[k].boneToPose;
-            const Vector3 origin = MatrixGetColumn(base, 3);
-            if (edit.hasAngles) {
-                matrix3x4 rotation;
-                pm::AngleMatrixDeg(edit.angles, rotation);
-                boneToPose[k] = edit.absolute ? rotation :
-                    (edit.worldAxes ? pm::ConcatTransforms(rotation, base) :
-                                      pm::ConcatTransforms(base, rotation));
-                MatrixSetColumn(origin, 3, boneToPose[k]);
-            }
-            if (edit.hasOrigin) {
-                const Vector3 offset = edit.worldAxes || edit.absolute ? edit.origin :
-                                       pm::VectorRotate(edit.origin, base);
-                MatrixSetColumn(edit.absolute ? offset :
-                                Vector3{origin.x + offset.x, origin.y + offset.y, origin.z + offset.z},
-                                3, boneToPose[k]);
-            }
-
-            FoldBoneEditDelta(ctx, static_cast<int>(k), base, boneToPose[k], edit.ignoreAnimation);
-            rebuildLocal[k] = true;
-
-            if (edit.affectChildren) {
-                const std::vector<int> children = CollectBoneDescendants(m, static_cast<int>(k));
-                CarryBoneEditToDescendants(ctx, children, base, boneToPose[k], edit.ignoreAnimation);
-                for (int child : children) {
-                    boneToPose[child] = m.bones[child].boneToPose;
-                    rebuildLocal[child] = true;
-                }
-            }
-        }
+        // Each edit starts from the pose the last one left.
+        for (const BoneRealignEdit& edit : *edits[k])
+            RealignManually(ctx, static_cast<int>(k), edit, boneToPose, rebuildLocal);
     }
 
     // look for bones that aren't on a primary X axis
@@ -375,51 +433,10 @@ bool RealignBones(Ctx& ctx, std::string* err) {
 
             // check to see that it's on positive X
             if (d - childPosition.x > 0.01) {
-                // calc X axis
-                Vector3 v2 = MatrixGetColumn(boneToPose[cb], 3);
-                Vector3 v3 = MatrixGetColumn(boneToPose[k], 3);
-                Vector3 forward{v2.x - v3.x, v2.y - v3.y, v2.z - v3.z};
-                pm::VectorNormalize(forward);
-
-                // align the new Z axis to the most perpendicular existing axis
-                Vector3 forward2 = MatrixGetColumn(boneToPose[k], 0);
-                Vector3 left2 = MatrixGetColumn(boneToPose[k], 1);
-                Vector3 up2 = MatrixGetColumn(boneToPose[k], 2);
-                float d1 = fabsf(DotProduct(forward, forward2));
-                float d2 = fabsf(DotProduct(forward, left2));
-                float d3 = fabsf(DotProduct(forward, up2));
-                Vector3 up;
-                if (d1 <= d2 && d1 <= d3) {
-                    up = CrossProduct(forward, forward2);
-                    pm::VectorNormalize(up);
-                } else if (d2 <= d1 && d2 <= d3) {
-                    up = CrossProduct(forward, left2);
-                    pm::VectorNormalize(up);
-                } else {
-                    up = CrossProduct(forward, up2);
-                    pm::VectorNormalize(up);
-                }
-                Vector3 left = CrossProduct(up, forward);
-
-                // setup matrix
-                MatrixSetColumn(forward, 0, boneToPose[k]);
-                MatrixSetColumn(left, 1, boneToPose[k]);
-                MatrixSetColumn(up, 2, boneToPose[k]);
-
-                // the new axes, and the matrix rows built from them, must each be mutually perpendicular
-                const Vector3 axes[3] = {forward, left, up};
-                d = 0.0f;
-                for (int a = 0; a < 3; ++a) {
-                    const int next = (a + 1) % 3;
-                    d += fabsf(DotProduct(axes[a], axes[next]));
-                    d += fabsf(RowDot(boneToPose[k], a, next));
-                }
-                if (d > 0.0001f) {
+                if (!src::TurnToChild(boneToPose[k], MatrixGetColumn(boneToPose[cb], 3))) {
                     if (err) *err = "error with realigning bone " + m.bones[k].name;
                     return false;
                 }
-
-                MatrixSetColumn(v3, 3, boneToPose[k]);
             }
         }
     }
@@ -433,12 +450,15 @@ bool RealignBones(Ctx& ctx, std::string* err) {
                               edits[k]->back().ignoreAnimation);
             rebuildLocal[k] = true;
         }
-        if (alignsChain) {
-            std::vector<char> placed(numbones, 0);
-            for (size_t k = 0; k < numbones; k++)
-                placed[k] = edits[k] != nullptr;
+        std::vector<char> placed(numbones, 0);
+        for (size_t k = 0; k < numbones; k++)
+            placed[k] = edits[k] != nullptr;
+        for (const std::string& name : ctx.realignedInSources)
+            if (const int k = FindGlobalBone(m, name); k >= 0) placed[k] = 1;
+        if (!RunFinishedRealigns(ctx, boneToPose, rebuildLocal, placed, err))
+            return false;
+        if (alignsChain)
             AlignSoftChains(ctx, placed, boneToPose, rebuildLocal);
-        }
         for (size_t k = 0; k < numbones; k++)
             if (m.bones[k].parent >= 0 && rebuildLocal[m.bones[k].parent])
                 rebuildLocal[k] = true;

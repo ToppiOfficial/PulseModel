@@ -186,7 +186,6 @@ void ApplyOutline(Document& document)
     Reorder(document.materials.directories, order, RowType::MaterialPath);
     Reorder(document.materials.replaces, order, RowType::MaterialReplace);
     Reorder(document.bones, order, RowType::BoneDefinition);
-    Reorder(document.realigns, order, RowType::Realign);
     Reorder(document.setBindPoses, order, RowType::SetBindPose);
     Reorder(document.boneContents, order, RowType::BoneContents);
     Reorder(document.boneFlags, order, RowType::BoneFlag);
@@ -225,7 +224,6 @@ void ApplyOutline(Document& document)
     follow(document.materials.replaces, RowType::MaterialReplace);
     follow(document.lods, RowType::Lod);
     follow(document.bones, RowType::BoneDefinition);
-    follow(document.realigns, RowType::Realign);
     follow(document.setBindPoses, RowType::SetBindPose);
     follow(document.boneContents, RowType::BoneContents);
     follow(document.boneFlags, RowType::BoneFlag);
@@ -261,8 +259,14 @@ void ApplyOutline(Document& document)
         const bool nested = place && place->owner && place->owner->type == RowType::BoneDefinition;
         bone.owner = nested ? place->owner->uid : 0;
     }
-    for (auto& node : document.meshEdits)
-        if (const auto* place = placeOf(RowType::MeshBandEdit, node.uid)) node.boneMarkup = place->band == Band::BoneMarkup;
+    for (auto& node : document.meshEdits) {
+        const auto* place = placeOf(RowType::MeshBandEdit, node.uid);
+        if (!place) continue;
+
+        node.band = place->band == Band::BoneMarkup ? EditBand::BoneMarkup
+            : place->band == Band::Skeleton ? EditBand::Skeleton
+                                            : EditBand::Meshes;
+    }
     for (auto& node : document.prefabs) {
         if (node.kind != PrefabKind::Assembly) continue;
 

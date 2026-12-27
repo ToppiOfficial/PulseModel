@@ -719,7 +719,7 @@ static std::string JiggleChainReferenceProblem(const Ctx& ctx, const src::Jiggle
         if (removed(bone.parent)) return problem("bone definition \"" + bone.name + "\"", bone.parent);
     }
     for (const BoneMarkup& markup : in.bonemarkups)
-        if (removed(markup.name)) return problem("a bone flag or realign", markup.name);
+        if (removed(markup.name)) return problem("a bone flag", markup.name);
     for (const std::string& bone : in.alwaysCollapse)
         if (removed(bone)) return problem("an always collapse flag", bone);
     for (const auto& [bone, contents] : in.jointContents)

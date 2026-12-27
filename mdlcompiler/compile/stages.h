@@ -5,6 +5,7 @@
 #define PULSEMODEL_STAGES_H
 
 #include <cmath>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -115,11 +116,22 @@ struct BoneEditState {
     std::vector<char> hasOrigSrcRealign;
 };
 
+// A Realign Bone step of the edits on every source that runs on the finished skeleton (.mdlasm): it aligns to the only
+// child, clips ignore it, or its bone comes from a definition instead of a mesh.
+struct FinishedRealign {
+    std::vector<std::string> bones;
+    BoneRealignEdit edit;
+    bool automatic = false; // only the edit's ignoreAnimation counts
+    std::string label;
+};
+
 struct Ctx {
     CompileInput* in = nullptr;
     CompiledModel* out = nullptr;
     RadianEuler defaultRotation; // (0,0,pi/2) or (pi/2,0,pi/2) for Y-up
     BoneEditState boneEdits;
+    std::vector<FinishedRealign> finishedRealigns; // in step order
+    std::set<std::string> realignedInSources;      // lowercase names of the bones other realign steps turned
     int rootIndex = 0;           // $root, resolved in ProcessAnimations
     // running mean of |z| over the eyeballs, in scaled model space, for
     // $eyeposition autoheight - collected in SetupEyeballs before org goes

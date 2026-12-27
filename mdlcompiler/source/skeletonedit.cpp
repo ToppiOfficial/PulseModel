@@ -25,6 +25,11 @@ int FindBone(const Source& src, const std::string& name) {
     return -1;
 }
 
+std::string Lowered(std::string name) {
+    std::transform(name.begin(), name.end(), name.begin(), ::tolower);
+    return name;
+}
+
 bool ContainsText(std::string hay, std::string needle) {
     std::transform(hay.begin(), hay.end(), hay.begin(), ::tolower);
     std::transform(needle.begin(), needle.end(), needle.begin(), ::tolower);
@@ -489,9 +494,8 @@ std::vector<int> ReorderBones(Source& src, const std::vector<int>& order) {
     return remap;
 }
 
-// Rigid move of `bone` (and its subtree with affectChildren) to a new global pose.
-void RealignOne(Source& src, int bone, const EditSkeletonOperation& op) {
-    const pm::matrix3x4 base = src.boneToPose[bone];
+// The global pose a manual realign gives a bone.
+pm::matrix3x4 RealignedPose(const pm::matrix3x4& base, const EditSkeletonOperation& op) {
     const Vector3 origin = Translation(base);
     pm::matrix3x4 next = base;
 
@@ -508,26 +512,112 @@ void RealignOne(Source& src, int bone, const EditSkeletonOperation& op) {
         SetTranslation(next, op.absolute ? offset
                                          : Vector3{origin.x + offset.x, origin.y + offset.y, origin.z + offset.z});
     }
+    return next;
+}
 
-    const pm::matrix3x4 carry = pm::ConcatTransforms(next, pm::MatrixInvert(base));
-    std::vector<char> inSet = op.affectChildren ? SubtreeOf(src, bone) : std::vector<char>(src.numbones, 0);
-    inSet[bone] = 1;
+// The rigid move of a bone, and of its subtree with affectChildren.
+struct RealignMove {
+    std::vector<char> inSet;
+    std::vector<pm::matrix3x4> pose;
+    pm::matrix3x4 carry;
+};
 
-    std::vector<pm::matrix3x4> pose = src.boneToPose;
-    pose[bone] = next;
+RealignMove PlanRealign(const Source& src, int bone, const EditSkeletonOperation& op) {
+    const pm::matrix3x4 base = src.boneToPose[bone];
+    RealignMove move;
+    move.pose = src.boneToPose;
+    move.pose[bone] = RealignedPose(base, op);
+    move.carry = pm::ConcatTransforms(move.pose[bone], pm::MatrixInvert(base));
+
+    move.inSet = op.affectChildren ? SubtreeOf(src, bone) : std::vector<char>(src.numbones, 0);
+    move.inSet[bone] = 1;
     for (int i = bone + 1; i < src.numbones; ++i)
-        if (inSet[i])
-            pose[i] = pm::ConcatTransforms(carry, src.boneToPose[i]);
+        if (move.inSet[i])
+            move.pose[i] = pm::ConcatTransforms(move.carry, src.boneToPose[i]);
+    return move;
+}
 
-    RebindBones(src, pose, inSet);
+void CarryVertices(Source& src, const RealignMove& move) {
+    VertexMap f;
+    f.point = [&](const Vector3& v) { return pm::VectorTransform(v, move.carry); };
+    f.normal = f.tangent = f.deltaPos = f.deltaNormal =
+        [&](const Vector3& v) { return pm::VectorRotate(v, move.carry); };
+    DeformBySet(src, move.inSet, f);
+}
 
-    if (op.affectMeshes) {
-        VertexMap f;
-        f.point = [&](const Vector3& v) { return pm::VectorTransform(v, carry); };
-        f.normal = f.tangent = f.deltaPos = f.deltaNormal =
-            [&](const Vector3& v) { return pm::VectorRotate(v, carry); };
-        DeformBySet(src, inSet, f);
+void RealignOne(Source& src, int bone, const EditSkeletonOperation& op) {
+    const RealignMove move = PlanRealign(src, bone, op);
+    RebindBones(src, move.pose, move.inSet);
+    if (op.affectMeshes)
+        CarryVertices(src, move);
+}
+
+// The vertices of realigns that wait for the finished skeleton move now, as the bones will later.
+void CarryWaitingVertices(Source& src, const std::vector<char>& waiting, const EditSkeletonOperation& op) {
+    if (src.vertex.empty())
+        return;
+
+    const std::vector<pm::matrix3x4> rest = src.boneToPose;
+    for (int i = 0; i < src.numbones; ++i) {
+        if (!waiting[i])
+            continue;
+        const RealignMove move = PlanRealign(src, i, op);
+        CarryVertices(src, move);
+        src.boneToPose = move.pose;
     }
+    src.boneToPose = rest;
+}
+
+int OnlyChild(const Source& src, int bone) {
+    int child = -1;
+    for (int i = 0; i < src.numbones; ++i) {
+        if (src.localBone[i].parent != bone)
+            continue;
+        if (child >= 0)
+            return -1;
+        child = i;
+    }
+    return child;
+}
+
+// Aims the selected bones at their only child and returns the names of those without exactly one.
+std::vector<std::string> AutoRealign(Source& src, const std::vector<char>& selection) {
+    std::vector<pm::matrix3x4> pose = src.boneToPose;
+    std::vector<char> turned(src.numbones, 0);
+    std::vector<std::string> skipped;
+    for (int i = 0; i < src.numbones; ++i) {
+        if (!selection[i])
+            continue;
+
+        const int child = OnlyChild(src, i);
+        const bool aims = child >= 0 && AimsAtChild(pose[i], Translation(pose[child]));
+        if (child < 0 || (!aims && !TurnToChild(pose[i], Translation(pose[child])))) {
+            pose[i] = src.boneToPose[i];
+            skipped.push_back(src.localBone[i].name);
+            continue;
+        }
+        turned[i] = 1;
+    }
+    RebindBones(src, pose, turned);
+    return skipped;
+}
+
+// Reports what a realign step picked, and splits off the bones that wait for the finished skeleton.
+std::vector<char> WaitingBones(const Source& src, const std::vector<char>& selection, const EditSkeletonOperation& op,
+                               std::size_t step, EverySourceEdit& everySource) {
+    const bool waits = op.autoRealign || op.ignoreAnimation;
+    std::vector<char> waiting(src.numbones, 0);
+    RealignStep& report = everySource.realigns.emplace_back();
+    report.operation = step;
+
+    for (int i = 0; i < src.numbones; ++i) {
+        std::string key = Lowered(src.localBone[i].name);
+        waiting[i] = selection[i] && (waits || everySource.waiting.count(key) != 0);
+        if (waiting[i])
+            everySource.waiting.insert(std::move(key));
+        report.bones.push_back({src.localBone[i].name, selection[i] != 0, waiting[i] != 0});
+    }
+    return waiting;
 }
 
 // Scale about the bone's origin along its own axes; normals take the inverse scale.
@@ -600,7 +690,150 @@ bool TargetMissing(const Source& src, const EditSkeletonOperation& op) {
     }
 }
 
+float Dot(const Vector3& a, const Vector3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+Vector3 Cross(const Vector3& a, const Vector3& b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+
+Vector3 Axis(const pm::matrix3x4& m, int column) { return {m.m[0][column], m.m[1][column], m.m[2][column]}; }
+
+void SetAxis(pm::matrix3x4& m, int column, const Vector3& v) {
+    m.m[0][column] = v.x;
+    m.m[1][column] = v.y;
+    m.m[2][column] = v.z;
+}
+
 } // namespace
+
+void DefinedBones::AddSource(const Source& source, bool mesh) {
+    if (definitions_.empty() || !HasPose(source))
+        return;
+
+    for (int i = 0; i < source.numbones; ++i) {
+        const std::string name = Lowered(source.localBone[i].name);
+        if (mesh)
+            meshBones_.insert(name);
+
+        const auto [bone, isNew] = sourceBones_.try_emplace(name);
+        if (!isNew)
+            continue;
+
+        const int parent = source.localBone[i].parent;
+        bone->second.local = source.boneToPose[i];
+        if (parent < 0)
+            continue;
+        bone->second.parent = source.localBone[parent].name;
+        bone->second.local = pm::ConcatTransforms(pm::MatrixInvert(source.boneToPose[parent]), source.boneToPose[i]);
+    }
+}
+
+std::set<std::string> DefinedBones::OwnPoses() const {
+    std::set<std::string> names;
+    for (const DefinedBone& bone : definitions_) {
+        std::string name = Lowered(bone.name);
+        if (!bone.unlocked || !meshBones_.count(name))
+            names.insert(std::move(name));
+    }
+    return names;
+}
+
+Source DefinedBones::Skeleton() const {
+    Source skeleton;
+    std::set<std::string> visited; // definitions can name each other as parents
+
+    const std::function<int(const std::string&)> add = [&](const std::string& name) {
+        const int known = FindBone(skeleton, name);
+        const std::string key = Lowered(name);
+        if (known >= 0 || name.empty() || !visited.insert(key).second)
+            return known;
+
+        SourceBone found;
+        const auto defined = std::find_if(definitions_.begin(), definitions_.end(), [&](const DefinedBone& bone) {
+            return Lowered(bone.name) == key;
+        });
+        if (defined != definitions_.end())
+            found = {defined->parent, defined->local};
+        else if (const auto bone = sourceBones_.find(key); bone != sourceBones_.end())
+            found = bone->second;
+
+        const int parent = add(found.parent);
+        LocalBone bone;
+        bone.name = name;
+        bone.parent = parent;
+        skeleton.localBone.push_back(std::move(bone));
+        skeleton.boneToPose.push_back(
+            parent < 0 ? found.local : pm::ConcatTransforms(skeleton.boneToPose[parent], found.local));
+        return skeleton.numbones++;
+    };
+    for (const DefinedBone& bone : definitions_)
+        add(bone.name);
+    return skeleton;
+}
+
+void RealignPicks::Add(const RealignStep& step, Tier tier) {
+    for (const RealignedBone& bone : step.bones) {
+        const auto [found, isNew] = bones_.try_emplace(Lowered(bone.name), Pick{bone, tier});
+        if (isNew)
+            continue;
+
+        Pick& pick = found->second;
+        if (tier < pick.tier)
+            pick = {bone, tier};
+        else if (tier == pick.tier)
+            pick.bone.selected = pick.bone.selected && bone.selected;
+    }
+}
+
+std::vector<std::string> RealignPicks::Waiting() const {
+    std::vector<std::string> names;
+    for (const auto& [key, pick] : bones_)
+        if (pick.bone.selected && pick.bone.waits)
+            names.push_back(pick.bone.name);
+    return names;
+}
+
+void RealignPicks::AddTurned(std::set<std::string>& names) const {
+    for (const auto& [key, pick] : bones_)
+        if (pick.bone.selected && !pick.bone.waits)
+            names.insert(key);
+}
+
+bool AimsAtChild(const pm::matrix3x4& pose, const Vector3& child) {
+    const Vector3 local = pm::VectorITransform(child, pose);
+    const float length = sqrtf(local.x * local.x + local.y * local.y + local.z * local.z);
+    return length - local.x <= 0.01;
+}
+
+bool TurnToChild(pm::matrix3x4& pose, const Vector3& child) {
+    const Vector3 origin = Translation(pose);
+    Vector3 forward{child.x - origin.x, child.y - origin.y, child.z - origin.z};
+    pm::VectorNormalize(forward);
+
+    // the new Z comes from the most perpendicular existing axis
+    int nearest = 0;
+    for (int axis = 1; axis < 3; ++axis)
+        if (fabsf(Dot(forward, Axis(pose, axis))) < fabsf(Dot(forward, Axis(pose, nearest))))
+            nearest = axis;
+    Vector3 up = Cross(forward, Axis(pose, nearest));
+    pm::VectorNormalize(up);
+    const Vector3 left = Cross(up, forward);
+
+    SetAxis(pose, 0, forward);
+    SetAxis(pose, 1, left);
+    SetAxis(pose, 2, up);
+
+    // the new axes, and the matrix rows built from them, must each be mutually perpendicular
+    const Vector3 axes[3] = {forward, left, up};
+    float error = 0.0f;
+    for (int a = 0; a < 3; ++a) {
+        const int next = (a + 1) % 3;
+        const auto& m = pose.m;
+        error += fabsf(Dot(axes[a], axes[next]));
+        error += fabsf(m[a][0] * m[next][0] + m[a][1] * m[next][1] + m[a][2] * m[next][2]);
+    }
+    return error <= 0.0001f;
+}
 
 std::string EditSkeletonMissWarning(const EditSkeletonOperation& op) {
     if (const char* selector = SelectorName(op)) return std::string("$skeletonedit: ") + selector + ": no bones matched";
@@ -617,15 +850,18 @@ std::string EditSkeletonMissWarning(const EditSkeletonOperation& op) {
     case SkeletonOperation::CreateBone:
         return op.parent.empty() ? std::string()
                                  : "$skeletonedit: $createbone: no edited mesh has parent bone \"" + op.parent + "\"";
+    case SkeletonOperation::RealignBone:
+        return op.autoRealign ? "$skeletonedit: auto realign: no selected bone has exactly one child" : std::string();
     default:
         return {};
     }
 }
 
 bool ApplyEditSkeleton(Source& src, const std::vector<EditSkeletonOperation>& operations,
-                       std::string* err, int* errorLine, std::vector<char>* reached) {
+                       std::string* err, int* errorLine, std::vector<char>* reached, EverySourceEdit* everySource) {
     std::vector<char> selection(src.numbones, 0);
     if (reached) reached->resize(operations.size());
+    if (everySource) everySource->realigns.clear();
 
     for (std::size_t step = 0; step < operations.size(); ++step) {
         const EditSkeletonOperation& op = operations[step];
@@ -662,7 +898,9 @@ bool ApplyEditSkeleton(Source& src, const std::vector<EditSkeletonOperation>& op
                 if (op.kind == SkeletonOperation::MergeTo) selection.assign(src.numbones, 0);
                 continue;
             }
-            if (!SelectorName(op)) (*reached)[step] = 1;
+            // An auto realign on one of many meshes is reached once it turns a bone.
+            const bool aims = op.kind == SkeletonOperation::RealignBone && op.autoRealign && !everySource;
+            if (!SelectorName(op) && !aims) (*reached)[step] = 1;
         }
 
         using Kind = SkeletonOperation;
@@ -711,8 +949,32 @@ bool ApplyEditSkeleton(Source& src, const std::vector<EditSkeletonOperation>& op
         } else if (op.kind == Kind::RealignBone) {
             if (!HasPose(src))
                 return fail("$realignbone: the source has no bind pose");
+
+            if (op.autoRealign && !everySource) {
+                const std::vector<std::string> skipped = AutoRealign(src, selection);
+                if (reached) {
+                    const auto picked = std::count(selection.begin(), selection.end(), 1);
+                    if (picked > static_cast<std::ptrdiff_t>(skipped.size())) (*reached)[step] = 1;
+                } else if (!op.ignoreSelectWarn) {
+                    pulse::diag::Location at = pulse::diag::Current();
+                    at.line = op.line;
+                    for (const std::string& name : skipped)
+                        pulse::diag::WarnAtf(at, "$skeletonedit: auto realign: bone \"%s\" does not have exactly one child",
+                                             name.c_str());
+                }
+                continue;
+            }
+
+            std::vector<char> now = selection;
+            if (everySource) {
+                const std::vector<char> waiting = WaitingBones(src, selection, op, step, *everySource);
+                for (int i = 0; i < src.numbones; ++i)
+                    if (waiting[i]) now[i] = 0;
+                if (op.affectMeshes && !op.autoRealign)
+                    CarryWaitingVertices(src, waiting, op);
+            }
             for (int i = 0; i < src.numbones; ++i)
-                if (selection[i])
+                if (now[i])
                     RealignOne(src, i, op);
         } else if (op.kind == Kind::CollapseBone || op.kind == Kind::MergeToParent) {
             const bool merge = op.kind == Kind::MergeToParent;

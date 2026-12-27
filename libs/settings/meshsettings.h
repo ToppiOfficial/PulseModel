@@ -115,6 +115,8 @@ struct EditSkeletonOperation {
     float smoothness = 0.6f;          // splits: 0 = hard cut, 1 = full blend
     bool hasOrigin = false, hasAngles = false, worldAxes = false, absolute = false;
     bool affectChildren = false, affectMeshes = false;
+    bool autoRealign = false;    // realign: aim X at the only child instead of using origin and angles
+    bool ignoreAnimation = false; // realign: clips keep the old frame; only for an edit on every source
     bool keepParents = false;    // $selectunskinnedbones
     bool selectNew = false;      // $createbone
     bool centerize = false;      // merge to: move the target's origin between it and the merged bones

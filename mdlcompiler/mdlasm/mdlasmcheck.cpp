@@ -165,9 +165,6 @@ void BoneNodes(const Document& d) {
         else if (!flagged.emplace(Lowered(node.bone), node.kind).second) Warn(Label(kind, node.bone), "another node already marks this bone");
     }
 
-    for (const RealignNode& node : d.realigns)
-        if (node.enabled && node.bone.empty()) Warn(Label("Realign Bone", node.name), "no bone chosen, skipped");
-
     std::map<std::string, Uid> lastContents;
     for (const BoneContentsNode& node : d.boneContents)
         if (node.targetsBone()) lastContents[Lowered(node.bone)] = node.uid;

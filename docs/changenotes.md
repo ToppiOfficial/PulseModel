@@ -1,10 +1,7 @@
-## mdlcompiler (1.99.0 -> 1.100.3)
+## mdlcompiler (1.100.3 -> 1.101.0)
 
-- `.mdlasm`: a Twist trigger of a procedural bone can twist its helpers on another axis than its driver. Needs PulseStudio 45.35.0.
-- `.mdlasm` files use format 35. Open and save older ones in PulseStudio before compiling.
-- Faster compiles with the same output, most of all for models with LODs and for `.mdlasm` files with many Bone Markup skeleton edits.
-- Removed the warnings about aim-at bones that may flick or point opposite their aim axis. They did not catch models that really have the problem.
-- `.mdlasm`: warnings for input the compiler skips, ignores or changes, such as nodes with no bone, file or morph chosen, repeated nodes, names that are too long and animation nodes that are not connected.
-- `.mdlasm`: a warning when a drawn vertex has no bone to take its weight, in any LOD.
-- `.mdlasm`: a Compress with a frame skip below 1 is an error. The compile did not finish before.
-- A warning when `$scale` is 0 or less.
+- `.mdlasm`: a Realign bone step can align a bone to its only child, and one in Skeleton or Bone Markup can leave animations as they are. Needs PulseStudio 46.9.0.
+- `.mdlasm`: Skeleton Stack Operations also work in the Skeleton category. They replace the Realign Bone node.
+- `.mdlasm`: a Realign bone step now also reaches bones that only a Bone Definition adds.
+- `.mdlasm`: all unnamed Bone Markup Skeleton Stack Operations of a prefab are imported. Only the first one was before.
+- `.mdlasm` files use format 36. Open and save older ones in PulseStudio before compiling.

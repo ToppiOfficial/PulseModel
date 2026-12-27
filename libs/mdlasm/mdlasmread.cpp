@@ -232,6 +232,8 @@ source::EditSkeletonOperation readSkeletonOperation(core::BinaryReader& in)
     for (auto i = in.count(8); i; --i) op.targets.push_back(in.text());
     op.smoothness = in.read<float>();
     op.centerize = in.read<bool>();
+    op.autoRealign = in.read<bool>();
+    op.ignoreAnimation = in.read<bool>();
     return op;
 }
 
@@ -442,32 +444,6 @@ BoneContentsNode readBoneContents(core::BinaryReader& in)
     node.enabled = in.read<bool>();
     node.bone = in.text();
     node.contents = in.read<std::int32_t>();
-    return node;
-}
-
-RealignNode readRealign(core::BinaryReader& in)
-{
-    RealignNode node;
-    node.uid = in.read<Uid>();
-    if (!node.uid) throw std::runtime_error("Invalid realign id.");
-
-    node.name = in.text();
-    node.enabled = in.read<bool>();
-    node.bone = in.text();
-
-    auto& edit = node.edit;
-    edit.hasOrigin = in.read<bool>();
-    edit.hasAngles = in.read<bool>();
-    edit.origin = readVector(in);
-    edit.angles = readVector(in);
-    edit.worldAxes = in.read<bool>();
-    edit.absolute = in.read<bool>();
-    edit.affectChildren = in.read<bool>();
-    edit.ignoreAnimation = in.read<bool>();
-
-    for (const auto& v : {edit.origin, edit.angles})
-        if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z))
-            throw std::runtime_error("Invalid realign transform.");
     return node;
 }
 
@@ -1608,7 +1584,6 @@ private:
         case RowType::MaterialPath: return push(d.materials.directories, type, readMaterialPath(in));
         case RowType::MaterialReplace: return push(d.materials.replaces, type, readMaterialReplace(in));
         case RowType::BoneDefinition: return push(d.bones, type, readBoneDefinition(in));
-        case RowType::Realign: return push(d.realigns, type, readRealign(in));
         case RowType::SetBindPose: return push(d.setBindPoses, type, readSetBindPose(in));
         case RowType::BoneContents: return push(d.boneContents, type, readBoneContents(in));
         case RowType::BoneFlag: return push(d.boneFlags, type, readBoneFlag(in));
@@ -1653,6 +1628,7 @@ private:
         }
         case RowType::RetiredMaterialRename:
         case RowType::RetiredMaterialCollapse:
+        case RowType::RetiredRealign:
         case RowType::RetiredHierarchy: break;
         }
         throw std::runtime_error("Invalid Outliner row.");
@@ -1684,14 +1660,14 @@ bool BelongsIn(const Document& document, const RowRef& row, Band band)
     case RowType::Mesh: return band == Band::Meshes;
     case RowType::MeshBandEdit: {
         const auto* node = document.findMeshEdit(row.uid);
-        return band == Band::Meshes || (band == Band::BoneMarkup && node && node->skeleton);
+        return band == Band::Meshes
+            || ((band == Band::BoneMarkup || band == Band::Skeleton) && node && node->skeleton);
     }
     case RowType::ModelGroup: return band == Band::ModelGroups;
     case RowType::TextureGroup: return band == Band::TextureGroups;
     case RowType::MaterialPath:
     case RowType::MaterialReplace: return band == Band::MaterialMarkup;
     case RowType::BoneDefinition:
-    case RowType::Realign:
     case RowType::SetBindPose: return band == Band::Skeleton;
     case RowType::BoneContents:
     case RowType::BoneFlag: return band == Band::BoneMarkup;
@@ -1922,7 +1898,6 @@ Document readDocument(core::ChunkReader& reader)
     keepOwnSwitch(document.materials.replaces);
     keepOwnSwitch(document.lods);
     keepOwnSwitch(document.bones);
-    keepOwnSwitch(document.realigns);
     keepOwnSwitch(document.setBindPoses);
     keepOwnSwitch(document.boneContents);
     keepOwnSwitch(document.boneFlags);

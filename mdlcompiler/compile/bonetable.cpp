@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -617,10 +618,26 @@ static bool EnforceHierarchy(Ctx& ctx, std::string* err) {
     return true;
 }
 
+static BoneRealignEdit FinishedEdit(const src::EditSkeletonOperation& op) {
+    BoneRealignEdit edit;
+    edit.ignoreAnimation = op.ignoreAnimation;
+    edit.line = op.line;
+    edit.origin = op.origin;
+    edit.angles = op.angles;
+    edit.hasOrigin = op.hasOrigin;
+    edit.hasAngles = op.hasAngles;
+    edit.worldAxes = op.worldAxes;
+    edit.absolute = op.absolute;
+    edit.affectChildren = op.affectChildren;
+    return edit;
+}
+
 // ---------------------------------------------------------------------------
 // ApplySourceSkeletonEdits: the same skeleton edits on every loaded source, so a bone they remove is gone from the
 // meshes, animations and collision alike and nothing a source still holds brings it back. A step no source
 // reached warns once, like a .mdlasm Meshes band edit.
+//
+// Realign steps that need the finished skeleton are collected in ctx.finishedRealigns for RealignBones.
 // ---------------------------------------------------------------------------
 bool ApplySourceSkeletonEdits(Ctx& ctx, std::string* err) {
     const auto& edits = ctx.in->sourceSkeletonEdits;
@@ -632,21 +649,38 @@ bool ApplySourceSkeletonEdits(Ctx& ctx, std::string* err) {
         bool failed = false;
         std::string error;
         std::vector<char> reached; // per operation
+        std::vector<src::RealignStep> realigns;
+    };
+
+    std::vector<src::DefinedBone> definitions;
+    for (const ImportBone& bone : ctx.in->importbones)
+        definitions.push_back({bone.name, bone.parent, bone.rawLocal, bone.bUnlocked});
+    src::DefinedBones defined(std::move(definitions));
+    for (const auto& source : sources)
+        defined.AddSource(*source, source->kind == src::LoadKind::Model);
+
+    const std::set<std::string> definedPoses = defined.OwnPoses();
+    const auto run = [&](src::Source& source, std::vector<Outcome>& results) {
+        src::EverySourceEdit everySource{definedPoses, {}};
+        for (size_t e = 0; e < edits.size() && source.numbones != 0; ++e) {
+            Outcome& outcome = results[e];
+            int errorLine = 0;
+            outcome.failed = !src::ApplyEditSkeleton(source, edits[e].operations, &outcome.error, &errorLine,
+                                                     &outcome.reached, &everySource);
+            outcome.realigns = std::move(everySource.realigns);
+            if (outcome.failed)
+                return;
+        }
     };
 
     // Sources share no data, so each one takes all its edits on one thread.
     std::vector<std::vector<Outcome>> outcomes(sources.size(), std::vector<Outcome>(edits.size()));
-    ParallelFor(sources.size(), [&](size_t s) {
-        src::Source& source = *sources[s];
-        for (size_t e = 0; e < edits.size() && source.numbones != 0; ++e) {
-            Outcome& outcome = outcomes[s][e];
-            int errorLine = 0;
-            outcome.failed = !src::ApplyEditSkeleton(source, edits[e].operations, &outcome.error, &errorLine,
-                                                     &outcome.reached);
-            if (outcome.failed)
-                return;
-        }
-    });
+    ParallelFor(sources.size(), [&](size_t s) { run(*sources[s], outcomes[s]); });
+
+    // A step that fails on the definitions alone, such as a collapse of every bone, is no fault of the model.
+    std::vector<Outcome> definitionOutcomes(edits.size());
+    src::Source definitionSkeleton = defined.Skeleton();
+    run(definitionSkeleton, definitionOutcomes);
 
     // Errors and warnings come in edit order, then source order.
     for (size_t e = 0; e < edits.size(); ++e) {
@@ -660,6 +694,28 @@ bool ApplySourceSkeletonEdits(Ctx& ctx, std::string* err) {
             }
             for (size_t i = 0; i < outcome.reached.size(); ++i)
                 reached[i] |= outcome.reached[i];
+        }
+
+        std::map<size_t, src::RealignPicks> picks;
+        for (size_t s = 0; s < sources.size(); ++s)
+            for (const src::RealignStep& step : outcomes[s][e].realigns)
+                picks[step.operation].Add(step, sources[s]->kind == src::LoadKind::Model ? src::RealignPicks::Mesh
+                                                                                         : src::RealignPicks::File);
+        const Outcome& definitionOutcome = definitionOutcomes[e];
+        for (const src::RealignStep& step : definitionOutcome.realigns)
+            picks[step.operation].Add(step, src::RealignPicks::Definition);
+
+        for (const auto& [operation, pick] : picks) {
+            pick.AddTurned(ctx.realignedInSources);
+            std::vector<std::string> waiting = pick.Waiting();
+            if (waiting.empty())
+                continue;
+
+            // Selecting a bone only a definition has counts when a realign uses it.
+            for (size_t i = 0; i < operation && i < definitionOutcome.reached.size(); ++i)
+                reached[i] |= definitionOutcome.reached[i];
+            const src::EditSkeletonOperation& op = edit.operations[operation];
+            ctx.finishedRealigns.push_back({std::move(waiting), FinishedEdit(op), op.autoRealign, edit.label});
         }
 
         for (size_t i = 0; i < reached.size(); ++i) {
