@@ -194,6 +194,25 @@ static void AlignHelpersToParents(Ctx& ctx, std::vector<matrix3x4>& boneToPose, 
     }
 }
 
+static bool TurnsJiggleTip(const Ctx& ctx) {
+    return std::any_of(ctx.out->jigglebones.begin(), ctx.out->jigglebones.end(),
+                       [](const JiggleBone& jiggle) { return jiggle.tipAxis != TipAxis::PosZ; });
+}
+
+// A jigglebone with another Tip Axis than Z turns that axis onto Z about its own origin. It runs on the frames the
+// realign steps leave, so the axis is one of the realigned bone.
+static void TurnJiggleTips(Ctx& ctx, std::vector<matrix3x4>& boneToPose, std::vector<bool>& rebuildLocal) {
+    for (const JiggleBone& jiggle : ctx.out->jigglebones) {
+        if (jiggle.tipAxis == TipAxis::PosZ) continue;
+
+        const int k = jiggle.bone;
+        const matrix3x4 turned = src::TipAlongZ(boneToPose[k], jiggle.tipAxis);
+        FoldBoneEditDelta(ctx, k, ctx.out->bones[k].boneToPose, turned, false);
+        boneToPose[k] = turned;
+        rebuildLocal[k] = true;
+    }
+}
+
 static bool AlignsSoftChain(const Ctx& ctx) {
     return std::any_of(ctx.softChains.begin(), ctx.softChains.end(),
                        [&](const src::SoftChainLayout& layout) { return ctx.in->softChains[layout.chain].align; });
@@ -330,7 +349,7 @@ bool RealignBones(Ctx& ctx, std::string* err) {
     std::vector<bool> manual(numbones, false);
     std::vector<bool> rebuildLocal(numbones, false);
     const bool alignsChain = AlignsSoftChain(ctx);
-    bool hasRealign = alignsChain || !ctx.finishedRealigns.empty();
+    bool hasRealign = alignsChain || TurnsJiggleTip(ctx) || !ctx.finishedRealigns.empty();
 
     for (const BoneMarkup& bm : ctx.in->bonemarkups) {
         if (!bm.noRealign && bm.realigns.empty()) continue;
@@ -457,6 +476,7 @@ bool RealignBones(Ctx& ctx, std::string* err) {
             if (const int k = FindGlobalBone(m, name); k >= 0) placed[k] = 1;
         if (!RunFinishedRealigns(ctx, boneToPose, rebuildLocal, placed, err))
             return false;
+        TurnJiggleTips(ctx, boneToPose, rebuildLocal);
         if (alignsChain)
             AlignSoftChains(ctx, placed, boneToPose, rebuildLocal);
         for (size_t k = 0; k < numbones; k++)

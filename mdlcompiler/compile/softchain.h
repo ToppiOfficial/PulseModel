@@ -87,13 +87,18 @@ std::vector<std::optional<matrix3x4>> AlignedSoftChain(const SoftChainLayout& la
 // The frame turned the shortest way, so its Z axis points along `direction`, which has length 1.
 matrix3x4 AimAlong(const matrix3x4& frame, const Vector3& direction);
 
+// The frame of a jigglebone turned the shortest way, so its Z axis points where `tip` did. X keeps Y, and Y and -Z
+// keep X.
+matrix3x4 TipAlongZ(const matrix3x4& frame, compile::TipAxis tip);
+
 // The frames Align Chain gives the bones of the chains that have it on, by lowercase name, on the skeleton the sources
-// form.
+// form, with the tips of `jiggles` turned onto Z.
 std::map<std::string, matrix3x4> AlignedFrames(const std::vector<const Source*>& sources,
+                                               const std::vector<compile::JiggleBone>& jiggles,
                                                const std::vector<compile::SoftChain>& chains,
                                                const std::vector<SoftChainLayout>& layouts);
 
-// The scopes with the bones of the chains each one reduces.
+// The scopes with the bones of the chains each one reduces, and which of them branch off a root held still.
 std::vector<compile::JiggleChainScope> ScopesWithSoftChains(std::vector<compile::JiggleChainScope> scopes,
                                                             const std::vector<compile::SoftChain>& chains,
                                                             const std::vector<SoftChainLayout>& layouts);

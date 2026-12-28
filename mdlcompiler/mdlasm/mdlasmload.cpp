@@ -877,6 +877,7 @@ float Stiffness(float value) { return std::clamp(value, 0.0f, 1000.0f); }
 cm::JiggleBone JiggleOf(const md::JiggleSettings& s, const std::string& bone) {
     cm::JiggleBone jb;
     jb.bonename = bone;
+    jb.tipAxis = cm::TipAxis(s.tipAxis);
 
     // Both tip sections also set the length constraint, which allow_length_flex clears.
     if (s.style == md::JiggleStyle::Flexible) jb.flags |= cm::kJiggleIsFlexible | cm::kJiggleHasLengthConstraint;
@@ -1159,6 +1160,7 @@ bool JiggleChainOptimizers(Load& l) {
         cm::JiggleChainScope scope;
         scope.label = label;
         scope.outputBones = node.outputBones;
+        scope.mergeBranches = node.mergeBranches;
         for (const md::Uid member : node.members) {
             const auto markup = std::ranges::find(l.d.boneMarkups, member, &md::BoneMarkupNode::uid);
             if (markup != l.d.boneMarkups.end() && markup->targetsBone() && markup->kind() == md::BoneMarkupKind::Jiggle)

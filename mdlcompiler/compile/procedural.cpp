@@ -825,7 +825,7 @@ bool OptimizeJiggleChains(Ctx& ctx, std::string* err) {
 
     src::JiggleChainPlan plan;
     const auto scopes = src::ScopesWithSoftChains(ctx.in->jiggleChainScopes, ctx.in->softChains, ctx.softChains);
-    const auto turned = src::AlignedFrames(sources, ctx.in->softChains, ctx.softChains);
+    const auto turned = src::AlignedFrames(sources, m.jigglebones, ctx.in->softChains, ctx.softChains);
     if (!src::PlanJiggleChains(sources, scopes, m.jigglebones, turned, sourceToModel, plan, err))
         return false;
     for (const auto& note : plan.warnings)

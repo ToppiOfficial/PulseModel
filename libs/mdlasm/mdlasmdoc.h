@@ -330,11 +330,12 @@ struct SetBindPoseNode
 };
 
 // A Jigglebone Chain Optimize node: the jigglebones and Jigglebone Chains under it in the Outliner (`members`, from the
-// tree) have each chain of them compiled with `outputBones` bones.
+// tree) have each chain of them compiled with `outputBones` bones. `mergeBranches` joins a chain that forks first.
 struct JiggleChainOptimize
 {
     Uid uid = 0;
     int outputBones = 3;
+    bool mergeBranches = false;
     bool enabled = true;
     bool userEnabled = true;
     std::vector<Uid> members;
@@ -561,11 +562,14 @@ enum class BoneMarkupKind : std::uint32_t { Jiggle, Procedural, Ik };
 // choices are independent and each can be None. Defaults are the compiler's (JiggleBone in compile.h).
 enum class JiggleStyle : std::uint32_t { Flexible, Rigid, None };
 enum class JiggleBase : std::uint32_t { None, BaseSpring, Boing };
+// The bone axis that points at the tip, in the order of compile.h TipAxis. The compile turns it onto +Z.
+enum class JiggleTipAxis : std::uint32_t { PosX, PosY, PosZ, NegX, NegY, NegZ };
 
 struct JiggleSettings
 {
     JiggleStyle style = JiggleStyle::Flexible;
     JiggleBase base = JiggleBase::None;
+    JiggleTipAxis tipAxis = JiggleTipAxis::PosZ;
     // `allow_length_flex` of is_flexible; the along spring only applies while it is on.
     bool lengthFlex = false;
 

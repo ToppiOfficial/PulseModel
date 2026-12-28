@@ -3,12 +3,17 @@
 // Jigglebone Chain Optimize (.mdlasm only): each chain a node holds keeps Output Bones bones at even steps from its
 // root, by bone positions alone, named as the nearest chain bone and moved there with their axes kept. The chain's
 // weights move onto them, and their jiggle values are fitted by swinging both chains, so the mesh moves as before.
+//
+// With Merge Branches a chain that forks becomes one: the kept bones run through the middle of its branches, and every
+// branch hands its weight to the kept bones as far down the chain as its own. So do the branches of a Jigglebone Chain
+// that start at a root held still.
 
 #ifndef PULSEMODEL_JIGGLECHAINS_H
 #define PULSEMODEL_JIGGLECHAINS_H
 
 #include <cstddef>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -20,9 +25,10 @@ namespace pulse::source {
 
 struct JiggleChain {
     std::size_t scope = 0;
-    std::vector<std::string> bones; // root first
-    std::vector<std::size_t> kept;  // ascending indices into bones; the root always stays
+    std::vector<std::string> bones; // each after its parent; a merged chain can start with several
+    std::vector<std::size_t> kept;  // ascending indices into bones; one that starts the chain always stays
     std::vector<std::vector<float>> shares; // per bone, how much of its weight each kept bone takes; sums to 1
+    std::optional<Vector3> mergedEnd;       // where the chain ends when it had branches to merge
 };
 
 struct JiggleChainPlan {
@@ -35,6 +41,7 @@ struct JiggleChainPlan {
         std::string bone;
         matrix3x4 offset;
         bool removed = false;
+        bool merged = false; // on a branch merged into the chain, so `bone` is not above it on the skeleton
     };
     // Keyed by lowercase bone name.
     std::map<std::string, Moved> moved;
@@ -56,12 +63,12 @@ struct JiggleChainPlan {
     bool Removes(const std::string& bone) const;
 };
 
-// Finds the chains of every scope on the skeleton the sources form, each bone as the first source that has it
-// defines it. `turned` are the frames Align Chain gives bones later (softchain.h AlignedFrames), which they swing in, and
-// `sourceToModel` stands the skeleton up as the finished model does (Z up), for gravity.
+// Finds the chains of every scope on the skeleton the sources form; the first source that has a bone defines it. A bone
+// swings in its `turned` frame (softchain.h AlignedFrames), or else with its tip turned onto Z. `sourceToModel` stands the
+// skeleton up as the finished model does (Z up), for gravity.
 //
 // A jigglebone continues the chain of its parent bone when that is a jigglebone of the same scope; a bone with two or
-// more such children ends its chain, and each child starts its own.
+// more such children ends its chain, and each child starts its own. A scope that merges branches keeps them in one chain.
 bool PlanJiggleChains(const std::vector<const Source*>& sources, const std::vector<compile::JiggleChainScope>& scopes,
                       const std::vector<compile::JiggleBone>& jiggles, const std::map<std::string, matrix3x4>& turned,
                       const matrix3x4& sourceToModel, JiggleChainPlan& plan, std::string* err);
@@ -71,7 +78,7 @@ bool PlanJiggleChains(const std::vector<const Source*>& sources, const std::vect
 void MoveJiggleChainWeights(Source& src, const JiggleChainPlan& plan);
 
 // The skeleton edit steps that apply the plan to one source: each kept bone it has moves to its place (Realign Bone,
-// origin only), then its removed bones go (Collapse).
+// origin only), what hangs from a merged branch goes to its kept bone (Set Parent), then its removed bones go (Collapse).
 std::vector<EditSkeletonOperation> JiggleChainOperations(const Source& src, const JiggleChainPlan& plan);
 
 // Drops the jigglebones of removed bones and puts the retuned values on the kept ones.

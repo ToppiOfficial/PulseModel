@@ -530,6 +530,7 @@ JiggleChainOptimize readJiggleChainOptimize(core::BinaryReader& in)
 
     node.enabled = node.userEnabled = in.read<bool>();
     node.outputBones = in.read<std::int32_t>();
+    if (in.remaining()) node.mergeBranches = in.read<bool>();
     return node;
 }
 
@@ -1236,6 +1237,7 @@ BoneMarkupNode readBoneMarkup(core::BinaryReader& in)
         jiggle.baseUpConstraint = in.read<bool>();
         jiggle.baseForwardConstraint = in.read<bool>();
         visitJiggleFloats(jiggle, [&](float& value) { value = in.read<float>(); });
+        if (in.remaining()) jiggle.tipAxis = readEnum<JiggleTipAxis>(in, std::uint32_t(JiggleTipAxis::NegZ));
         break;
     }
     case BoneMarkupKind::Procedural: {

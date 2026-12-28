@@ -12,6 +12,7 @@
 #include <cmath>
 #include <functional>
 #include <numeric>
+#include <set>
 #include <thread>
 #include <utility>
 
@@ -106,6 +107,7 @@ std::vector<std::size_t> PickKept(const std::vector<float>& arc, const std::vect
 struct ChainLink {
     matrix3x4 bind;
     cm::JiggleBone jiggle;
+    int parent = -1; // index of an earlier link; -1 hangs from the bone above the chain
 };
 
 struct ChainRig {
@@ -235,13 +237,13 @@ cm::JiggleBone CombineGroup(const std::vector<BendShare>& group, const cm::Jiggl
 }
 
 // How much of each chain bone's motion each kept bone carries: the three quadratic B-spline weights at the middle of
-// the stretch the chain bone covers, with a kept bone centered on its own stretch. On an even curve this puts every
-// point back where the full chain has it, wherever on the bone it sits, and what one bone held rigidly stays rigid.
-std::vector<std::vector<float>> ShareMotion(const std::vector<float>& arc, float end, std::size_t kept) {
+// the stretch the chain bone covers, from its `arc` to its `after`, with a kept bone centered on its own stretch. An
+// even curve puts every point back where the full chain has it, and what one bone held rigidly stays rigid.
+std::vector<std::vector<float>> ShareMotion(const std::vector<float>& arc, const std::vector<float>& after, float end,
+                                            std::size_t kept) {
     std::vector<std::vector<float>> shares;
     for (std::size_t i = 0; i < arc.size(); ++i) {
-        const float after = i + 1 < arc.size() ? arc[i + 1] : end;
-        const float middle = (arc[i] + after) * 0.5f / (end / float(kept));
+        const float middle = (arc[i] + after[i]) * 0.5f / (end / float(kept));
         const std::size_t own = std::min(kept - 1, std::size_t(middle));
         const float t = std::min(middle - float(own), 1.0f);
 
@@ -413,15 +415,17 @@ void SwingChain(const ChainRig& rig, const std::vector<Motion>& motions, See see
     std::vector<TipState> atRest;
     for (std::size_t i = 0; i < n; ++i) {
         const ChainLink& link = rig.links[i];
-        const matrix3x4& parent = i == 0 ? rig.parent : rig.links[i - 1].bind;
+        const matrix3x4& parent = link.parent < 0 ? rig.parent : rig.links[std::size_t(link.parent)].bind;
         local.push_back(pm::ConcatTransforms(pm::MatrixInvert(parent), link.bind));
         atRest.push_back({Add(Origin(link.bind), Scale(Column(link.bind, 2), link.jiggle.length)), {}});
     }
 
     const auto step = [&](const matrix3x4& hanger, std::vector<TipState>& tips) {
-        for (std::size_t i = 0; i < n; ++i)
-            pose[i] = SwingBone(rig.links[i].jiggle,
-                                pm::ConcatTransforms(i == 0 ? hanger : pose[i - 1], local[i]), tips[i]);
+        for (std::size_t i = 0; i < n; ++i) {
+            const int parent = rig.links[i].parent;
+            const matrix3x4& above = parent < 0 ? hanger : pose[std::size_t(parent)];
+            pose[i] = SwingBone(rig.links[i].jiggle, pm::ConcatTransforms(above, local[i]), tips[i]);
+        }
     };
 
     // Gravity bends the chain before anything moves, the same way for every motion.
@@ -442,16 +446,26 @@ void SwingChain(const ChainRig& rig, const std::vector<Motion>& motions, See see
 // value covers every kept bone, so a part authored stiffer stays stiffer.
 class SwingFit {
 public:
+    // `ends` says where each bone without another after it ends.
     SwingFit(const ChainRig& full, const ChainRig& kept, const std::vector<std::vector<float>>& shares,
-             const Vector3& endPoint)
+             const std::vector<Vector3>& ends)
         : start_(kept), motions_(FitMotions(Origin(full.parent))) {
-        // Both ends of every chain bone are compared.
+        // Both ends of every chain bone are compared, a fork with an end for each bone after it.
+        std::vector<std::vector<Vector3>> compared;
+        for (const ChainLink& link : full.links) {
+            compared.push_back({Origin(link.bind)});
+            if (link.parent >= 0)
+                compared[std::size_t(link.parent)].push_back(Origin(link.bind));
+        }
+
         std::vector<Vector3> rest;
         std::vector<Vector3> held; // the same points in their chain bone's frame
+        std::vector<std::size_t> holder;
         for (std::size_t i = 0; i < full.links.size(); ++i) {
             const matrix3x4& bind = full.links[i].bind;
-            const Vector3 after = i + 1 < full.links.size() ? Origin(full.links[i + 1].bind) : endPoint;
-            for (const Vector3& point : {Origin(bind), after}) {
+            if (compared[i].size() == 1)
+                compared[i].push_back(ends[i]);
+            for (const Vector3& point : compared[i]) {
                 Point entry;
                 for (std::size_t j = 0; j < kept.links.size(); ++j)
                     if (shares[i][j] > 0.0f)
@@ -459,13 +473,14 @@ public:
                 points_.push_back(std::move(entry));
                 rest.push_back(point);
                 held.push_back(pm::VectorITransform(point, bind));
+                holder.push_back(i);
             }
         }
 
         double sway = 0.0;
         SwingChain(full, motions_, [&](const matrix3x4& model, const std::vector<matrix3x4>& pose) {
             for (std::size_t p = 0; p < held.size(); ++p) {
-                const Vector3 place = pm::VectorTransform(held[p], pose[p / 2]);
+                const Vector3 place = pm::VectorTransform(held[p], pose[holder[p]]);
                 const Vector3 off = Sub(place, pm::VectorTransform(rest[p], model));
                 sway += Dot(off, off);
                 wanted_.push_back(place);
@@ -620,40 +635,167 @@ private:
     double weight_ = 0.0;
 };
 
+// A way down the chain from its root to a last bone. A chain without branches has one.
+struct ChainPath {
+    std::vector<std::size_t> bones;
+    std::vector<Vector3> points; // the origins of the bones, then where the path ends
+    std::vector<float> arc;      // distance down the chain to each point
+};
+
 // Where the kept bones of a chain go and what each takes over.
 struct ChainLayout {
-    std::vector<Vector3> origins; // of the chain bones
-    std::vector<float> arc;       // distance down the chain to each of them
-    float end = 0.0f;             // the distance the whole chain covers
+    std::vector<float> arc; // distance down the chain to each chain bone
+    std::vector<ChainPath> paths;
+    std::size_t main = 0;   // the path whose bones are kept
+    float end = 0.0f;       // the distance the whole chain covers
+    float step = 0.0f;      // the distance one kept bone covers
     std::vector<std::size_t> kept;
     std::vector<float> places;    // distance down the chain to each kept bone
     std::vector<matrix3x4> binds; // of the kept bones, moved there
     std::vector<std::vector<float>> shares;
 };
 
-ChainLayout LayOutChain(const std::vector<ChainLink>& links, std::size_t kept) {
-    ChainLayout out;
-    const std::size_t n = links.size();
+// Distances come from bone positions alone. Bones that all sit in one point count as evenly spaced.
+std::vector<float> ChainArc(const std::vector<ChainLink>& links) {
+    std::vector<float> arc, depth;
+    for (const ChainLink& link : links) {
+        if (link.parent < 0) {
+            arc.push_back(0.0f);
+            depth.push_back(0.0f);
+            continue;
+        }
 
-    // Distances come from bone positions alone. Bones that all sit in one point count as evenly spaced.
-    for (std::size_t i = 0; i < n; ++i) {
-        out.origins.push_back(Origin(links[i].bind));
-        out.arc.push_back(i == 0 ? 0.0f : out.arc.back() + Length(Sub(out.origins[i], out.origins[i - 1])));
+        const std::size_t parent = std::size_t(link.parent);
+        arc.push_back(arc[parent] + Length(Sub(Origin(link.bind), Origin(links[parent].bind))));
+        depth.push_back(depth[parent] + 1.0f);
     }
-    if (out.arc.back() <= 0.0f)
-        std::iota(out.arc.begin(), out.arc.end(), 0.0f);
+    const bool flat = std::all_of(arc.begin(), arc.end(), [](float along) { return along <= 0.0f; });
+    return flat ? depth : arc;
+}
 
-    // The last bone covers one average gap. Even steps over the whole then keep the last kept bone short of the
-    // last bone, as every other kept bone covers the gap after it.
-    out.end = out.arc.back() * float(n) / float(n - 1);
+// Every path, in the order of their last bones. `above` is where the bone the chain hangs from sits.
+std::vector<ChainPath> ChainPaths(const std::vector<ChainLink>& links, const std::vector<float>& arc,
+                                  const Vector3& above) {
+    std::vector<char> last(links.size(), 1);
+    float gaps = 0.0f;
+    int counted = 0;
+    for (std::size_t i = 0; i < links.size(); ++i)
+        if (const int parent = links[i].parent; parent >= 0) {
+            last[std::size_t(parent)] = 0;
+            gaps += arc[i] - arc[std::size_t(parent)];
+            ++counted;
+        }
+
+    std::vector<ChainPath> paths;
+    for (std::size_t tip = 0; tip < links.size(); ++tip) {
+        if (!last[tip])
+            continue;
+
+        ChainPath path;
+        for (int bone = int(tip); bone >= 0; bone = links[std::size_t(bone)].parent)
+            path.bones.push_back(std::size_t(bone));
+        std::reverse(path.bones.begin(), path.bones.end());
+        for (const std::size_t bone : path.bones) {
+            path.points.push_back(Origin(links[bone].bind));
+            path.arc.push_back(arc[bone]);
+        }
+
+        // The last bone covers one average gap, on the line the last two bones make. A bone alone on its path takes
+        // the gap of the whole chain, or that to the bone above.
+        const std::size_t n = path.bones.size();
+        const Vector3 way = Sub(path.points[n - 1], n > 1 ? path.points[n - 2] : above);
+        const float lone = gaps > 0.0f ? gaps / float(counted) : Length(way) > 0.0f ? Length(way) : 1.0f;
+        const float end = n > 1 ? path.arc.back() * float(n) / float(n - 1) : lone;
+        path.points.push_back(Add(path.points[n - 1], Scale(Unit(way), end - path.arc[n - 1])));
+        path.arc.push_back(end);
+        paths.push_back(std::move(path));
+    }
+    return paths;
+}
+
+// The path whose bones stay: one with bones enough for the output, then the longest. Of two as long, the first, so
+// mirrored chains pick the same.
+std::size_t MainPath(const std::vector<ChainPath>& paths, std::size_t outputBones) {
+    std::size_t main = 0;
+    for (std::size_t i = 1; i < paths.size(); ++i) {
+        const std::size_t enough = std::min(paths[i].bones.size(), outputBones);
+        const std::size_t mainEnough = std::min(paths[main].bones.size(), outputBones);
+        const float length = paths[i].arc.back(), mainLength = paths[main].arc.back();
+        if (enough > mainEnough || (enough == mainEnough && length > mainLength * (1.0f + 1e-3f)))
+            main = i;
+    }
+    return main;
+}
+
+// The middle of the points `pointOf` gives for each path. A path counts by how much of the stretch a kept bone at
+// `along` covers it reaches, so one that ends early lets go of the chain step by step.
+template <typename PointOf>
+Vector3 MiddleOfPaths(const ChainLayout& layout, float along, PointOf pointOf) {
+    if (layout.paths.size() == 1)
+        return pointOf(layout.paths.front());
+
+    Vector3 sum{};
+    float total = 0.0f;
+    for (const ChainPath& path : layout.paths) {
+        const float reach = std::clamp((path.arc.back() - along) / layout.step, 0.0f, 1.0f);
+        if (reach <= 0.0f)
+            continue;
+        sum = Add(sum, Scale(pointOf(path), reach));
+        total += reach;
+    }
+    return Scale(sum, 1.0f / total);
+}
+
+// Where the chain ends, past its last bones.
+Vector3 ChainEnd(const ChainLayout& layout) {
+    return MiddleOfPaths(layout, layout.places.back(), [](const ChainPath& path) { return path.points.back(); });
+}
+
+// The distance down the chain each bone reaches to: the middle of the bones after it, or where its path ends.
+std::vector<float> ChainReach(const std::vector<ChainLink>& links, const ChainLayout& layout) {
+    std::vector<float> reach(links.size(), 0.0f);
+    std::vector<int> children(links.size(), 0);
+    for (std::size_t i = 0; i < links.size(); ++i)
+        if (const int parent = links[i].parent; parent >= 0) {
+            reach[std::size_t(parent)] += layout.arc[i];
+            ++children[std::size_t(parent)];
+        }
+
+    for (std::size_t i = 0; i < links.size(); ++i)
+        if (children[i] > 1)
+            reach[i] /= float(children[i]);
+    for (const ChainPath& path : layout.paths)
+        reach[path.bones.back()] = path.arc.back();
+    return reach;
+}
+
+// Lays out a chain of two or more bones as one line of kept bones, through the middle of its branches where it has any.
+ChainLayout LayOutChain(const std::vector<ChainLink>& links, std::size_t outputBones, const Vector3& above) {
+    ChainLayout out;
+    out.arc = ChainArc(links);
+    out.paths = ChainPaths(links, out.arc, above);
+    out.main = MainPath(out.paths, outputBones);
+    for (const ChainPath& path : out.paths)
+        out.end = std::max(out.end, path.arc.back());
+
+    // Even steps over the whole keep the last kept bone short of the last bone, as every other kept bone covers the
+    // gap after it.
+    const ChainPath& main = out.paths[out.main];
+    const std::size_t kept = std::min(outputBones, main.bones.size());
+    out.step = out.end / float(kept);
     for (std::size_t j = 0; j < kept; ++j)
         out.places.push_back(out.end * float(j) / float(kept));
-    out.kept = PickKept(out.arc, out.places);
-    out.shares = ShareMotion(out.arc, out.end, kept);
+
+    const std::vector<float> mainArc(main.arc.begin(), main.arc.end() - 1);
+    for (const std::size_t index : PickKept(mainArc, out.places))
+        out.kept.push_back(main.bones[index]);
+    out.shares = ShareMotion(out.arc, ChainReach(links, out), out.end, kept);
 
     // Each kept bone moves to its place with its rotation as authored.
     for (std::size_t j = 0; j < kept; ++j) {
-        const Vector3 place = PointAlong(out.origins, out.arc, out.places[j]);
+        const float along = out.places[j];
+        const Vector3 place = MiddleOfPaths(
+            out, along, [along](const ChainPath& path) { return PointAlong(path.points, path.arc, along); });
         matrix3x4 bind = links[out.kept[j]].bind;
         bind.m[0][3] = place.x;
         bind.m[1][3] = place.y;
@@ -663,22 +805,44 @@ ChainLayout LayOutChain(const std::vector<ChainLink>& links, std::size_t kept) {
     return out;
 }
 
+// The kept bone that carries what hangs from each chain bone: on the main path the last one before it, on another
+// branch the one that covers its distance down the chain.
+std::vector<std::size_t> ChainCarriers(const ChainLayout& layout) {
+    std::vector<std::size_t> carriers;
+    for (const float along : layout.arc) {
+        std::size_t j = layout.places.size() - 1;
+        while (j > 0 && layout.places[j] > along)
+            --j;
+        carriers.push_back(j);
+    }
+
+    std::size_t j = 0;
+    for (const std::size_t bone : layout.paths[layout.main].bones) {
+        if (j + 1 < layout.kept.size() && layout.kept[j + 1] == bone)
+            ++j;
+        carriers[bone] = j;
+    }
+    return carriers;
+}
+
 // Records where the bones of a chain end up.
 void PlaceKeptBones(const JiggleChain& chain, const ChainLayout& layout, const std::vector<ChainLink>& links,
                     JiggleChainPlan& plan) {
-    for (std::size_t j = 0; j < layout.kept.size(); ++j) {
-        const std::size_t first = layout.kept[j];
-        const std::size_t last = j + 1 < layout.kept.size() ? layout.kept[j + 1] : links.size();
-        const matrix3x4 toKept = pm::MatrixInvert(layout.binds[j]);
-
-        const Vector3 place = Origin(layout.binds[j]);
-        const bool moves = Length(Sub(place, layout.origins[first])) >= 1e-4f;
-        if (moves)
-            plan.placed.emplace(Lower(chain.bones[first]), place);
-        for (std::size_t i = moves ? first : first + 1; i < last; ++i) {
-            const matrix3x4 offset = pm::ConcatTransforms(toKept, links[i].bind);
-            plan.moved.emplace(Lower(chain.bones[i]), JiggleChainPlan::Moved{chain.bones[first], offset, i != first});
+    const std::vector<std::size_t> carriers = ChainCarriers(layout);
+    const std::vector<std::size_t>& main = layout.paths[layout.main].bones;
+    for (std::size_t i = 0; i < links.size(); ++i) {
+        const std::size_t j = carriers[i], carrier = layout.kept[j];
+        const std::string key = Lower(chain.bones[i]);
+        if (i == carrier) {
+            const Vector3 place = Origin(layout.binds[j]);
+            if (Length(Sub(place, Origin(links[i].bind))) < 1e-4f)
+                continue;
+            plan.placed.emplace(key, place);
         }
+
+        const matrix3x4 offset = pm::ConcatTransforms(pm::MatrixInvert(layout.binds[j]), links[i].bind);
+        const bool merged = !std::binary_search(main.begin(), main.end(), i);
+        plan.moved.emplace(key, JiggleChainPlan::Moved{chain.bones[carrier], offset, i != carrier, merged});
     }
 }
 
@@ -686,14 +850,25 @@ void PlaceKeptBones(const JiggleChain& chain, const ChainLayout& layout, const s
 struct ChainFit {
     ChainRig full, kept;
     std::vector<std::vector<float>> shares;
-    Vector3 endPoint;
+    std::vector<Vector3> ends; // where each chain bone without another after it ends
 };
 
-// The chain ends past its last bone, on the line the last two bones make.
-Vector3 ChainEnd(const ChainLayout& layout) {
-    const std::size_t n = layout.origins.size();
-    const Vector3 last = layout.origins[n - 1];
-    return Add(last, Scale(Unit(Sub(last, layout.origins[n - 2])), layout.end - layout.arc[n - 1]));
+// How much of the bend at its distance down the chain each bone stands for. Bends add up along a path, while bones side
+// by side on several paths share one.
+std::vector<float> BendParts(const ChainLayout& layout) {
+    std::vector<int> through(layout.arc.size(), 0);
+    for (const ChainPath& path : layout.paths)
+        for (const std::size_t bone : path.bones)
+            ++through[bone];
+
+    std::vector<float> parts;
+    for (std::size_t i = 0; i < layout.arc.size(); ++i) {
+        const auto beside = std::count_if(layout.paths.begin(), layout.paths.end(), [&](const ChainPath& path) {
+            return path.arc.back() > layout.arc[i];
+        });
+        parts.push_back(float(through[i]) / float(std::max(int(beside), through[i])));
+    }
+    return parts;
 }
 
 ChainFit PrepareFit(const std::vector<ChainLink>& links, const ChainLayout& layout, const matrix3x4& hanger,
@@ -702,20 +877,22 @@ ChainFit PrepareFit(const std::vector<ChainLink>& links, const ChainLayout& layo
     fit.shares = layout.shares;
     fit.full.parent = fit.kept.parent = pm::ConcatTransforms(sourceToModel, hanger);
     for (const ChainLink& link : links)
-        fit.full.links.push_back({pm::ConcatTransforms(sourceToModel, link.bind), link.jiggle});
+        fit.full.links.push_back({pm::ConcatTransforms(sourceToModel, link.bind), link.jiggle, link.parent});
 
     // A bend goes to the two kept bones around it, more to the nearer one.
-    const float step = layout.end / float(layout.kept.size());
+    const std::vector<float> parts = BendParts(layout);
     for (std::size_t j = 0; j < layout.kept.size(); ++j) {
         std::vector<BendShare> group;
         for (std::size_t i = 0; i < links.size(); ++i)
-            if (const float share = 1.0f - std::fabs(layout.arc[i] - layout.places[j]) / step; share > 0.0f)
-                group.push_back({&links[i].jiggle, share});
+            if (const float share = 1.0f - std::fabs(layout.arc[i] - layout.places[j]) / layout.step; share > 0.0f)
+                group.push_back({&links[i].jiggle, share * parts[i]});
         fit.kept.links.push_back({pm::ConcatTransforms(sourceToModel, layout.binds[j]),
-                                  CombineGroup(group, links[layout.kept[j]].jiggle)});
+                                  CombineGroup(group, links[layout.kept[j]].jiggle), int(j) - 1});
     }
 
-    fit.endPoint = pm::VectorTransform(ChainEnd(layout), sourceToModel);
+    fit.ends.resize(links.size());
+    for (const ChainPath& path : layout.paths)
+        fit.ends[path.bones.back()] = pm::VectorTransform(path.points.back(), sourceToModel);
     return fit;
 }
 
@@ -725,7 +902,7 @@ void RunFits(std::vector<ChainFit>& fits) {
     const auto work = [&] {
         for (std::size_t i = next++; i < fits.size(); i = next++) {
             ChainFit& fit = fits[i];
-            SwingFit(fit.full, fit.kept, fit.shares, fit.endPoint).Run(fit.kept);
+            SwingFit(fit.full, fit.kept, fit.shares, fit.ends).Run(fit.kept);
         }
     };
 
@@ -802,27 +979,64 @@ bool PlanJiggleChains(const std::vector<const Source*>& sources, const std::vect
         if (const std::string parent = sameScopeParent(key); !parent.empty())
             children[parent].push_back(key);
 
+    // The branches off a root held still start one chain together, under the first of them.
+    std::map<std::string, std::vector<std::string>> startsBeside;
+    std::set<std::string> joined;
+    for (std::size_t s = 0; s < scopes.size(); ++s) {
+        if (!scopes[s].mergeBranches)
+            continue;
+        for (const std::vector<std::string>& starts : scopes[s].heldBranches) {
+            std::string first;
+            for (const std::string& bone : starts) {
+                const std::string key = Lower(bone);
+                const auto found = scopeOf.find(key);
+                if (found == scopeOf.end() || found->second != s)
+                    continue;
+                if (first.empty()) {
+                    first = key;
+                } else if (skeleton.at(key).parent == skeleton.at(first).parent && joined.insert(key).second) {
+                    startsBeside[first].push_back(key);
+                }
+            }
+        }
+    }
+
     std::vector<ChainFit> fits;
     for (const std::string& head : ordered) {
+        if (joined.count(head))
+            continue;
         const std::string parent = sameScopeParent(head);
-        if (!parent.empty() && children[parent].size() == 1)
+        const auto& scope = scopes[scopeOf.at(head)];
+        if (!parent.empty() && (scope.mergeBranches || children[parent].size() == 1))
             continue;
 
         // Lowercase keys while planning; the stored chain names its bones as the skeleton does.
         JiggleChain chain;
         chain.scope = scopeOf.at(head);
-        for (std::string bone = head;;) {
+        std::vector<int> parents;
+        bool branched = false;
+        const std::function<void(const std::string&, int)> addBone = [&](const std::string& bone, int above) {
+            const int index = int(chain.bones.size());
             chain.bones.push_back(bone);
-            const auto& next = children[bone];
-            if (next.size() != 1)
-                break;
-            bone = next.front();
+            parents.push_back(above);
+
+            const auto next = children.find(bone);
+            if (next == children.end() || (next->second.size() > 1 && !scope.mergeBranches))
+                return;
+            branched = branched || next->second.size() > 1;
+            for (const std::string& child : next->second)
+                addBone(child, index);
+        };
+        addBone(head, -1);
+        if (const auto beside = startsBeside.find(head); beside != startsBeside.end()) {
+            branched = true;
+            for (const std::string& start : beside->second)
+                addBone(start, -1);
         }
 
         const std::size_t n = chain.bones.size();
-        const auto& scope = scopes[chain.scope];
         const std::string& headName = skeleton.at(head).name;
-        if (n <= std::size_t(scope.outputBones)) {
+        if (!branched && n <= std::size_t(scope.outputBones)) {
             plan.warnings.push_back({chain.scope, scope.label + ": the chain from \"" + headName + "\" has " +
                                                       std::to_string(n) + " bones, not more than Output Bones (" +
                                                       std::to_string(scope.outputBones) + "), so it is left as it is"});
@@ -830,28 +1044,43 @@ bool PlanJiggleChains(const std::vector<const Source*>& sources, const std::vect
         }
 
         std::vector<ChainLink> links;
-        for (const std::string& bone : chain.bones)
-            links.push_back({skeleton.at(bone).bind, *jiggleOf.at(bone)});
-        const ChainLayout layout = LayOutChain(links, std::size_t(scope.outputBones));
+        for (std::size_t i = 0; i < n; ++i)
+            links.push_back({skeleton.at(chain.bones[i]).bind, *jiggleOf.at(chain.bones[i]), parents[i]});
+        const std::string& hanger = skeleton.at(head).parent;
+        const Vector3 above = Origin(skeleton.count(hanger) ? skeleton.at(hanger).bind : links.front().bind);
+        const ChainLayout layout = LayOutChain(links, std::size_t(scope.outputBones), above);
         chain.kept = layout.kept;
         chain.shares = layout.shares;
+        if (branched)
+            chain.mergedEnd = ChainEnd(layout);
+        if (branched && chain.kept.size() < std::size_t(scope.outputBones))
+            plan.warnings.push_back({chain.scope, scope.label + ": the merged chain from \"" + headName + "\" has " +
+                                                      std::to_string(chain.kept.size()) +
+                                                      " bones, fewer than Output Bones (" +
+                                                      std::to_string(scope.outputBones) +
+                                                      "), as no branch has more"});
 
         // The fit swings the bones in the frames they end up with.
         const auto standing = [&](const std::string& bone) {
-            const auto frame = turned.find(bone);
-            return frame == turned.end() ? skeleton.at(bone).bind : frame->second;
+            if (const auto frame = turned.find(bone); frame != turned.end())
+                return frame->second;
+
+            const auto jiggle = jiggleOf.find(bone);
+            const matrix3x4& bind = skeleton.at(bone).bind;
+            return jiggle == jiggleOf.end() ? bind : TipAlongZ(bind, jiggle->second->tipAxis);
         };
         std::vector<ChainLink> swinging = links;
         for (std::size_t i = 0; i < n; ++i)
             swinging[i].bind = standing(chain.bones[i]);
-        ChainLayout stance = LayOutChain(swinging, std::size_t(scope.outputBones));
+        ChainLayout stance = LayOutChain(swinging, std::size_t(scope.outputBones), above);
         for (std::size_t j = 0; j < stance.kept.size(); ++j)
             if (turned.count(chain.bones[stance.kept[j]])) {
                 const Vector3 next = j + 1 < stance.kept.size() ? Origin(stance.binds[j + 1]) : ChainEnd(stance);
-                stance.binds[j] = AimAlong(stance.binds[j], Unit(Sub(next, Origin(stance.binds[j]))));
+                const Vector3 way = Sub(next, Origin(stance.binds[j]));
+                if (Length(way) > 0.0f)
+                    stance.binds[j] = AimAlong(stance.binds[j], Unit(way));
             }
 
-        const std::string& hanger = skeleton.at(head).parent;
         fits.push_back(PrepareFit(swinging, stance, skeleton.count(hanger) ? standing(hanger) : swinging.front().bind,
                                   sourceToModel));
 
@@ -978,6 +1207,20 @@ std::vector<EditSkeletonOperation> JiggleChainOperations(const Source& src, cons
         op.absolute = true;
         ops.push_back(op);
         ops.push_back(Select(bone, SelectionCombine::Subtract));
+    }
+
+    // What hangs from a merged branch would land above the fork, so it goes to the kept bone at its height first.
+    for (const LocalBone& bone : src.localBone) {
+        const auto* moved = bone.parent < 0 ? nullptr : plan.Find(src.localBone[std::size_t(bone.parent)].name);
+        if (!moved || !moved->merged || plan.Removes(bone.name) || !has(moved->bone))
+            continue;
+
+        ops.push_back(Select(bone.name));
+        EditSkeletonOperation op;
+        op.kind = SkeletonOperation::SetParent;
+        op.name = moved->bone;
+        ops.push_back(op);
+        ops.push_back(Select(bone.name, SelectionCombine::Subtract));
     }
 
     // Every removed bone goes in one step, so what hangs from it lands on the kept bone above.

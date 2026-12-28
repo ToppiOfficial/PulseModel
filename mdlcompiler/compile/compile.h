@@ -127,6 +127,9 @@ inline constexpr int kJiggleHasLengthConstraint = 0x20;
 inline constexpr int kJiggleHasBaseSpring = 0x40;
 inline constexpr int kJiggleIsBoing = 0x80;
 
+// The axis of a jigglebone that points at its tip. The engine swings +Z, so RealignBones turns the others onto it.
+enum class TipAxis { PosX, PosY, PosZ, NegX, NegY, NegZ };
+
 // one `jigglebonelist` entry. The bone is simulated by the engine, so it is tagged
 // BONE_ALWAYS_PROCEDURAL: nothing animates it and it is skipped by the srcbonetransform table.
 //
@@ -136,6 +139,7 @@ inline constexpr int kJiggleIsBoing = 0x80;
 struct JiggleBone {
     std::string bonename;
     int bone = -1; // resolved against the final bone table by MapJiggleBones
+    TipAxis tipAxis = TipAxis::PosZ; // only a .mdlasm sets another
 
     int flags = 0;
 
@@ -189,7 +193,10 @@ struct JiggleBone {
 struct JiggleChainScope {
     std::string label;
     int outputBones = 1;
+    bool mergeBranches = false; // a chain that forks becomes one chain first
     std::vector<std::string> bones;
+    // The bones that start the branches of each Jigglebone Chain with a root held still, which merge like a fork.
+    std::vector<std::vector<std::string>> heldBranches;
 };
 
 // How a value of a Jigglebone Chain falls off from full to nothing along the chain.

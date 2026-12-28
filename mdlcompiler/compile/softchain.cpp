@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <functional>
 #include <map>
 #include <set>
 
@@ -575,11 +576,25 @@ matrix3x4 AimAlong(const matrix3x4& frame, const Vector3& direction) {
     return turned;
 }
 
+matrix3x4 TipAlongZ(const matrix3x4& frame, cm::TipAxis tip) {
+    if (tip == cm::TipAxis::PosZ)
+        return frame;
+
+    const int index = int(tip);
+    const Vector3 axis = Column(frame, index % 3);
+    return AimAlong(frame, Scale(axis, index < 3 ? 1.0f : -1.0f));
+}
+
 std::map<std::string, matrix3x4> AlignedFrames(const std::vector<const Source*>& sources,
+                                               const std::vector<cm::JiggleBone>& jiggles,
                                                const std::vector<cm::SoftChain>& chains,
                                                const std::vector<SoftChainLayout>& layouts) {
     std::map<std::string, matrix3x4> turned;
-    const std::map<std::string, matrix3x4> frames = RestFrames(sources);
+    std::map<std::string, matrix3x4> frames = RestFrames(sources);
+    for (const cm::JiggleBone& jiggle : jiggles)
+        if (const auto frame = frames.find(Lower(jiggle.bonename)); frame != frames.end())
+            frame->second = TipAlongZ(frame->second, jiggle.tipAxis);
+
     const auto frameOf = [&](const std::string& bone) -> std::optional<matrix3x4> {
         const auto frame = frames.find(Lower(bone));
         if (frame == frames.end())
@@ -606,9 +621,17 @@ std::vector<cm::JiggleChainScope> ScopesWithSoftChains(std::vector<cm::JiggleCha
         if (optimizer < 0)
             continue;
 
-        for (const SoftChainBone& bone : layout.bones)
-            if (bone.jiggles)
-                scopes[std::size_t(optimizer)].bones.push_back(bone.name);
+        cm::JiggleChainScope& scope = scopes[std::size_t(optimizer)];
+        std::vector<std::string> starts;
+        for (const SoftChainBone& bone : layout.bones) {
+            if (!bone.jiggles)
+                continue;
+            scope.bones.push_back(bone.name);
+            if (bone.parent < 0)
+                starts.push_back(bone.name);
+        }
+        if (starts.size() > 1)
+            scope.heldBranches.push_back(std::move(starts));
     }
     return scopes;
 }
@@ -625,26 +648,49 @@ SoftChainLayout ReducedSoftChain(const SoftChainLayout& layout, const JiggleChai
         return frame == frames.end() ? Vector3{} : Column(frame->second, 3);
     };
 
-    // Of every bone, the kept bone that stands for it: itself, or the last one before it.
-    std::vector<int> keptOf;
+    std::map<std::string, int> indexOf;
+    for (std::size_t i = 0; i < bones.size(); ++i)
+        indexOf.emplace(Lower(bones[i].name), int(i));
+
+    // Of every bone, the kept bone of the old layout that stands for it: itself, or the one that carries it now.
+    std::vector<int> standIn;
+    for (std::size_t i = 0; i < bones.size(); ++i) {
+        const auto* moved = plan.Removes(bones[i].name) ? plan.Find(bones[i].name) : nullptr;
+        const auto carrier = moved ? indexOf.find(Lower(moved->bone)) : indexOf.end();
+        const int before = bones[i].parent >= 0 ? standIn[std::size_t(bones[i].parent)] : -1;
+        standIn.push_back(!moved ? int(i) : carrier != indexOf.end() ? carrier->second : before);
+    }
+
+    std::vector<int> heads;
+    std::vector<std::vector<int>> below(bones.size());
+    for (std::size_t i = 0; i < bones.size(); ++i) {
+        if (standIn[i] != int(i))
+            continue;
+        const int parent = bones[i].parent >= 0 ? standIn[std::size_t(bones[i].parent)] : -1;
+        (parent >= 0 ? below[std::size_t(parent)] : heads).push_back(int(i));
+    }
+
+    // A bone of a merged branch can hang from a kept bone listed after it, so the bones are taken from the heads down.
+    std::vector<int> newIndex(bones.size(), -1);
     std::vector<Vector3> places;
     SoftChainLayout out;
     out.chain = layout.chain;
-    for (const SoftChainBone& bone : bones) {
-        const int before = bone.parent >= 0 ? keptOf[std::size_t(bone.parent)] : -1;
-        if (plan.Removes(bone.name)) {
-            keptOf.push_back(before);
-            continue;
-        }
-
-        keptOf.push_back(int(out.bones.size()));
+    const std::function<void(int, int)> keep = [&](int index, int parent) {
+        const SoftChainBone& bone = bones[std::size_t(index)];
+        const int added = int(out.bones.size());
+        newIndex[std::size_t(index)] = added;
         SoftChainBone entry = bone;
-        entry.parent = before;
+        entry.parent = parent;
         entry.end = {};
         out.bones.push_back(std::move(entry));
+
         const auto placed = plan.placed.find(Lower(bone.name));
         places.push_back(placed == plan.placed.end() ? originOf(bone.name) : placed->second);
-    }
+        for (const int child : below[std::size_t(index)])
+            keep(child, added);
+    };
+    for (const int head : heads)
+        keep(head, -1);
 
     std::vector<char> last(bones.size(), 1), lastKept(out.bones.size(), 1);
     for (const SoftChainBone& bone : bones)
@@ -658,12 +704,24 @@ SoftChainLayout ReducedSoftChain(const SoftChainLayout& layout, const JiggleChai
             lastKept[std::size_t(parent)] = 0;
     }
 
-    // A last bone still ends where the chain did.
-    for (std::size_t i = 0; i < bones.size(); ++i) {
-        if (!last[i] || keptOf[i] < 0 || !lastKept[std::size_t(keptOf[i])])
+    // A last bone still ends where the chain did, that of a merged chain in the middle of its branches.
+    std::vector<char> mergedLast(out.bones.size(), 0);
+    for (const JiggleChain& chain : plan.chains) {
+        const auto found = chain.mergedEnd ? indexOf.find(Lower(chain.bones[chain.kept.back()])) : indexOf.end();
+        const int kept = found == indexOf.end() ? -1 : newIndex[std::size_t(found->second)];
+        if (kept < 0 || !lastKept[std::size_t(kept)])
             continue;
 
-        const std::size_t kept = std::size_t(keptOf[i]);
+        mergedLast[std::size_t(kept)] = 1;
+        out.bones[std::size_t(kept)].end = Sub(*chain.mergedEnd, places[std::size_t(kept)]);
+        ends[std::size_t(kept)] = Length(out.bones[std::size_t(kept)].end);
+    }
+    for (std::size_t i = 0; i < bones.size(); ++i) {
+        const int index = last[i] && standIn[i] >= 0 ? newIndex[std::size_t(standIn[i])] : -1;
+        if (index < 0 || !lastKept[std::size_t(index)] || mergedLast[std::size_t(index)])
+            continue;
+
+        const std::size_t kept = std::size_t(index);
         const Vector3 end = Sub(Add(originOf(bones[i].name), bones[i].end), places[kept]);
         out.bones[kept].end = Add(out.bones[kept].end, end);
         ends[kept] = Length(out.bones[kept].end);
