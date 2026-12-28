@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <iterator>
+#include <limits>
 #include <set>
 #include <tuple>
 #include <vector>
@@ -974,14 +975,158 @@ bool InsideSelectionVolume(const SelectionVolume& volume, bool sphere, const Vec
            std::fabs(local.z) <= volume.size.z * 0.5f;
 }
 
+const char* CheckSelectionRay(const SelectionRay& ray) {
+    const auto finite = [](const Vector3& v) {
+        return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+    };
+    if (!finite(ray.origin) || !finite(ray.direction)) return "the ray must be finite";
+    return nullptr;
+}
+
+bool HasSelectionRay(const SelectionRay& ray) {
+    if (CheckSelectionRay(ray)) return false;
+    const float lengthSq = ray.direction.x * ray.direction.x +
+                           ray.direction.y * ray.direction.y +
+                           ray.direction.z * ray.direction.z;
+    return lengthSq > 1e-12f;
+}
+
+static bool CastSelectionRay(const Source& src, const SelectionRay& ray, const std::vector<MFace>& faces,
+                             int& hitFace, float& hitDistance) {
+    const double dx = ray.direction.x, dy = ray.direction.y, dz = ray.direction.z;
+    const double len = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (!(len > 1e-12)) return false;
+
+    const double ux = dx / len, uy = dy / len, uz = dz / len;
+    const double ox = ray.origin.x, oy = ray.origin.y, oz = ray.origin.z;
+
+    bool found = false;
+    bool bestFront = false;
+    double bestT = std::numeric_limits<double>::infinity();
+
+    for (size_t i = 0; i < faces.size(); ++i) {
+        const auto& face = faces[i];
+        const Vector3& pa = src.vertex[face.a].position;
+        const Vector3& pb = src.vertex[face.b].position;
+        const Vector3& pc = src.vertex[face.c].position;
+
+        const double abx = double(pb.x) - pa.x, aby = double(pb.y) - pa.y, abz = double(pb.z) - pa.z;
+        const double acx = double(pc.x) - pa.x, acy = double(pc.y) - pa.y, acz = double(pc.z) - pa.z;
+
+        const double px = uy * acz - uz * acy;
+        const double py = uz * acx - ux * acz;
+        const double pz = ux * acy - uy * acx;
+        const double det = abx * px + aby * py + abz * pz;
+        if (std::fabs(det) < 1e-12) continue;
+
+        const double invDet = 1.0 / det;
+        const double tx = ox - pa.x, ty = oy - pa.y, tz = oz - pa.z;
+        const double u = (tx * px + ty * py + tz * pz) * invDet;
+        if (u < 0.0 || u > 1.0) continue;
+
+        const double qx = ty * abz - tz * aby;
+        const double qy = tz * abx - tx * abz;
+        const double qz = tx * aby - ty * abx;
+        const double v = (ux * qx + uy * qy + uz * qz) * invDet;
+        if (v < 0.0 || u + v > 1.0) continue;
+
+        const double t = (acx * qx + acy * qy + acz * qz) * invDet;
+        if (t < 0.0) continue;
+
+        // Faces use CW (v1, v3, v2) winding: det < 0 faces the incoming ray.
+        const bool front = det < 0.0;
+        const bool closer = t + 1e-5 < bestT;
+        const bool tieFront = std::fabs(t - bestT) <= 1e-5 && front && !bestFront;
+        if (found && !closer && !tieFront) continue;
+
+        found = true;
+        bestT = t;
+        bestFront = front;
+        hitFace = static_cast<int>(i);
+    }
+
+    if (!found) return false;
+    hitDistance = static_cast<float>(bestT);
+    return true;
+}
+
+// Floods across shared geometric edges (ignoring UV/normal/material splits), matching Blender's BMW_ISLAND.
+static void SelectLinkedFaces(const Source& src, const std::vector<MFace>& faces, int seedFace,
+                              std::vector<char>& matches) {
+    if (seedFace < 0 || static_cast<size_t>(seedFace) >= faces.size()) return;
+
+    int numPositions = 0;
+    const std::vector<int> posId = PositionIds(src, numPositions);
+
+    struct EdgeUse {
+        uint64_t key;
+        int face;
+        int slot;
+    };
+    std::vector<EdgeUse> uses;
+    uses.reserve(faces.size() * 3);
+    for (size_t f = 0; f < faces.size(); ++f) {
+        const uint32_t corners[3] = {faces[f].a, faces[f].b, faces[f].c};
+        for (int k = 0; k < 3; ++k) {
+            uint32_t a = static_cast<uint32_t>(posId[corners[k]]);
+            uint32_t b = static_cast<uint32_t>(posId[corners[(k + 1) % 3]]);
+            if (a == b) continue;
+            if (b < a) std::swap(a, b);
+            uses.push_back({(static_cast<uint64_t>(a) << 32) | b, static_cast<int>(f), k});
+        }
+    }
+
+    std::sort(uses.begin(), uses.end(), [](const EdgeUse& x, const EdgeUse& y) { return x.key < y.key; });
+
+    std::vector<int> faceEdges(faces.size() * 3, -1);
+    std::vector<int> edgeStart;
+    std::vector<int> edgeFaces;
+    edgeFaces.reserve(uses.size());
+    for (size_t i = 0; i < uses.size();) {
+        const int edgeId = static_cast<int>(edgeStart.size());
+        edgeStart.push_back(static_cast<int>(edgeFaces.size()));
+        const uint64_t key = uses[i].key;
+        for (; i < uses.size() && uses[i].key == key; ++i) {
+            faceEdges[static_cast<size_t>(uses[i].face) * 3 + static_cast<size_t>(uses[i].slot)] = edgeId;
+            edgeFaces.push_back(uses[i].face);
+        }
+    }
+    edgeStart.push_back(static_cast<int>(edgeFaces.size()));
+
+    std::vector<char> visited(faces.size(), 0);
+    std::vector<int> queue;
+    queue.push_back(seedFace);
+    visited[static_cast<size_t>(seedFace)] = 1;
+
+    for (size_t head = 0; head < queue.size(); ++head) {
+        const int face = queue[head];
+        const MFace& mf = faces[static_cast<size_t>(face)];
+        matches[mf.a] = 1;
+        matches[mf.b] = 1;
+        matches[mf.c] = 1;
+
+        for (int k = 0; k < 3; ++k) {
+            const int edgeId = faceEdges[static_cast<size_t>(face) * 3 + static_cast<size_t>(k)];
+            if (edgeId < 0) continue;
+
+            for (int j = edgeStart[static_cast<size_t>(edgeId)]; j < edgeStart[static_cast<size_t>(edgeId) + 1]; ++j) {
+                const int next = edgeFaces[static_cast<size_t>(j)];
+                if (visited[static_cast<size_t>(next)]) continue;
+                visited[static_cast<size_t>(next)] = 1;
+                queue.push_back(next);
+            }
+        }
+    }
+}
+
 static const char* OperationPerfName(MeshOperation kind) {
     static const char* const kNames[] = {
         "select stream", "select material", "select mesh", "select mesh by stream",
         "select weights", "set weight", "shift weights",
         "select all", "select none", "invert selection", "delete faces",
         "delete vertices", "duplicate", "replace material", "add material suffix", "flip normals", "weld",
-        "inflate", "switch uv", "select box", "select sphere"};
-    static_assert(std::size(kNames) == static_cast<size_t>(MeshOperation::SelectSphere) + 1);
+        "inflate", "switch uv", "select box", "select sphere", "select faces"};
+    static_assert(std::size(kNames) == static_cast<size_t>(MeshOperation::SelectFaces) + 1);
     const size_t i = static_cast<size_t>(kind);
     return i < std::size(kNames) ? kNames[i] : "other";
 }
@@ -994,6 +1139,7 @@ static const char* SelectorName(const EditMeshOperation& op) {
     case MeshOperation::SelectMeshByStream: return "$selectmeshbystream";
     case MeshOperation::SelectBox: return "select box";
     case MeshOperation::SelectSphere: return "select sphere";
+    case MeshOperation::SelectFaces: return "select faces";
     case MeshOperation::SelectWeights: return "$selectweights";
     default: return nullptr;
     }
@@ -1087,9 +1233,27 @@ bool ApplyEditMesh(Source& src, MaterialTable& mats,
         if (op.kind == MeshOperation::SelectStream || op.kind == MeshOperation::SelectMaterial ||
             op.kind == MeshOperation::SelectMesh || op.kind == MeshOperation::SelectMeshByStream ||
             op.kind == MeshOperation::SelectWeights || op.kind == MeshOperation::SelectBox ||
-            op.kind == MeshOperation::SelectSphere) {
+            op.kind == MeshOperation::SelectSphere || op.kind == MeshOperation::SelectFaces) {
             std::vector<char> matches(selection.size(), 0);
-            if (op.kind == MeshOperation::SelectBox || op.kind == MeshOperation::SelectSphere) {
+            if (op.kind == MeshOperation::SelectFaces) {
+                if (const char* problem = CheckSelectionRay(op.ray))
+                    return fail(std::string("select faces: ") + problem);
+                if (HasSelectionRay(op.ray)) {
+                    const auto faces = AbsoluteFaces(src);
+                    int hitFace = -1;
+                    float hitDistance = 0.0f;
+                    if (CastSelectionRay(src, op.ray, faces, hitFace, hitDistance)) {
+                        if (op.selectLinked) {
+                            SelectLinkedFaces(src, faces, hitFace, matches);
+                        } else {
+                            const MFace& mf = faces[static_cast<size_t>(hitFace)];
+                            matches[mf.a] = 1;
+                            matches[mf.b] = 1;
+                            matches[mf.c] = 1;
+                        }
+                    }
+                }
+            } else if (op.kind == MeshOperation::SelectBox || op.kind == MeshOperation::SelectSphere) {
                 const bool sphere = op.kind == MeshOperation::SelectSphere;
                 if (const char* problem = CheckSelectionVolume(op.volume, sphere))
                     return fail(std::string(sphere ? "select sphere: " : "select box: ") + problem);

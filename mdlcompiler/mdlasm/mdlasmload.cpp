@@ -540,6 +540,11 @@ bool Meshes(Load& l) {
         edit.filter = source.filter;
         edit.noMorph = source.effectiveNoMorph();
         edit.ignoreMorphNormals = source.effectiveIgnoreMorphNormals();
+        edit.generateStereoSplit = source.effectiveGenerateStereoSplit();
+        edit.stereoSplitRatio = source.effectiveStereoSplitRatio();
+        if (edit.generateStereoSplit && (!std::isfinite(edit.stereoSplitRatio)
+                                         || edit.stereoSplitRatio < 0.0f || edit.stereoSplitRatio > 1.0f))
+            return c.Fail(line, "stereo split ratio must be between 0 and 1");
         int nextTag = 1;
         for (const md::MeshSimplifyNode& simplify : source.simplifies) {
             if (!simplify.enabled) continue;
@@ -1539,7 +1544,10 @@ bool Flex(Load& l) {
         const bool listed = std::ranges::any_of(c.manual.stereoSplits, [&](const auto& entry) {
             return _stricmp(entry.name.c_str(), morph->c_str()) == 0;
         });
-        if (!listed) c.manual.stereoSplits.push_back({*morph, split.factor});
+        if (!listed) {
+            const float factor = split.source ? 0.0f : split.factor;
+            c.manual.stereoSplits.push_back({*morph, factor, !split.source});
+        }
     }
 
     const md::Document* document = &d;

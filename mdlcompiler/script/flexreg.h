@@ -68,6 +68,7 @@ struct ManualFlex {
     struct StereoSplit {
         std::string name;
         float factor = 0.0f;
+        bool quietOverride = false;
     };
 
     // $flex2way / $flexnway: one slider driving `morphs` through 2WAY / NWAY ops

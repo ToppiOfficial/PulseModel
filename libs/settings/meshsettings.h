@@ -63,7 +63,7 @@ enum class MeshOperation {
     SelectWeights, SetWeight, ShiftWeights,
     SelectAll, SelectNone, InvertSelection, DeleteFaces,
     DeleteVertices, Duplicate, ReplaceMaterial, AddMaterialSuffix, FlipNormals, Weld, Inflate,
-    SwitchUV, SelectBox, SelectSphere
+    SwitchUV, SelectBox, SelectSphere, SelectFaces
 };
 
 // Select box / select sphere region in the source's bind space: an oriented box
@@ -71,6 +71,11 @@ enum class MeshOperation {
 struct SelectionVolume {
     Vector3 center{}, size{1.0f, 1.0f, 1.0f}, angles{};
     float radius = 1.0f;
+};
+
+// Select faces ray in the source's bind space.
+struct SelectionRay {
+    Vector3 origin{}, direction{};
 };
 
 struct EditMeshOperation {
@@ -88,9 +93,11 @@ struct EditMeshOperation {
     Vector3 offset{}, angles{};
     std::vector<std::string> materials;
     SelectionVolume volume;
+    SelectionRay ray;
     float value = 0.5f, thicknessClamp = 0.0f;
     bool replaceSelection = false, hull = true, sharpEdges = false;
     bool selectChildren = false;
+    bool selectLinked = false;
     bool contains = false; // material/mesh selection: case-insensitive substring match
     bool worldAxes = false;
     bool ignoreSelectWarn = false;

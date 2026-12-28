@@ -180,10 +180,18 @@ source::SelectionVolume readVolume(core::BinaryReader& in)
     return volume;
 }
 
+source::SelectionRay readRay(core::BinaryReader& in)
+{
+    source::SelectionRay ray;
+    ray.origin = readVector(in);
+    ray.direction = readVector(in);
+    return ray;
+}
+
 source::EditMeshOperation readOperation(core::BinaryReader& in)
 {
     source::EditMeshOperation op;
-    op.kind = readEnum<source::MeshOperation>(in, std::uint32_t(source::MeshOperation::SelectSphere));
+    op.kind = readEnum<source::MeshOperation>(in, std::uint32_t(source::MeshOperation::SelectFaces));
     op.combine = readEnum<source::SelectionCombine>(in, std::uint32_t(source::SelectionCombine::Intersect));
     op.name = in.text();
     op.residualBone = in.text();
@@ -206,6 +214,10 @@ source::EditMeshOperation readOperation(core::BinaryReader& in)
     op.worldAxes = in.read<bool>();
     op.ignoreSelectWarn = in.read<bool>();
     op.volume = readVolume(in);
+    if (in.remaining()) {
+        op.ray = readRay(in);
+        op.selectLinked = in.read<bool>();
+    }
     return op;
 }
 
@@ -305,6 +317,12 @@ MeshMorphNode readMeshMorph(core::BinaryReader& in)
     node.enabled = in.read<bool>();
     node.skipMorphs = in.read<bool>();
     node.ignoreMorphNormals = in.read<bool>();
+    if (in.remaining()) {
+        node.generateStereoSplit = in.read<bool>();
+        node.stereoSplitRatio = in.read<float>();
+        if (!std::isfinite(node.stereoSplitRatio))
+            throw std::runtime_error("Invalid stereo split ratio.");
+    }
     return node;
 }
 
@@ -1846,6 +1864,8 @@ Document readDocument(core::ChunkReader& reader)
                     split.factor = record.read<float>();
                     if (!std::isfinite(split.factor)) throw std::runtime_error("Invalid morph split factor.");
                     split.split = record.read<bool>();
+                    if (record.remaining()) split.source = record.read<bool>();
+                    else split.source = split.factor == 0.0f;
                     document.flexSplits.push_back(std::move(split));
                 });
             } else if (chunk.type == AnimNodesChunk) {
@@ -1873,7 +1893,7 @@ Document readDocument(core::ChunkReader& reader)
         if (node.type != FlexNodeType::MorphSplit || node.muted || node.name.empty()) continue;
 
         const bool listed = std::ranges::any_of(document.flexSplits, [&](const FlexSplit& split) { return sameMorph(split.morph, node.name); });
-        if (!listed) document.flexSplits.push_back({node.name, node.values[0]});
+        if (!listed) document.flexSplits.push_back({node.name, node.values[0], true, false, node.values[0] == 0.0f});
     }
     std::erase_if(document.flexNodes, [](const FlexNode& node) { return node.type == FlexNodeType::MorphSplit; });
 

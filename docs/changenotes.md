@@ -1,7 +1,4 @@
-## mdlcompiler (1.100.3 -> 1.101.0)
+## mdlcompiler (1.101.0 -> 1.103.0)
 
-- `.mdlasm`: a Realign bone step can align a bone to its only child, and one in Skeleton or Bone Markup can leave animations as they are. Needs PulseStudio 46.9.0.
-- `.mdlasm`: Skeleton Stack Operations also work in the Skeleton category. They replace the Realign Bone node.
-- `.mdlasm`: a Realign bone step now also reaches bones that only a Bone Definition adds.
-- `.mdlasm`: all unnamed Bone Markup Skeleton Stack Operations of a prefab are imported. Only the first one was before.
-- `.mdlasm` files use format 36. Open and save older ones in PulseStudio before compiling.
+- `.mdlasm`: add Select faces mesh operation with ray-cast face picking and optional Select linked edge flood (format 36).
+- `.mdlasm`: add Morph Params `generateStereoSplit` / `stereoSplitRatio` (default off / 0.9) and `FlexSplit::source` override flag (format 36).

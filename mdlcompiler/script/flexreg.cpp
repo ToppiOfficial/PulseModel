@@ -1057,7 +1057,7 @@ bool ApplyStereoSplits(cm::CompileInput& in, const ManualFlex& manual, std::stri
                     key.stereo = true;
                 }
                 if (split.factor != 0.0f) {
-                    if (hadBalance[i]) {
+                    if (hadBalance[i] && !split.quietOverride) {
                         hadBalance[i] = 0;
                         std::fprintf(stderr,
                                      "warning: %s: $morphsplitstereo splitfactor overrides the "

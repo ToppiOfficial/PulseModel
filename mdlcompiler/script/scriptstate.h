@@ -44,6 +44,8 @@ struct MeshEdit {
     std::vector<char> startNoneEditBlocks;
     bool noMorph = false;
     bool ignoreMorphNormals = false; // .mdlasm only; zeroes every morph normal delta after the edits
+    bool generateStereoSplit = false; // .mdlasm only; writes per-vertex balance from base vertex X
+    float stereoSplitRatio = 0.9f;
     bool skeletalAwareDecimation = false; // $use_skeletalaware_decimation
     // $decimate / $decimatemesh in script order: (factor, face tag or -1 = all)
     std::vector<std::pair<float, int>> decimates;

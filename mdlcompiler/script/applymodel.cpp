@@ -105,6 +105,32 @@ bool ApplyRenderMesh(ScriptState& c, int startLine, const std::string& name, con
                 vertex.normal = {};
     }
 
+    // Matches SourceModel's stereo balance: +X is left (0.0), midline is 0.5, -X is right (1.0).
+    if (edit.generateStereoSplit && !edit.noMorph && !src->vertex.empty()) {
+        float low = src->vertex[0].position.x;
+        float high = low;
+        for (const auto& vertex : src->vertex) {
+            low = std::min(low, vertex.position.x);
+            high = std::max(high, vertex.position.x);
+        }
+
+        const float ratio = std::clamp(edit.stereoSplitRatio, 0.0f, 1.0f);
+        const float width = (high - low) * (1.0f - ratio);
+        const auto balanceAt = [width](float x) -> float {
+            if (width <= 1e-12f)
+                return x > 0.0f ? 0.0f : (x < 0.0f ? 1.0f : 0.5f);
+            return std::clamp(0.5f - x / (2.0f * width), 0.0f, 1.0f);
+        };
+
+        for (auto& morph : src->morphs) {
+            for (auto& vertex : morph.vanims) {
+                if (vertex.vertex >= 0 && vertex.vertex < static_cast<int>(src->vertex.size()))
+                    vertex.side = balanceAt(src->vertex[vertex.vertex].position.x);
+            }
+        }
+        src->hasBalanceData = true;
+    }
+
     src->editStreams.clear();
     src->editMeshes.clear();
     src->vertexEditMesh.clear();

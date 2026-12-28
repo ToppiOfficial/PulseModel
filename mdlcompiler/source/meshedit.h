@@ -23,6 +23,12 @@ const char* CheckSelectionVolume(const SelectionVolume& volume, bool sphere);
 // Points on the surface count as inside.
 bool InsideSelectionVolume(const SelectionVolume& volume, bool sphere, const Vector3& point);
 
+// Null when the ray is finite, else what is wrong with it.
+const char* CheckSelectionRay(const SelectionRay& ray);
+
+// True when the ray is finite and its direction has usable length.
+bool HasSelectionRay(const SelectionRay& ray);
+
 // With `reached`, the block is a .mdlasm Meshes band edit applied to one of many meshes: a bone or stream this mesh
 // lacks selects nothing or skips the step instead of failing, nothing warns, and reached[i] is set for each step that
 // matched or found its target here. The caller warns once for the steps no mesh reached (EditMeshMissWarning).

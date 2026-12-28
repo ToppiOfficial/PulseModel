@@ -67,6 +67,8 @@ struct MeshMorphNode
     bool enabled = true;
     bool skipMorphs = false;
     bool ignoreMorphNormals = false;
+    bool generateStereoSplit = false;
+    float stereoSplitRatio = 0.9f;
 };
 
 struct MeshSimplifyNode
@@ -103,6 +105,20 @@ struct RenderMeshEdit
         for (const auto& node : morphParams)
             if (node.enabled) return node.ignoreMorphNormals;
         return false;
+    }
+
+    bool effectiveGenerateStereoSplit() const
+    {
+        for (const auto& node : morphParams)
+            if (node.enabled) return node.generateStereoSplit;
+        return false;
+    }
+
+    float effectiveStereoSplitRatio() const
+    {
+        for (const auto& node : morphParams)
+            if (node.enabled) return node.stereoSplitRatio;
+        return 0.9f;
     }
 };
 
@@ -824,6 +840,7 @@ struct FlexSplit
     float factor = 0.0f;
     bool split = true;     // false keeps the morph joined over a prefab's split; writes nothing
     bool imported = false; // came with a prefab's meshes; not reported when no mesh has the morph
+    bool source = true;    // true uses the mesh balance from the source file or Morph Params
 };
 
 
