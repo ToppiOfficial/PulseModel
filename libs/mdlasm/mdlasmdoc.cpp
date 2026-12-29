@@ -193,6 +193,7 @@ void ApplyOutline(Document& document)
     Reorder(document.eyeballs, order, RowType::Eyeball);
     Reorder(document.eyelids, order, RowType::Eyelid);
     Reorder(document.setFlexes, order, RowType::SetFlex);
+    Reorder(document.cloneMorphs, order, RowType::CloneMorph);
     Reorder(document.hitboxSets, order, RowType::HitboxSet);
     Reorder(document.physicsNodes, order, RowType::Physics);
     Reorder(document.boneMarkups, order, RowType::BoneMarkup);
@@ -231,6 +232,7 @@ void ApplyOutline(Document& document)
     follow(document.eyeballs, RowType::Eyeball);
     follow(document.eyelids, RowType::Eyelid);
     follow(document.setFlexes, RowType::SetFlex);
+    follow(document.cloneMorphs, RowType::CloneMorph);
     follow(document.hitboxSets, RowType::HitboxSet);
     follow(document.physicsNodes, RowType::Physics);
     follow(document.boneMarkups, RowType::BoneMarkup);

@@ -359,6 +359,10 @@ MeshEntry readMesh(core::BinaryReader& in)
     edit.filter = readFilter(in);
     mesh.enabled = in.read<bool>();
     mesh.importScale = in.read<float>();
+    if (in.remaining()) {
+        mesh.importOrigin = readVector(in);
+        mesh.importAngles = readVector(in);
+    }
     return mesh;
 }
 
@@ -519,6 +523,18 @@ SetFlexNode readSetFlex(core::BinaryReader& in)
     node.morph = in.text();
     node.strength = in.read<float>();
     if (!std::isfinite(node.strength)) throw std::runtime_error("Invalid Set Flex strength.");
+    return node;
+}
+
+CloneMorphNode readCloneMorph(core::BinaryReader& in)
+{
+    CloneMorphNode node;
+    node.uid = in.read<Uid>();
+    if (!node.uid) throw std::runtime_error("Invalid Clone Morph ID.");
+
+    node.enabled = in.read<bool>();
+    node.name = in.text();
+    node.morph = in.text();
     return node;
 }
 
@@ -1611,6 +1627,7 @@ private:
         case RowType::Eyeball: return push(d.eyeballs, type, readEyeball(in));
         case RowType::Eyelid: return push(d.eyelids, type, readEyelid(in));
         case RowType::SetFlex: return push(d.setFlexes, type, readSetFlex(in));
+        case RowType::CloneMorph: return push(d.cloneMorphs, type, readCloneMorph(in));
         case RowType::HitboxSet: return push(d.hitboxSets, type, readHitboxSet(in));
         case RowType::Hitbox: {
             auto& set = owner(d.hitboxSets, parent, RowType::HitboxSet);
@@ -1694,7 +1711,8 @@ bool BelongsIn(const Document& document, const RowRef& row, Band band)
     case RowType::Attachment: return band == Band::Attachments;
     case RowType::Eyeball:
     case RowType::Eyelid:
-    case RowType::SetFlex: return band == Band::FaceMarkup;
+    case RowType::SetFlex:
+    case RowType::CloneMorph: return band == Band::FaceMarkup;
     case RowType::HitboxSet: return band == Band::Hitboxes;
     case RowType::Lod: return band == Band::Lods;
     case RowType::JiggleChainOptimize:
@@ -1927,6 +1945,7 @@ Document readDocument(core::ChunkReader& reader)
     keepOwnSwitch(document.eyeballs);
     keepOwnSwitch(document.eyelids);
     keepOwnSwitch(document.setFlexes);
+    keepOwnSwitch(document.cloneMorphs);
     keepOwnSwitch(document.hitboxSets);
     keepOwnSwitch(document.physicsNodes);
     keepOwnSwitch(document.boneMarkups);

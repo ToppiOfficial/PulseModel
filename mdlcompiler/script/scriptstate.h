@@ -34,6 +34,7 @@ namespace detail {
 struct MeshEdit {
     std::string name; // the $rendermesh alias, for the load print
     source::MeshFilter filter;
+    source::Vector3 importOrigin, importAngles; // .mdlasm only; PlaceSource before the edits, $scale applied
     std::vector<std::vector<source::EditMeshOperation>> editBlocks;
     std::vector<std::vector<source::EditSkeletonOperation>> skeletonBlocks;
     std::vector<std::pair<bool, size_t>> editOrder; // (is skeleton, block index), script order

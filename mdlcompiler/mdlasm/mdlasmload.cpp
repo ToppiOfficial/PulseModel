@@ -580,12 +580,40 @@ bool Meshes(Load& l) {
         if (!std::isfinite(entry.importScale) || entry.importScale <= 0.0f)
             return c.Fail(line, "import scale must be finite and greater than 0");
 
+        const auto finite = [](const pm::Vector3& v) {
+            return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+        };
+        if (!finite(entry.importOrigin) || !finite(entry.importAngles))
+            return c.Fail(line, "import origin and import angles must be finite");
+        edit.importOrigin = {entry.importOrigin.x * c.in.scale, entry.importOrigin.y * c.in.scale,
+                             entry.importOrigin.z * c.in.scale};
+        edit.importAngles = entry.importAngles;
+
         const ScopedScale scale(c.in.scale, entry.importScale);
         if (!ApplyRenderMesh(c, line, source.name, VirtualName(entry.source, *file), edit))
             return false;
     }
 
     WarnUnreached(l, bandEdits);
+    return true;
+}
+
+// Runs before a Model Group fuses its meshes and before the wrinkle scales, $setflex and stereo splits, so each copy
+// is the whole morph. In list order: a later node can copy an earlier node's morph.
+bool CloneMorphs(Load& l) {
+    for (const md::CloneMorphNode& node : l.d.cloneMorphs) {
+        if (!node.enabled || node.name.empty() || node.morph.empty()) continue;
+
+        const int line = l.Node("Clone Morph: " + Quoted(node.name));
+        bool found = false;
+        for (const auto& [mesh, src] : l.c.rendermeshes) {
+            const source::MorphClone result = source::CloneMorph(*src, node.morph, node.name);
+            found |= result != source::MorphClone::NoMorph;
+            if (result == source::MorphClone::NameTaken)
+                l.Warn(line, "mesh " + Quoted(mesh) + " already has a morph with this name and keeps its own");
+        }
+        if (!found) l.Warn(line, "no mesh has the morph " + Quoted(node.morph) + ", so it is skipped");
+    }
     return true;
 }
 
@@ -989,6 +1017,9 @@ bool BoneMarkups(Load& l) {
                     for (const md::ProceduralTrigger& trigger : procedural->triggers) {
                         ++number;
                         if (!trigger.enabled) continue;
+                        // The fit never writes more triggers than the cap, so it reads no more poses either.
+                        if (procedural->smartBlend && pb.triggers.size() >= size_t(pulse::limits::kMaxProceduralTriggers))
+                            break;
 
                         // The base position joins the trigger position before the model scale.
                         const md::HelperPose helperPose = trigger.helperPose(helper);
@@ -997,21 +1028,16 @@ bool BoneMarkups(Load& l) {
                                               procedural->basePosition.z + helperPose.position.z};
                         // Smart Blend replaces the tolerance and does not twist, so each trigger is one target pose.
                         const float tolerance = procedural->smartBlend ? 1.0f : trigger.tolerance;
-                        const size_t count = pb.triggers.size();
                         if (!AddTrigger(c, line, pb, tolerance, trigger.driverAngles, helperPose.angles, pos,
-                                        !procedural->local))
+                                        !procedural->local, false))
                             return false;
-                        // AddTrigger drops a trigger past the cap.
-                        if (pb.triggers.size() > count) pb.triggers.back().number = number;
+                        pb.triggers.back().number = number;
                         if (trigger.kind != md::TriggerKind::Twist || procedural->smartBlend) continue;
 
-                        // AddTrigger drops a trigger past the cap, so only a pushed one is twisted.
                         for (const float sign : {1.0f, -1.0f}) {
-                            const size_t before = pb.triggers.size();
                             if (!AddTrigger(c, line, pb, trigger.tolerance, trigger.driverAngles, helperPose.angles, pos,
-                                            !procedural->local))
+                                            !procedural->local, false))
                                 return false;
-                            if (pb.triggers.size() == before) break;
 
                             auto& twisted = pb.triggers.back();
                             const float helperSign = trigger.invertHelperTwist ? -sign : sign;
@@ -1658,6 +1684,7 @@ constexpr Pass kPasses[] = {
     BoneFlags,
     BoneContents,
     Meshes,
+    CloneMorphs,
     SourceSkeletonEdits,
     Groups,
     Lods,

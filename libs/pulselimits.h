@@ -87,7 +87,8 @@ inline constexpr int kMaxJiggleBones = kMaxScriptBones; // one per bone
 inline constexpr int kMaxHitboxSets     = kUncapped; // [file] 12 bytes each
 inline constexpr int kMaxHitboxesPerSet = kUncapped; // [file] 68 bytes each
 inline constexpr int kMaxProceduralBones = kMaxScriptBones; // one per bone
-// authored ceiling, not a soft budget.
+// [engine] SDK 2013's DoQuatInterpBone (bone_setup.cpp) holds 32 weights per bone and never checks the count.
+// `.mdlasm` writes the rest with a warning, `.qc` drops them like stock studiomdl.
 inline constexpr int kMaxProceduralTriggers = 32;
 
 // --- Coordinates ----------------------------------------------------------

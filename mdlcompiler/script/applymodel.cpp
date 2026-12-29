@@ -69,6 +69,8 @@ bool ApplyRenderMesh(ScriptState& c, int startLine, const std::string& name, con
             return c.Fail(line, "cannot load \"" + full.string() + "\": " + loadErr);
     }
 
+    source::PlaceSource(*src, edit.importOrigin, edit.importAngles);
+
     for (const auto& [factor, tag] : edit.decimates) {
         PULSE_PERF("rendermesh", "$decimate");
         source::SimplifyFaces(*src, *src, factor, c.in.archetype == cm::Archetype::Static,

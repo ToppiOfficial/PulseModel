@@ -10,12 +10,15 @@
 #include "common/dependencies.h"
 #include "common/diagnostic.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -43,6 +46,12 @@ pm::matrix3x4 ToMatrix3x4(const ufbx_matrix& m) {
 
 pm::Vector3 ToVec3(const ufbx_vec3& v) {
     return pm::Vector3{static_cast<float>(v.x), static_cast<float>(v.y), static_cast<float>(v.z)};
+}
+
+std::string Lowered(std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return text;
 }
 
 // DFS from the root so localBone[] is parents-before-children, which the
@@ -97,12 +106,65 @@ void SampleFrame(const ufbx_scene* scene, const std::unordered_map<uint32_t, int
     }
 }
 
+// Bones merge by name, in any case, so nodes that share one at different places each need their own: the first keeps
+// it and the others are numbered. Nodes at the same place stay one bone, such as a mesh on the joint it is named after.
+void NumberRepeatedNodes(const ufbx_scene* scene, const std::unordered_map<uint32_t, int>& nodeToBone,
+                         Source& out) {
+    constexpr float kSamePlace = 1e-3f; // per matrix element, positions in file units
+    const size_t count = out.localBone.size();
+
+    // Rest transforms in file units, so an import scale never changes the names.
+    std::vector<SrcBonePose> rest(count);
+    SampleFrame(scene, nodeToBone, 1.0f, rest);
+    std::vector<pm::matrix3x4> place(count);
+    std::vector<std::string> shared(count);
+    std::set<std::string> taken;
+    for (size_t i = 0; i < count; ++i) {
+        const LocalBone& bone = out.localBone[i];
+        pm::AngleMatrix(rest[i].rot, rest[i].pos, place[i]);
+        if (bone.parent >= 0)
+            place[i] = pm::ConcatTransforms(place[bone.parent], place[i]);
+
+        shared[i] = Lowered(bone.name);
+        taken.insert(shared[i]);
+    }
+
+    // Joints go first, so a mesh never takes the name of one.
+    std::unordered_map<std::string, std::vector<size_t>> named;
+    for (const bool meshes : {false, true}) {
+        for (size_t i = 0; i < count; ++i) {
+            LocalBone& bone = out.localBone[i];
+            if (bone.isNonSkeletal != meshes)
+                continue;
+
+            std::vector<size_t>& others = named[shared[i]];
+            const auto same = std::find_if(others.begin(), others.end(), [&](size_t other) {
+                return pm::MatricesAreEqual(place[other], place[i], kSamePlace);
+            });
+            if (same != others.end()) {
+                bone.name = out.localBone[*same].name;
+                continue;
+            }
+
+            if (!others.empty()) {
+                const std::string base = bone.name;
+                size_t number = others.size();
+                do
+                    bone.name = base + "_" + std::to_string(++number);
+                while (!taken.insert(Lowered(bone.name)).second);
+            }
+            others.push_back(i);
+        }
+    }
+}
+
 // Rest transforms become the bind pose: an FBX exported in a pose
 // other than its bind pose will bind wrong - the fix is ufbx_scene.poses
 // (is_bind_pose) per skin cluster, added when a sample actually needs it.
 void BuildSkeleton(const ufbx_scene* scene, float scale, Source& out,
                    std::unordered_map<uint32_t, int>& nodeToBone) {
     AddNodes(scene->root_node, -1, false, out, nodeToBone);
+    NumberRepeatedNodes(scene, nodeToBone, out);
     out.numbones = static_cast<int>(out.localBone.size());
 
     SourceAnim anim;

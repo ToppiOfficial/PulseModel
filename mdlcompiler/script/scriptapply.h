@@ -44,7 +44,7 @@ float DegToRad(float deg);
 float RadToDeg(float rad);
 
 // Attachments, hitboxes and bone markup. AddTrigger appends one $driverbone trigger (degrees in,
-// scaled position).
+// scaled position); `capped` drops the ones past kMaxProceduralTriggers.
 bool ApplyAttachment(ScriptState& c, ScriptState::PendingAttachment a);
 void ApplyDeclareAttachment(ScriptState& c, std::string name);
 bool ApplyHbox(ScriptState& c, int line, cm::HitboxSet& set, cm::HitBox hb);
@@ -56,7 +56,7 @@ bool ApplyIkChain(ScriptState& c, int line, cm::IkChain chain);
 bool ApplyIkAutoplayLock(ScriptState& c, int line, cm::IkLock lock);
 bool AddTrigger(ScriptState& c, int line, cm::ProceduralBone& pb, float tolDeg,
                 const pm::Vector3& driverRotDeg, const pm::Vector3& helperRotDeg,
-                const pm::Vector3& pos, bool absolutePose);
+                const pm::Vector3& pos, bool absolutePose, bool capped = true);
 
 // Animations and sequences. ApplyAnimation registers a named $animation, AddImpliedAnimation one only a $sequence
 // owns (it returns the index into the animation list). ApplySequence takes the indexes of its blend animations;

@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
 
 namespace pulse::loader {
@@ -168,9 +167,9 @@ void AddQuatInterpBone(const dmx::Element* dag, float scale, cm::CompileInput& i
     const dmx::Vector3 basePos = dag->GetVector3("basePos");
     for (size_t t = 0; t < count; ++t) {
         if (pb.triggers.size() >= static_cast<size_t>(lim::kMaxProceduralTriggers)) {
-            std::fprintf(stderr, "animconstraint \"%s\": more than %d triggers; "
-                                 "dropping the rest\n",
-                         name.c_str(), lim::kMaxProceduralTriggers);
+            pulse::diag::Warnf("procedural bone \"%s\" has more than %d triggers, the most the engine holds; "
+                               "the rest are dropped",
+                               name.c_str(), lim::kMaxProceduralTriggers);
             break;
         }
         float tolDeg = (*tolerances)[t];

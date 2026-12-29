@@ -1028,6 +1028,7 @@ bool CmdProceduralBones(QcReader& c, const Token& cmd) {
             pos = {basepos.x + pos.x, basepos.y + pos.y, basepos.z + pos.z};
             if (!AddTrigger(c, at.line, *cur, tol, driverRot, helperRot, pos, true))
                 return false;
+            if (cur->droppedTriggers) continue;
 
             // rotateaxis pre-rotates the helper pose, jointorient post-rotates it
             pm::Quaternion& q = cur->triggers.back().quat;

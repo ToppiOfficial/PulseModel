@@ -29,6 +29,31 @@ namespace pulse::source {
 namespace pm = pulse::math;
 namespace lim = pulse::limits;
 
+MorphClone CloneMorph(Source& src, const std::string& from, const std::string& to) {
+    const auto find = [](const auto& entries, const std::string& name) {
+        return std::find_if(entries.begin(), entries.end(), [&](const auto& entry) {
+            return _stricmp(entry.name.c_str(), name.c_str()) == 0;
+        });
+    };
+    const auto original = find(src.morphs, from);
+    if (original == src.morphs.end())
+        return MorphClone::NoMorph;
+    if (find(src.morphs, to) != src.morphs.end())
+        return MorphClone::NameTaken;
+
+    SrcMorphAnim copy = *original;
+    copy.name = to;
+    src.morphs.push_back(std::move(copy));
+
+    SrcFlexKey key;
+    if (const auto found = find(src.flexkeys, from); found != src.flexkeys.end())
+        key = *found;
+    key.name = to;
+    key.stereo = false;
+    src.flexkeys.push_back(std::move(key));
+    return MorphClone::Cloned;
+}
+
 void ApplyWrinkleScales(Source& src, std::vector<WrinkleScaleOption>& opts) {
     for (WrinkleScaleOption& w : opts) {
         SrcMorphAnim* morph = nullptr;
@@ -947,6 +972,47 @@ void FlipNormals(Source& src) {
             va.normal = {-va.normal.x, -va.normal.y, -va.normal.z};
     for (SrcFace& face : src.face)
         std::swap(face.b, face.c);
+}
+
+void PlaceSource(Source& src, const Vector3& origin, const Vector3& anglesDeg) {
+    const auto isZero = [](const Vector3& v) { return v.x == 0.0f && v.y == 0.0f && v.z == 0.0f; };
+    if (isZero(origin) && isZero(anglesDeg))
+        return;
+
+    pm::matrix3x4 place;
+    pm::AngleMatrixDeg(anglesDeg, place);
+    place.m[0][3] = origin.x;
+    place.m[1][3] = origin.y;
+    place.m[2][3] = origin.z;
+
+    for (SrcVertex& v : src.vertex) {
+        const Vector3 tangent = pm::VectorRotate({v.tangentS.x, v.tangentS.y, v.tangentS.z}, place);
+        v.position = pm::VectorTransform(v.position, place);
+        v.normal = pm::VectorRotate(v.normal, place);
+        v.tangentS = {tangent.x, tangent.y, tangent.z, v.tangentS.w};
+    }
+    for (SrcMorphAnim& morph : src.morphs) {
+        for (SrcVertAnim& va : morph.vanims) {
+            va.pos = pm::VectorRotate(va.pos, place);
+            va.normal = pm::VectorRotate(va.normal, place);
+        }
+    }
+
+    // The other bones are relative to a root, so they follow it.
+    for (SourceAnim& anim : src.anims) {
+        for (std::vector<SrcBonePose>& frame : anim.frames) {
+            for (size_t i = 0; i < frame.size() && i < src.localBone.size(); ++i) {
+                if (src.localBone[i].parent >= 0)
+                    continue;
+
+                pm::matrix3x4 root;
+                pm::AngleMatrix(frame[i].rot, frame[i].pos, root);
+                pm::MatrixAngles(pm::ConcatTransforms(place, root), frame[i].rot, frame[i].pos);
+            }
+        }
+    }
+    for (matrix3x4& bind : src.boneToPose)
+        bind = pm::ConcatTransforms(place, bind);
 }
 
 const char* CheckSelectionVolume(const SelectionVolume& volume, bool sphere) {

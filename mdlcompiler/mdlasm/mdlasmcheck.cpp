@@ -235,12 +235,28 @@ void MarkupClashes(const Document& d) {
     }
 }
 
+// The triggers an entry compiles to on each of its bones. Smart Blend reads a Trigger Twist as one pose.
+int CompiledTriggers(const ProceduralSettings& settings) {
+    int count = 0;
+    for (const ProceduralTrigger& trigger : settings.triggers)
+        if (trigger.enabled) count += trigger.kind == TriggerKind::Twist && !settings.smartBlend ? 3 : 1;
+    return count;
+}
+
 void DriverEntry(const std::string& label, const ProceduralSettings& settings, const std::map<std::string, int>& entries) {
     const auto chained = entries.find(Lowered(settings.driver));
     if (chained != entries.end() && chained->second > 1)
         Warn(label, "the driver " + Quoted(settings.driver) + " has several procedural entries; only its last one is read");
     if (settings.smartBlend && !(settings.twistRange >= 0.0f && settings.twistRange <= 180.0f))
         Warn(label, "the twist range must be 0 to 180 degrees");
+
+    const int compiled = CompiledTriggers(settings);
+    const std::string limit = std::to_string(limits::kMaxProceduralTriggers);
+    if (compiled > limits::kMaxProceduralTriggers && settings.smartBlend)
+        Warn(label, "Smart Blend reads only the first " + limit + " of its " + std::to_string(compiled) + " triggers");
+    else if (compiled > limits::kMaxProceduralTriggers)
+        Warn(label, "compiles to " + std::to_string(compiled) + " triggers (a Trigger Twist counts as 3); the engine holds " + limit +
+                        " per bone and can crash above that");
 
     int number = 0;
     for (const ProceduralTrigger& trigger : settings.triggers) {
@@ -334,6 +350,12 @@ void Face(const Document& d) {
         if (!node.enabled) continue;
         if (node.morph.empty()) Warn("Set Flex", "no morph chosen, skipped");
         else if (!baked.insert(Lowered(node.morph)).second) Warn(Label("Set Flex", node.morph), "one above bakes this morph too, so both apply");
+    }
+
+    for (const CloneMorphNode& node : d.cloneMorphs) {
+        if (!node.enabled) continue;
+        if (node.name.empty()) Warn("Clone Morph", "no name, skipped");
+        else if (node.morph.empty()) Warn(Label("Clone Morph", node.name), "no morph chosen, skipped");
     }
 
     const auto eyeballs = std::ranges::count_if(d.eyeballs, &Eyeball::enabled);

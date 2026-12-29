@@ -54,6 +54,13 @@ struct WrinkleScaleOption {
 // after every source is loaded, so it overwrites whatever the file itself carried or generated.
 void ApplyWrinkleScales(Source& src, std::vector<WrinkleScaleOption>& opts);
 
+// What CloneMorph did to one source.
+enum class MorphClone { Cloned, NoMorph, NameTaken };
+
+// Adds a whole copy of the morph `from` named `to`; a stereo split of the original does not carry over. A source
+// that already has a morph named `to` keeps its own.
+MorphClone CloneMorph(Source& src, const std::string& from, const std::string& to);
+
 // Moves the geometry of material m to remap[m]; materials that share a target become one mesh.
 // Returns the old index of each vertex in its new place, empty when no vertex moved.
 std::vector<int> RemapMaterials(Source& src, const std::vector<int>& remap);
@@ -65,6 +72,10 @@ void WeldVertices(Source& src, std::vector<char>& selection,
 
 // Reverse normals, morph normal deltas and triangle winding.
 void FlipNormals(Source& src);
+
+// Rotates the whole source around its origin (degrees, pitch yaw roll), then moves it: vertices, morphs and
+// every bone in every frame, as if the file had been authored there.
+void PlaceSource(Source& src, const Vector3& origin, const Vector3& anglesDeg);
 
 // meshoptimizer decimation to `factor` (0,1] of each mesh's index count.
 // dst may alias src - faces are rebuilt only after every mesh is simplified.

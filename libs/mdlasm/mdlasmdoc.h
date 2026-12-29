@@ -203,6 +203,8 @@ struct MeshEntry
     RenderMeshEdit edit;
     bool userEnabled = true;
     float importScale = 1; // scales the source before $scale
+    // Moves the scaled source, its skeleton and its morphs, in the file's axes and before $scale.
+    math::Vector3 importOrigin, importAngles; // degrees, pitch yaw roll
 };
 
 // The categories an edit sits in when it is not under one mesh.
@@ -414,6 +416,15 @@ struct SetFlexNode
     Uid uid = 0;
     std::string morph;
     float strength = 1;
+    bool enabled = true;
+    bool userEnabled = true;
+};
+
+// A whole copy of `morph` named `name`, made before $setflex, wrinkle scales and stereo splits.
+struct CloneMorphNode
+{
+    Uid uid = 0;
+    std::string name, morph;
     bool enabled = true;
     bool userEnabled = true;
 };
@@ -873,9 +884,9 @@ enum class RowType : std::uint32_t
     RetiredMaterialRename, RetiredMaterialCollapse, BoneDefinition, RetiredRealign, RetiredHierarchy, BoneContents,
     Attachment, Eyeball, Eyelid, HitboxSet, Hitbox, Physics, BoneMarkup, Trigger, HitboxRename, Prefab, Lod, Folder,
     BoneFlag, SetFlex, SetBindPose, JiggleChainOptimize, MeshOperation, SkeletonOperation, ModelGroupChoice, MeshMorph,
-    MeshSimplify, MaterialReplace, SoftChain
+    MeshSimplify, MaterialReplace, SoftChain, CloneMorph
 };
-inline constexpr std::uint32_t kRowTypeLast = std::uint32_t(RowType::SoftChain);
+inline constexpr std::uint32_t kRowTypeLast = std::uint32_t(RowType::CloneMorph);
 
 struct RowRef
 {
@@ -1122,6 +1133,7 @@ struct Document
     std::vector<Eyeball> eyeballs; // order is the eyeball index
     std::vector<EyelidNode> eyelids;
     std::vector<SetFlexNode> setFlexes;
+    std::vector<CloneMorphNode> cloneMorphs;
     std::vector<SetBindPoseNode> setBindPoses;
     std::vector<HitboxSet> hitboxSets;
     PhysicsSettings physics;

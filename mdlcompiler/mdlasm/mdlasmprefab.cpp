@@ -419,6 +419,7 @@ std::set<Uid> ImportOutliner(Document& merged, const Document& source, const Pre
         importer.Nodes(merged.eyeballs, source.eyeballs, name);
         importer.Nodes(merged.eyelids, source.eyelids, name);
         importer.Nodes(merged.setFlexes, source.setFlexes, unnamed);
+        importer.Nodes(merged.cloneMorphs, source.cloneMorphs, name);
     }
     if (has(PrefabScope::Hitboxes))
         importer.Nodes(merged.hitboxSets, source.hitboxSets, name, [&](HitboxSet& set) {

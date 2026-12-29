@@ -297,6 +297,7 @@ struct ProceduralBone {
     float twistRange = 0.0f;
 
     std::vector<ProceduralBoneTrigger> triggers;
+    bool droppedTriggers = false; // some were past kMaxProceduralTriggers, which warns once per bone
 };
 
 // one aim-at procedural bone. The engine rotates the bone so its aimvector points at a target

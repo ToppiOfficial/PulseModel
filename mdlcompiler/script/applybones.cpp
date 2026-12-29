@@ -2,11 +2,11 @@
 
 #include "script/scriptapply.h"
 
-#include <cstdio>
 #include <initializer_list>
 #include <string>
 #include <utility>
 
+#include "common/diagnostic.h"
 #include "script/dmxrig.h"
 #include "script/sourcefiles.h"
 #include "strcompat.h"
@@ -144,7 +144,7 @@ bool ApplyJiggleBone(ScriptState& c, int line, cm::JiggleBone jb) {
 // refuse.
 bool AddTrigger(ScriptState& c, int line, cm::ProceduralBone& pb, float tolDeg,
                 const pm::Vector3& driverRotDeg, const pm::Vector3& helperRotDeg,
-                const pm::Vector3& pos, bool absolutePose) {
+                const pm::Vector3& pos, bool absolutePose, bool capped) {
     if (tolDeg <= 0.0f)
         return c.Fail(line, "trigger tolerance must be > 0");
 
@@ -159,13 +159,12 @@ bool AddTrigger(ScriptState& c, int line, cm::ProceduralBone& pb, float tolDeg,
     // scaled at parse time, where stock studiomdl applies g_currentscale
     tr.pos = {pos.x * c.in.scale, pos.y * c.in.scale, pos.z * c.in.scale};
 
-    // hard cap: the .mdl reader walks exactly numtriggers entries. stock studiomdl truncates with a
-    // warning rather than failing, as does the .pulsemdl loader - both front ends must land in the
-    // same place.
-    if (pb.triggers.size() >= static_cast<size_t>(pulse::limits::kMaxProceduralTriggers)) {
-        std::fprintf(stderr, "animconstraint \"%s\": more than %d triggers; "
-                             "dropping the rest\n",
-                     pb.helpername.c_str(), pulse::limits::kMaxProceduralTriggers);
+    // stock studiomdl drops the rest with a message rather than failing.
+    if (capped && pb.triggers.size() >= static_cast<size_t>(pulse::limits::kMaxProceduralTriggers)) {
+        if (!std::exchange(pb.droppedTriggers, true))
+            pulse::diag::Warnf("procedural bone \"%s\" has more than %d triggers, the most the engine holds; "
+                               "the rest are dropped",
+                               pb.helpername.c_str(), pulse::limits::kMaxProceduralTriggers);
         return true;
     }
     pb.triggers.push_back(tr);
