@@ -1,5 +1,4 @@
-## mdlcompiler (1.107.0 -> 1.109.0)
+## mdlcompiler (1.109.0 -> 1.109.1)
 
-- `.mdlasm`: a Jigglebone Chain can be Multiple and start at several root bones, which swing together like the branches of one chain. Files without the type load as Single.
-- `.mdlasm`: format 37. The bone collections PulseStudio keeps in the file are skipped. Needs PulseStudio 48.13.0; older files are converted when it opens and saves them.
-- `.mdlasm`: Merge Branches in Jigglebone Chain Optimize merges the root bones of a Multiple chain that hang from the same bone.
+- Fix FBX morphs moving a vertex twice when the file has several points on one spot. Points that move alike become one vertex that moves once.
+- Fix FBX points on one spot that move differently in a morph merging into one vertex, which made spikes.

@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -275,6 +276,66 @@ SrcBoneWeight CornerWeights(const ufbx_mesh* mesh, const ufbx_skin_deformer* ski
     return bw;
 }
 
+// What offset `k` of a blend shape moves its vertex by; false for one too small to count.
+bool ShapeMove(const ufbx_node* node, const ufbx_blend_shape* shape, size_t k, float scale,
+               pm::Vector3& pos, pm::Vector3& nrm) {
+    // offsets are geometry-space directions, placed the same way the positions they displace were
+    pos = ToVec3(ufbx_transform_direction(&node->geometry_to_world, shape->position_offsets.data[k]));
+    pos.x *= scale; pos.y *= scale; pos.z *= scale;
+    // Blender sizes normal_offsets to match but fills it with zeros, so in practice these arrive
+    // empty; an exporter that does write them gets them through to ndelta.
+    nrm = pm::Vector3{};
+    if (k < shape->normal_offsets.count)
+        nrm = ToVec3(ufbx_transform_direction(&node->geometry_to_world, shape->normal_offsets.data[k]));
+
+    // Blender writes an offset entry for every vertex in the shape's group, noise included, where a
+    // DMX delta state is sparse. Same thresholds the DMX exporter applies: a position delta counts
+    // above 1e-5, a normal delta above a 1-dot of 1e-3, which for unit normals is |d|^2 >= 2e-3.
+    const float posLen2 = pos.x * pos.x + pos.y * pos.y + pos.z * pos.z;
+    const float nrmLen2 = nrm.x * nrm.x + nrm.y * nrm.y + nrm.z * nrm.z;
+    return posLen2 > 1e-10f || nrmLen2 >= 2e-3f;
+}
+
+// Numbers the ways vertices move over every morph of the scene: equal numbers mean equal moves, 0 none.
+// Vertices on one spot can part in a morph, and only those that never do may become one.
+class MoveNumbers {
+public:
+    std::vector<int> Of(const ufbx_node* node, float scale) {
+        const ufbx_mesh* mesh = node->mesh;
+        std::vector<std::vector<float>> moves(mesh->num_vertices);
+        for (size_t d = 0; d < mesh->blend_deformers.count; ++d) {
+            const ufbx_blend_deformer* def = mesh->blend_deformers.data[d];
+            for (size_t c = 0; c < def->channels.count; ++c) {
+                const ufbx_blend_channel* chan = def->channels.data[c];
+                const ufbx_blend_shape* shape = chan->target_shape;
+                if (!shape)
+                    continue;
+
+                const std::string name(chan->name.data, chan->name.length);
+                const int channel = channels_.emplace(name, static_cast<int>(channels_.size())).first->second;
+                for (size_t k = 0; k < shape->num_offsets; ++k) {
+                    const uint32_t v = shape->offset_vertices.data[k];
+                    pm::Vector3 pos, nrm;
+                    if (v >= mesh->num_vertices || !ShapeMove(node, shape, k, scale, pos, nrm))
+                        continue;
+                    moves[v].insert(moves[v].end(),
+                                    {static_cast<float>(channel), pos.x, pos.y, pos.z, nrm.x, nrm.y, nrm.z});
+                }
+            }
+        }
+
+        std::vector<int> numbers(mesh->num_vertices, 0);
+        for (size_t v = 0; v < moves.size(); ++v)
+            if (!moves[v].empty())
+                numbers[v] = known_.emplace(std::move(moves[v]), static_cast<int>(known_.size()) + 1).first->second;
+        return numbers;
+    }
+
+private:
+    std::map<std::string, int> channels_;
+    std::map<std::vector<float>, int> known_;
+};
+
 // ---------------------------------------------------------------------------
 // Blend shapes -> morphs. One blend channel is one delta state; its offsets are
 // per logical vertex, so a delta fans out to every unified vertex that vertex
@@ -316,26 +377,8 @@ void LoadMorphs(const std::vector<const ufbx_node*>& meshes, const std::vector<i
                     if (srcVertex >= static_cast<int>(srcToUnified.size()))
                         continue;
 
-                    // offsets are geometry-space directions, placed the same
-                    // way the positions they displace were
-                    pm::Vector3 pos = ToVec3(ufbx_transform_direction(
-                        &node->geometry_to_world, shape->position_offsets.data[k]));
-                    pos.x *= scale; pos.y *= scale; pos.z *= scale;
-                    // Blender sizes normal_offsets to match but fills it with
-                    // zeros, so in practice these arrive empty; an exporter
-                    // that does write them gets them through to ndelta.
-                    pm::Vector3 nrm;
-                    if (k < shape->normal_offsets.count)
-                        nrm = ToVec3(ufbx_transform_direction(&node->geometry_to_world,
-                                                              shape->normal_offsets.data[k]));
-                    // Blender writes an offset entry for every vertex in the
-                    // shape's group, noise included, where a DMX delta state is
-                    // sparse. Same thresholds the DMX exporter applies: a
-                    // position delta counts above 1e-5, a normal delta above a
-                    // 1-dot of 1e-3, which for unit normals is |d|^2 >= 2e-3.
-                    const float posLen2 = pos.x * pos.x + pos.y * pos.y + pos.z * pos.z;
-                    const float nrmLen2 = nrm.x * nrm.x + nrm.y * nrm.y + nrm.z * nrm.z;
-                    if (posLen2 <= 1e-10f && nrmLen2 < 2e-3f)
+                    pm::Vector3 pos, nrm;
+                    if (!ShapeMove(node, shape, k, scale, pos, nrm))
                         continue;
 
                     for (int unified : srcToUnified[srcVertex]) {
@@ -350,6 +393,16 @@ void LoadMorphs(const std::vector<const ufbx_node*>& meshes, const std::vector<i
                 }
             }
         }
+    }
+
+    // Several source vertices can share a unified one; they move alike, so the first delta stands for all.
+    for (SrcMorphAnim& morph : out.morphs) {
+        std::vector<char> seen(out.vertex.size(), 0);
+        morph.vanims.erase(std::remove_if(morph.vanims.begin(), morph.vanims.end(), [&seen](const SrcVertAnim& va) {
+            const bool repeated = seen[va.vertex] != 0;
+            seen[va.vertex] = 1;
+            return repeated;
+        }), morph.vanims.end());
     }
 
     // AddFlexKeys: one flexkey per delta state.
@@ -507,6 +560,7 @@ bool LoadFbxScene(const ufbx_scene* scene, Source& out, MaterialTable& mats, flo
     std::vector<int> meshBase;
     std::vector<int> vertexMesh; // per source vertex -> kept mesh
     int srcVertexCount = 0;
+    MoveNumbers moveNumbers;
 
     // requested data streams, one value per triangle corner
     std::vector<Source::EditStream> cornerStreams;
@@ -579,6 +633,7 @@ bool LoadFbxScene(const ufbx_scene* scene, Source& out, MaterialTable& mats, flo
             materialIndex[m] = mats.UseTextureAsMaterial(mats.LookupTexture(nm.c_str()));
         }
 
+        const std::vector<int> moves = morphSource ? moveNumbers.Of(node, scale) : std::vector<int>();
         triIndices.resize(mesh->max_face_triangles * 3);
         for (size_t f = 0; f < mesh->faces.count; ++f) {
             const ufbx_face face = mesh->faces.data[f];
@@ -624,6 +679,8 @@ bool LoadFbxScene(const ufbx_scene* scene, Source& out, MaterialTable& mats, flo
                     if (trackSources)
                         corner.srcVertex =
                             vertexBase + static_cast<int>(mesh->vertex_indices.data[index]);
+                    if (!moves.empty())
+                        corner.moves = moves[mesh->vertex_indices.data[index]];
 
                     if (layers.empty())
                         continue;

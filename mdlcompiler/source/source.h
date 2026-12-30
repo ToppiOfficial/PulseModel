@@ -298,6 +298,7 @@ struct TriCorner {
     // vertices can find the unified verts it became. -1 = unused.
     int srcVertex = -1;
     int streamCorner = -1; // index into the builder's cornerStreams values
+    int moves = 0;         // corners with different numbers never become one vertex
 };
 
 struct TriInput {

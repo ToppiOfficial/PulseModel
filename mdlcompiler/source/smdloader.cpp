@@ -269,6 +269,7 @@ struct UVert {
     SrcBoneWeight bone;
     int m = 0;        // material
     int corner = -1;  // streamCorner of the first corner that made this vertex
+    int moves = 0;    // TriCorner::moves
     int lastref = 0;
     int next = -1;    // next unique vert in the same hash bucket
 };
@@ -346,6 +347,8 @@ int LookupIndex(TriState& st, int material, const TriCorner& corner,
                 }
             if (!same)
                 continue;
+            if (u.moves != corner.moves)
+                continue;
             if (streams && !SameStreams(*streams, u.corner, corner.streamCorner))
                 continue;
             st.verts[i].lastref = numvlist; // set on re-reference
@@ -361,6 +364,7 @@ int LookupIndex(TriState& st, int material, const TriCorner& corner,
     nv.bone = bone;
     nv.m = material;
     nv.corner = corner.streamCorner;
+    nv.moves = corner.moves;
     nv.lastref = numvlist; // == this vertex's own index (pre-grow)
     if (it != st.map.end()) {
         nv.next = it->second; // prepend to the existing bucket chain
