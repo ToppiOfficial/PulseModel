@@ -1129,12 +1129,15 @@ int OptimizerOf(const md::Document& document, md::Uid node) {
 bool SoftChains(Load& l) {
     for (const md::SoftChainNode& node : l.d.softChains) {
         if (!node.enabled) continue;
-        if (node.root.empty()) {
+        const std::vector<std::string> roots = node.roots();
+        if (roots.empty()) {
             l.Warn(l.Node("Jigglebone Chain"), "no root bone, skipped");
             continue;
         }
 
-        const int line = l.Node("Jigglebone Chain: " + Quoted(node.root));
+        const int line = l.Node("Jigglebone Chain: " + Quoted(roots.front()));
+        if (node.multiple && roots.size() <= node.moreRoots.size())
+            l.Warn(line, "a root bone is not set, so it is left out");
         if (node.pull < 0.0f || node.pull > 1.0f) return l.c.Fail(line, "Pull must be from 0 to 1");
         if (node.spring < 0.0f || node.spring > 1.0f) return l.c.Fail(line, "Spring must be from 0 to 1");
         if (node.stiffness < 0.0f || node.stiffness > 1.0f) return l.c.Fail(line, "Stiffness must be from 0 to 1");
@@ -1146,7 +1149,7 @@ bool SoftChains(Load& l) {
         if (node.limitsPitch && node.minPitch > node.maxPitch) l.Warn(line, "Minimum pitch is above Maximum pitch");
 
         cm::SoftChain chain;
-        chain.root = node.root;
+        chain.roots = roots;
         chain.optimizer = OptimizerOf(l.d, node.uid);
         chain.rootMoves = node.rootMoves;
         chain.align = node.align;

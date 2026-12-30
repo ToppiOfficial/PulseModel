@@ -68,6 +68,8 @@ constexpr std::uint32_t NotesChunk = tag('N', 'O', 'T', 'E');
 constexpr std::uint32_t CompileTargetChunk = tag('O', 'U', 'T', 'P');
 // Editor-only Studio scripts; nothing in it compiles.
 constexpr std::uint32_t ScriptsChunk = tag('S', 'C', 'R', 'P');
+// Editor-only bone collections; nothing in it compiles.
+constexpr std::uint32_t BoneCollectionsChunk = tag('B', 'C', 'O', 'L');
 
 // Enumerations stored as u32 are range checked so a bad value fails its record, not the file.
 template<class E>
@@ -561,8 +563,8 @@ SoftChainNode readSoftChain(core::BinaryReader& in)
 
     // Every setting comes with its name, so the list can change within a format.
     const std::pair<std::string_view, bool*> switches[] = {
-        {"rootMoves", &node.rootMoves}, {"align", &node.align}, {"limitsAngle", &node.limitsAngle},
-        {"limitsYaw", &node.limitsYaw}, {"limitsPitch", &node.limitsPitch}};
+        {"multiple", &node.multiple}, {"rootMoves", &node.rootMoves}, {"align", &node.align},
+        {"limitsAngle", &node.limitsAngle}, {"limitsYaw", &node.limitsYaw}, {"limitsPitch", &node.limitsPitch}};
     const std::pair<std::string_view, float*> values[] = {
         {"pull", &node.pull}, {"spring", &node.spring}, {"stiffness", &node.stiffness}, {"gravity", &node.gravity},
         {"angleLimit", &node.angleLimit}, {"minYaw", &node.minYaw}, {"maxYaw", &node.maxYaw},
@@ -590,6 +592,9 @@ SoftChainNode readSoftChain(core::BinaryReader& in)
             throw std::runtime_error("Invalid Jigglebone Chain curve.");
         node.limitCurve.push_back(point);
     }
+    if (!in.remaining()) return node;
+
+    for (auto remaining = in.count(8); remaining; --remaining) node.moreRoots.push_back(in.text());
     return node;
 }
 
@@ -1789,7 +1794,7 @@ Document readDocument(core::ChunkReader& reader)
     bool outline = false;
     for (const auto& chunk : reader.chunks()) {
         if (chunk.type == GraphViewsChunk || chunk.type == NotesChunk || chunk.type == CompileTargetChunk ||
-            chunk.type == ScriptsChunk)
+            chunk.type == ScriptsChunk || chunk.type == BoneCollectionsChunk)
             continue;
         if (!known(chunk.type)) {
             if (chunk.flags & core::ChunkRequired)

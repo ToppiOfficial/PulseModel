@@ -6,7 +6,7 @@
 //
 // With Merge Branches a chain that forks becomes one: the kept bones run through the middle of its branches, and every
 // branch hands its weight to the kept bones as far down the chain as its own. So do the branches of a Jigglebone Chain
-// that start at a root held still.
+// that start beside each other.
 
 #ifndef PULSEMODEL_JIGGLECHAINS_H
 #define PULSEMODEL_JIGGLECHAINS_H

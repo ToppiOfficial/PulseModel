@@ -410,7 +410,7 @@ std::set<Uid> ImportOutliner(Document& merged, const Document& source, const Pre
     }
     if (has(PrefabScope::Jigglebones)) {
         importer.Nodes(merged.jiggleChainOptimizers, source.jiggleChainOptimizers, unnamed);
-        importer.Nodes(merged.softChains, source.softChains, [](const SoftChainNode& chain) { return chain.root; });
+        importer.Nodes(merged.softChains, source.softChains, [](const SoftChainNode& chain) { return chain.firstRoot(); });
     }
     if (has(PrefabScope::Attachments))
         importer.Nodes(merged.attachments, source.attachments,

@@ -1,7 +1,8 @@
 // softchain.h - PulseModel
 //
-// Jigglebone Chain (.mdlasm only): the root bone and every bone below it become jigglebones that swing as one soft
+// Jigglebone Chain (.mdlasm only): the root bones and every bone below them become jigglebones that swing as one soft
 // chain. The settings describe the whole chain; each bone gets its values from its place between the root and the tips.
+// Several root bones are branches of one chain, like the bones right below a single root that is held still.
 //
 // The engine bends a jigglebone from its already bent parent, so wobble, droop and limits are shared out along each
 // branch: the same settings swing a chain the same way however many bones it has.
@@ -98,7 +99,7 @@ std::map<std::string, matrix3x4> AlignedFrames(const std::vector<const Source*>&
                                                const std::vector<compile::SoftChain>& chains,
                                                const std::vector<SoftChainLayout>& layouts);
 
-// The scopes with the bones of the chains each one reduces, and which of them branch off a root held still.
+// The scopes with the bones of the chains each one reduces, and which of them start a branch.
 std::vector<compile::JiggleChainScope> ScopesWithSoftChains(std::vector<compile::JiggleChainScope> scopes,
                                                             const std::vector<compile::SoftChain>& chains,
                                                             const std::vector<SoftChainLayout>& layouts);

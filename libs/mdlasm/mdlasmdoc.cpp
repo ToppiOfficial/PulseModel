@@ -55,6 +55,20 @@ HitboxSet* Document::findHitboxSet(Uid uid)
     return found == hitboxSets.end() ? nullptr : &*found;
 }
 
+std::vector<std::string> SoftChainNode::roots() const
+{
+    std::vector<std::string> bones{root};
+    if (multiple) bones.insert(bones.end(), moreRoots.begin(), moreRoots.end());
+    std::erase(bones, std::string());
+    return bones;
+}
+
+std::string SoftChainNode::firstRoot() const
+{
+    const auto bones = roots();
+    return bones.empty() ? std::string() : bones.front();
+}
+
 bool Document::folderActive(Uid uid) const
 {
     const auto* found = findFolder(uid);

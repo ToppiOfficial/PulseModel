@@ -979,24 +979,23 @@ bool PlanJiggleChains(const std::vector<const Source*>& sources, const std::vect
         if (const std::string parent = sameScopeParent(key); !parent.empty())
             children[parent].push_back(key);
 
-    // The branches off a root held still start one chain together, under the first of them.
+    // The branches of a Jigglebone Chain that start beside each other make one chain, under the first of them.
     std::map<std::string, std::vector<std::string>> startsBeside;
     std::set<std::string> joined;
     for (std::size_t s = 0; s < scopes.size(); ++s) {
         if (!scopes[s].mergeBranches)
             continue;
         for (const std::vector<std::string>& starts : scopes[s].heldBranches) {
-            std::string first;
+            // Branches only merge with those that hang from the same bone, so each parent has its own first branch.
+            std::map<std::string, std::string> firstBelow;
             for (const std::string& bone : starts) {
                 const std::string key = Lower(bone);
                 const auto found = scopeOf.find(key);
                 if (found == scopeOf.end() || found->second != s)
                     continue;
-                if (first.empty()) {
-                    first = key;
-                } else if (skeleton.at(key).parent == skeleton.at(first).parent && joined.insert(key).second) {
-                    startsBeside[first].push_back(key);
-                }
+                const auto [first, isFirst] = firstBelow.emplace(skeleton.at(key).parent, key);
+                if (!isFirst && joined.insert(key).second)
+                    startsBeside[first->second].push_back(key);
             }
         }
     }

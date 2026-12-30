@@ -48,7 +48,7 @@ std::string Lower(std::string text) {
     return text;
 }
 
-std::string Label(const cm::SoftChain& chain) { return "Jigglebone Chain \"" + chain.root + "\""; }
+std::string Label(const cm::SoftChain& chain) { return "Jigglebone Chain \"" + chain.roots.front() + "\""; }
 
 Vector3 Add(const Vector3& a, const Vector3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 Vector3 Sub(const Vector3& a, const Vector3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
@@ -195,8 +195,11 @@ void MeasureChain(std::vector<SoftChainBone>& bones, std::vector<float> gaps, co
 // Collects the bones of one chain, parents first, with the distance of each from its parent in `gaps`.
 class ChainWalk {
 public:
-    ChainWalk(const Skeleton& skeleton, const std::set<std::string>& starts, const std::set<std::string>& taken)
-        : skeleton_(skeleton), starts_(starts), taken_(taken) {}
+    // The walk stops at the bones in `stops`.
+    ChainWalk(const Skeleton& skeleton, const std::set<std::string>& stops, const std::set<std::string>& taken)
+        : skeleton_(skeleton), stops_(stops), taken_(taken) {}
+
+    std::size_t Count() const { return bones_.size(); }
 
     void AddBone(const std::string& key, int parent) {
         const SkeletonBone& bone = skeleton_.at(key);
@@ -219,7 +222,7 @@ public:
         bool last = true;
         for (const std::string& next : bone.children) {
             const SkeletonBone& child = skeleton_.at(next);
-            if (child.used && !starts_.count(next)) {
+            if (child.used && !stops_.count(next)) {
                 AddBone(next, index);
                 last = false;
                 continue;
@@ -241,7 +244,7 @@ public:
 
 private:
     const Skeleton& skeleton_;
-    const std::set<std::string>& starts_;
+    const std::set<std::string>& stops_;
     const std::set<std::string>& taken_;
     std::set<std::string> seen_;
     std::vector<SoftChainBone> bones_;
@@ -369,6 +372,29 @@ std::map<std::string, matrix3x4> RestFrames(const std::vector<const Source*>& so
     return frames;
 }
 
+// The chain that starts at each root bone, by lowercase name. The first of several at one bone has it.
+using ChainStarts = std::map<std::string, std::size_t>;
+
+ChainStarts ReadStarts(const std::vector<cm::SoftChain>& chains) {
+    ChainStarts starts;
+    for (std::size_t i = 0; i < chains.size(); ++i)
+        for (const std::string& root : chains[i].roots)
+            starts.emplace(Lower(root), i);
+    return starts;
+}
+
+// The closest bone above `key` that starts a chain, or nothing.
+std::string StartAbove(const Skeleton& skeleton, const ChainStarts& starts, const std::string& key) {
+    std::set<std::string> seen;
+    for (auto bone = skeleton.find(key); bone != skeleton.end() && seen.insert(bone->first).second;) {
+        const std::string& parent = bone->second.parent;
+        if (starts.count(parent))
+            return parent;
+        bone = skeleton.find(parent);
+    }
+    return {};
+}
+
 } // namespace
 
 SoftChainPlan PlanSoftChains(const std::vector<const Source*>& sources,
@@ -379,47 +405,77 @@ SoftChainPlan PlanSoftChains(const std::vector<const Source*>& sources,
         return plan;
 
     const Skeleton skeleton = ReadSkeleton(sources, parents);
-    std::set<std::string> starts, own;
+    std::set<std::string> own;
     for (const std::string& bone : taken)
         own.insert(Lower(bone));
 
-    std::vector<char> repeated;
-    for (const cm::SoftChain& chain : chains)
-        repeated.push_back(!starts.insert(Lower(chain.root)).second);
+    const ChainStarts starts = ReadStarts(chains);
+    std::set<std::string> everyStart;
+    for (const auto& start : starts)
+        everyStart.insert(start.first);
 
     for (std::size_t i = 0; i < chains.size(); ++i) {
-        const auto skip = [&](const std::string& why) { plan.warnings.push_back({i, Label(chains[i]) + ": " + why}); };
-        const std::string key = Lower(chains[i].root);
-        const auto root = skeleton.find(key);
-        if (repeated[i]) {
-            skip("another Jigglebone Chain starts at this bone, so this one is skipped");
-            continue;
-        }
-        if (root == skeleton.end()) {
-            skip("the bone is not in the model, so the chain is skipped");
-            continue;
-        }
-        if (!root->second.used) {
-            skip("no mesh is weighted to the bone or the bones below it, so the chain is skipped");
-            continue;
+        const cm::SoftChain& chain = chains[i];
+        const auto warn = [&](const std::string& why) { plan.warnings.push_back({i, Label(chain) + ": " + why}); };
+        const bool alone = chain.roots.size() == 1;
+        const std::string leftOut = alone ? ", so the chain is skipped" : ", so it is left out";
+
+        // A root below another root of the chain already swings with that one, so the walk runs through it.
+        std::vector<std::string> roots;
+        std::set<std::string> stops = everyStart, listed;
+        for (const std::string& name : chain.roots) {
+            const std::string key = Lower(name);
+            const std::string bone = alone ? "the bone" : "root bone \"" + name + "\"";
+            const auto root = skeleton.find(key);
+            if (!listed.insert(key).second) {
+                warn(bone + " is listed twice");
+                continue;
+            }
+            if (starts.at(key) != i) {
+                warn(alone ? "another Jigglebone Chain starts at this bone, so this one is skipped"
+                           : "another Jigglebone Chain starts at " + bone + leftOut);
+                continue;
+            }
+            if (root == skeleton.end()) {
+                warn(bone + " is not in the model" + leftOut);
+                continue;
+            }
+            if (!root->second.used) {
+                warn("no mesh is weighted to " + bone + " or the bones below it" + leftOut);
+                continue;
+            }
+
+            const std::string above = StartAbove(skeleton, starts, key);
+            if (!above.empty() && above != key && starts.at(above) == i) {
+                warn(bone + " is below root bone \"" + skeleton.at(above).name + "\", so it is already part of the chain");
+                stops.erase(key);
+                continue;
+            }
+            roots.push_back(key);
         }
 
-        ChainWalk walk(skeleton, starts, own);
-        if (chains[i].rootMoves) {
-            walk.AddBone(key, -1);
-        } else {
-            for (const std::string& child : root->second.children)
-                if (!starts.count(child))
+        ChainWalk walk(skeleton, stops, own);
+        for (const std::string& key : roots) {
+            if (chain.rootMoves) {
+                walk.AddBone(key, -1);
+                continue;
+            }
+
+            const SkeletonBone& root = skeleton.at(key);
+            const std::size_t before = walk.Count();
+            for (const std::string& child : root.children)
+                if (!stops.count(child))
                     walk.AddBone(child, -1);
+            if (walk.Count() == before)
+                warn("no mesh is weighted to the bones below " + (alone ? "the root" : "root bone \"" + root.name + "\"")
+                     + ", so nothing swings while the root is held still");
         }
+        if (walk.Count() == 0)
+            continue;
 
         SoftChainLayout layout;
         layout.chain = i;
         layout.bones = walk.Finish();
-        if (layout.bones.empty()) {
-            skip("no mesh is weighted to the bones below the root, so nothing swings while the root is held still");
-            continue;
-        }
         plan.layouts.push_back(std::move(layout));
     }
     return plan;

@@ -195,7 +195,7 @@ struct JiggleChainScope {
     int outputBones = 1;
     bool mergeBranches = false; // a chain that forks becomes one chain first
     std::vector<std::string> bones;
-    // The bones that start the branches of each Jigglebone Chain with a root held still, which merge like a fork.
+    // The bones that start the branches of each Jigglebone Chain with several, which merge like a fork.
     std::vector<std::vector<std::string>> heldBranches;
 };
 
@@ -211,12 +211,12 @@ struct FalloffPoint {
     bool operator==(const FalloffPoint&) const = default;
 };
 
-// A .mdlasm Jigglebone Chain node: `root` and the bones below it become jigglebones that share these settings
-// (softchain.h). Every value is that of the whole chain.
+// A .mdlasm Jigglebone Chain node: `roots`, at least one, and the bones below them become jigglebones that share these
+// settings (softchain.h). Every value is that of the whole chain.
 struct SoftChain {
-    std::string root;
+    std::vector<std::string> roots;
     int optimizer = -1; // index of the JiggleChainScope that reduces its bones
-    bool rootMoves = true; // false holds the root still, and every bone right below it starts a chain
+    bool rootMoves = true; // false holds the roots still, and every bone right below one starts a chain
     bool align = false;    // turns the bones in the rest pose, so their Z axis points down the chain
     float pull = 0.0f;      // 0..1, how strongly the chain returns to the rest pose
     float spring = 0.0f;    // 0..1, how much it wobbles before it settles

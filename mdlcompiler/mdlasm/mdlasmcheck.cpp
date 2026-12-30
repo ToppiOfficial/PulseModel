@@ -299,7 +299,7 @@ void BoneMarkups(const Document& d) {
             if (markup != d.boneMarkups.end()) return markup->targetsBone() && markup->kind() == BoneMarkupKind::Jiggle;
 
             const auto chain = std::ranges::find(d.softChains, member, &SoftChainNode::uid);
-            return chain != d.softChains.end() && chain->enabled && !chain->root.empty();
+            return chain != d.softChains.end() && chain->enabled && !chain->firstRoot().empty();
         });
         if (node.enabled && !holds) Warn("Jigglebone Chain Optimize", "holds no enabled jigglebone, so it does nothing");
     }

@@ -30,7 +30,7 @@ namespace limits = pulse::limits;
 
 // The only format read; Studio converts older files when it opens them and mirrors this as CompilerOldestFormat
 // (assembly.cpp).
-inline constexpr int kFormatVersion = 36;
+inline constexpr int kFormatVersion = 37;
 
 using Uid = std::uint64_t;
 
@@ -350,12 +350,14 @@ struct FalloffPoint
     bool corner = false;
 };
 
-// A Jigglebone Chain node: `root` and the bones below it become jigglebones that share these settings
+// A Jigglebone Chain node: the bones it starts at and those below them become jigglebones that share these settings
 // (compile.h SoftChain). The limits are in degrees, the shape is a compile.h FalloffShape value.
 struct SoftChainNode
 {
     Uid uid = 0;
     std::string root;
+    bool multiple = false; // starts at `moreRoots` too
+    std::vector<std::string> moreRoots;
     bool enabled = true;
     bool userEnabled = true;
     bool rootMoves = true;
@@ -366,6 +368,11 @@ struct SoftChainNode
     float minYaw = 0, maxYaw = 0, minPitch = 0, maxPitch = 0;
     std::vector<FalloffPoint> limitCurve;
     float massCenter = 0, massRootWidth = 0, massTipWidth = 0, massAmount = 1, massShape = 0;
+
+    // The bones the chain starts at, without the unset ones.
+    std::vector<std::string> roots() const;
+    // The bone that names the chain; empty when it has none.
+    std::string firstRoot() const;
 };
 
 enum class BoneFlag : std::uint32_t { BoneMerge, AlwaysCollapse };
