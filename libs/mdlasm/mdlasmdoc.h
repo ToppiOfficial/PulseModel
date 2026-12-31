@@ -30,7 +30,7 @@ namespace limits = pulse::limits;
 
 // The only format read; Studio converts older files when it opens them and mirrors this as CompilerOldestFormat
 // (assembly.cpp).
-inline constexpr int kFormatVersion = 37;
+inline constexpr int kFormatVersion = 38;
 
 using Uid = std::uint64_t;
 
@@ -436,6 +436,27 @@ struct CloneMorphNode
     bool userEnabled = true;
 };
 
+// Whether the legs' own scale multiplies the model's or replaces it.
+enum class LegsScaleMode : std::uint32_t { Scaled, Overwrite };
+
+// A second model: this one without the skin of the bones below `chest`, hitboxes, physics, eyes, morphs and lower LODs.
+// A shoulder is a bone below the chest that keeps its own skin, as jigglebones on it or the chest do; a cull bone
+// goes with everything below it, wherever it is. What is above `spine`, up to the chest, is held still.
+struct FirstPersonLegsNode
+{
+    Uid uid = 0;
+    std::string model; // as $modelname
+    std::string chest;
+    std::vector<std::string> shoulders, culls;
+    bool ownScale = false; // `scale` is read only with it
+    LegsScaleMode scaleMode = LegsScaleMode::Scaled;
+    float scale = 1.0f;
+    std::string spine;
+    bool crouchPoses = true; // read only with `spine`
+    bool enabled = true;
+    bool userEnabled = true;
+};
+
 struct EyelidPose
 {
     std::string morph;
@@ -710,9 +731,9 @@ enum class PrefabKind : std::uint32_t { Joints, Physics, Assembly };
 enum class PrefabScope : std::uint32_t
 {
     All, Meshes, ModelGroups, MaterialMarkup, Lods, Skeleton, ProceduralBones, Attachments, Eyeballs, Hitboxes, Physics,
-    TextureGroups, Jigglebones, IkData, BoneMarkup, PhysicsShapes
+    TextureGroups, Jigglebones, IkData, BoneMarkup, PhysicsShapes, GameData
 };
-inline constexpr std::uint32_t kPrefabScopeLast = std::uint32_t(PrefabScope::PhysicsShapes);
+inline constexpr std::uint32_t kPrefabScopeLast = std::uint32_t(PrefabScope::GameData);
 
 // The category an entry is listed in.
 inline PrefabScope MarkupScope(const BoneMarkupNode& node)
@@ -879,9 +900,9 @@ struct Folder
 enum class Band : std::uint32_t
 {
     ModelDefinition, Meshes, ModelGroups, TextureGroups, MaterialMarkup, Lods, Skeleton, BoneMarkup, ProceduralBones,
-    Jigglebones, IkData, Attachments, FaceMarkup, Hitboxes, PhysicsShapes, Physics, Prefabs
+    Jigglebones, IkData, Attachments, FaceMarkup, Hitboxes, PhysicsShapes, Physics, Prefabs, GameData
 };
-inline constexpr std::uint32_t kBandLast = std::uint32_t(Band::Prefabs);
+inline constexpr std::uint32_t kBandLast = std::uint32_t(Band::GameData);
 inline constexpr std::size_t kBandCount = kBandLast + 1;
 
 // An Outliner row type, as Studio stores it (document.h RowType).
@@ -891,9 +912,9 @@ enum class RowType : std::uint32_t
     RetiredMaterialRename, RetiredMaterialCollapse, BoneDefinition, RetiredRealign, RetiredHierarchy, BoneContents,
     Attachment, Eyeball, Eyelid, HitboxSet, Hitbox, Physics, BoneMarkup, Trigger, HitboxRename, Prefab, Lod, Folder,
     BoneFlag, SetFlex, SetBindPose, JiggleChainOptimize, MeshOperation, SkeletonOperation, ModelGroupChoice, MeshMorph,
-    MeshSimplify, MaterialReplace, SoftChain, CloneMorph
+    MeshSimplify, MaterialReplace, SoftChain, CloneMorph, FirstPersonLegs
 };
-inline constexpr std::uint32_t kRowTypeLast = std::uint32_t(RowType::CloneMorph);
+inline constexpr std::uint32_t kRowTypeLast = std::uint32_t(RowType::FirstPersonLegs);
 
 struct RowRef
 {
@@ -1101,9 +1122,9 @@ struct AnimLink
 enum class InheritCategory : std::uint32_t
 {
     ModelDefinition, Skeleton, Lods, Physics, Meshes, ModelGroups, TextureGroups, MaterialMarkup, BoneMarkup,
-    ProceduralBones, Jigglebones, IkData, Attachments, FaceMarkup, Hitboxes, PhysicsShapes
+    ProceduralBones, Jigglebones, IkData, Attachments, FaceMarkup, Hitboxes, PhysicsShapes, GameData
 };
-inline constexpr std::size_t kInheritCategoryCount = 16;
+inline constexpr std::size_t kInheritCategoryCount = 17;
 
 // The prefab node a category inherits from (0 = none) and the field keys it sets itself.
 // A local switch the importing file puts on a node an Assembly prefab brings in: `original` is the node's uid in the
@@ -1150,6 +1171,7 @@ struct Document
     std::vector<SoftChainNode> softChains;
     std::vector<PrefabNode> prefabs;
     std::vector<LodNode> lods;
+    std::vector<FirstPersonLegsNode> firstPersonLegs;
     LodSettings lodSettings;
     std::vector<FlexNode> flexNodes;
     std::vector<FlexLink> flexLinks;

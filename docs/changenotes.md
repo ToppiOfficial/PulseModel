@@ -1,4 +1,6 @@
-## mdlcompiler (1.109.0 -> 1.109.1)
+## mdlcompiler (1.109.1 -> 1.113.0)
 
-- Fix FBX morphs moving a vertex twice when the file has several points on one spot. Points that move alike become one vertex that moves once.
-- Fix FBX points on one spot that move differently in a morph merging into one vertex, which made spikes.
+- `.mdlasm`: add First Person Legs. Each enabled node writes a second model beside the main one: the same animations, bounds and materials, without the skin below the chest bone (shoulder bones keep theirs, and so do jigglebones on the chest or a shoulder), extra cull bones, hitboxes, `.phy`, eyes, morphs and lower LODs. Culled jigglebones, helper bones and attachments are left out; the base skeleton (Bone Definitions, Bone Merges and IK chains) stays. A node can have its own scale, as a factor of the model scale or in its place; its bounding box, view box and lighting origin follow it. With a spine bone the torso above it is held still: its skin, attachments and jigglebones move to still copies of the spine and chest bones that no animation has, blended into the moving spine. The crouch and turn switch adds the sequences `body_trans_z` and `body_turn_y`, which lower and turn that torso through the pose parameters `body_crouch` and `body_turn`; without it the torso faces forward. Needs PulseStudio 48.25.0.
+- `.mdlasm`: format 38. The sizes in Mesh and Skeleton Edits (Select faces, Select box, Select sphere, Weld, Inflate, Shift Weights, Create bone, Realign bone), the Lighting Origin and physics shape offsets follow the model scale. `.qc` is unchanged. Needs PulseStudio 48.21.0; older files are converted when it opens and saves them.
+- Fix a `.mdlasm` Bone Definition that keeps its own pose becoming a root bone when its parent takes the model's pose or is listed after it. It now hangs from its parent.
+- Fix `.mdlasm` bones getting the wrong parent when Bone Definitions change the order of the model's bones.

@@ -29,6 +29,11 @@ const char* CheckSelectionRay(const SelectionRay& ray);
 // True when the ray is finite and its direction has usable length.
 bool HasSelectionRay(const SelectionRay& ray);
 
+// Multiplies the sizes of an edit step, which a .mdlasm stores without the model scale. A negative scale mirrors
+// positions and directions; sizes and distances stay positive.
+void ScaleVolume(SelectionVolume& volume, float scale);
+void ScaleEdit(EditMeshOperation& op, float scale);
+
 // With `reached`, the block is a .mdlasm Meshes band edit applied to one of many meshes: a bone or stream this mesh
 // lacks selects nothing or skips the step instead of failing, nothing warns, and reached[i] is set for each step that
 // matched or found its target here. The caller warns once for the steps no mesh reached (EditMeshMissWarning).

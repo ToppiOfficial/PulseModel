@@ -857,6 +857,21 @@ std::string EditSkeletonMissWarning(const EditSkeletonOperation& op) {
     }
 }
 
+void ScaleEdit(EditSkeletonOperation& op, float scale) {
+    switch (op.kind) {
+    case SkeletonOperation::SelectBox:
+    case SkeletonOperation::SelectSphere:
+        ScaleVolume(op.volume, scale);
+        break;
+    case SkeletonOperation::RealignBone:
+    case SkeletonOperation::CreateBone:
+        op.origin = {op.origin.x * scale, op.origin.y * scale, op.origin.z * scale};
+        break;
+    default:
+        break;
+    }
+}
+
 bool ApplyEditSkeleton(Source& src, const std::vector<EditSkeletonOperation>& operations,
                        std::string* err, int* errorLine, std::vector<char>* reached, EverySourceEdit* everySource) {
     std::vector<char> selection(src.numbones, 0);

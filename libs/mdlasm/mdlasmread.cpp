@@ -697,6 +697,27 @@ std::vector<std::string> readStrings(core::BinaryReader& in)
     return values;
 }
 
+FirstPersonLegsNode readFirstPersonLegs(core::BinaryReader& in)
+{
+    FirstPersonLegsNode node;
+    node.uid = in.read<Uid>();
+    if (!node.uid) throw std::runtime_error("Invalid First Person Legs ID.");
+
+    node.enabled = in.read<bool>();
+    node.model = in.text();
+    node.chest = in.text();
+    node.shoulders = readStrings(in);
+    node.culls = readStrings(in);
+    node.ownScale = in.read<bool>();
+    node.scaleMode = readEnum<LegsScaleMode>(in, std::uint32_t(LegsScaleMode::Overwrite));
+    node.scale = in.read<float>();
+    if (!std::isfinite(node.scale)) throw std::runtime_error("Invalid First Person Legs scale.");
+
+    node.spine = in.text();
+    node.crouchPoses = in.read<bool>();
+    return node;
+}
+
 LodNode readLod(core::BinaryReader& in)
 {
     LodNode node;
@@ -1657,6 +1678,7 @@ private:
             return {type, prefab.hitboxSetRenames.back().uid};
         }
         case RowType::Lod: return push(d.lods, type, readLod(in));
+        case RowType::FirstPersonLegs: return push(d.firstPersonLegs, type, readFirstPersonLegs(in));
         case RowType::Folder: return push(d.folders, type, readFolder(in));
         case RowType::Trigger: {
             auto& bone = owner(d.boneMarkups, parent, RowType::BoneMarkup);
@@ -1720,6 +1742,7 @@ bool BelongsIn(const Document& document, const RowRef& row, Band band)
     case RowType::CloneMorph: return band == Band::FaceMarkup;
     case RowType::HitboxSet: return band == Band::Hitboxes;
     case RowType::Lod: return band == Band::Lods;
+    case RowType::FirstPersonLegs: return band == Band::GameData;
     case RowType::JiggleChainOptimize:
     case RowType::SoftChain: return band == Band::Jigglebones;
     case RowType::Physics: {
@@ -1942,6 +1965,7 @@ Document readDocument(core::ChunkReader& reader)
     keepOwnSwitch(document.materials.directories);
     keepOwnSwitch(document.materials.replaces);
     keepOwnSwitch(document.lods);
+    keepOwnSwitch(document.firstPersonLegs);
     keepOwnSwitch(document.bones);
     keepOwnSwitch(document.setBindPoses);
     keepOwnSwitch(document.boneContents);

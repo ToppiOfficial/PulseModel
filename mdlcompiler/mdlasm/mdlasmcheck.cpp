@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "common/diagnostic.h"
+#include "compile/compile.h"
 #include "pulselimits.h"
 
 namespace pulse::mdlasm {
@@ -446,7 +447,8 @@ void Prefabs(const Document& d) {
     // The names of InheritCategory, in order.
     constexpr const char* kCategories[] = {"Model Definition", "Skeleton", "Level Of Details", "Physics Definition", "Meshes",
                                            "Model Group", "Texture Group", "Material Markup", "Bone Markup List", "Procedural Bones",
-                                           "Jigglebones", "IK Data", "Attachments List", "Face Markup", "Hitbox List", "Physics Shape"};
+                                           "Jigglebones", "IK Data", "Attachments List", "Face Markup", "Hitbox List", "Physics Shape",
+                                           "Game Data"};
     static_assert(std::size(kCategories) == kInheritCategoryCount);
     for (std::size_t i = 0; i < kInheritCategoryCount; ++i) {
         const Uid prefab = d.inherits[i].prefab;
@@ -457,6 +459,27 @@ void Prefabs(const Document& d) {
             Warn(kCategories[i], "the prefab it inherits from is not in the file, so nothing is inherited");
         else if (!node->enabled)
             Warn(kCategories[i], "the prefab '" + node->name + "' it inherits from is disabled, so nothing is inherited");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Game Data
+// ---------------------------------------------------------------------------
+
+void GameData(const Document& d) {
+    std::vector<const FirstPersonLegsNode*> written;
+    for (const FirstPersonLegsNode& node : d.firstPersonLegs) {
+        if (!node.enabled || node.model.empty()) continue;
+
+        const std::string label = Label("First Person Legs", node.model);
+        if (std::ranges::any_of(written, [&](const auto* other) { return compile::SameModelName(other->model, node.model); })) {
+            Warn(label, "one above writes the same model, so this one is skipped");
+            continue;
+        }
+        written.push_back(&node);
+        if (node.chest.empty()) Warn(label, "no chest bone chosen, so the head and arms stay");
+        if (node.chest.empty() && !node.spine.empty()) Warn(label, "a spine bone needs a chest bone, so the torso moves with the animations");
+        if (node.ownScale && node.scale < 0.0f) Warn(label, "its own scale is below 0, so the model is mirrored");
     }
 }
 
@@ -706,6 +729,7 @@ void WarnInputs(const Document& document) {
     Face(document);
     Physics(document);
     Prefabs(document);
+    GameData(document);
 }
 
 void WarnAnimationInputs(const Document& document, const AnimScript& script) {

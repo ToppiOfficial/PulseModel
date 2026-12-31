@@ -1057,6 +1057,38 @@ bool HasSelectionRay(const SelectionRay& ray) {
     return lengthSq > 1e-12f;
 }
 
+static Vector3 Scaled(const Vector3& v, float scale) {
+    return {v.x * scale, v.y * scale, v.z * scale};
+}
+
+void ScaleVolume(SelectionVolume& volume, float scale) {
+    volume.center = Scaled(volume.center, scale);
+    volume.size = Scaled(volume.size, std::fabs(scale));
+    volume.radius *= std::fabs(scale);
+}
+
+void ScaleEdit(EditMeshOperation& op, float scale) {
+    switch (op.kind) {
+    case MeshOperation::SelectBox:
+    case MeshOperation::SelectSphere:
+        ScaleVolume(op.volume, scale);
+        break;
+    case MeshOperation::SelectFaces:
+        op.ray.origin = Scaled(op.ray.origin, scale);
+        if (scale < 0.0f) op.ray.direction = Scaled(op.ray.direction, -1.0f);
+        break;
+    case MeshOperation::ShiftWeights:
+        op.offset = Scaled(op.offset, scale);
+        break;
+    case MeshOperation::Weld:
+    case MeshOperation::Inflate:
+        op.value *= std::fabs(scale);
+        break;
+    default:
+        break;
+    }
+}
+
 static bool CastSelectionRay(const Source& src, const SelectionRay& ray, const std::vector<MFace>& faces,
                              int& hitFace, float& hitDistance) {
     const double dx = ray.direction.x, dy = ray.direction.y, dz = ray.direction.z;

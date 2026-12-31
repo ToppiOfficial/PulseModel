@@ -32,6 +32,7 @@ static constexpr int BONE_FIXED_ALIGNMENT = 0x00100000;
 static constexpr int kBoneRefProceduralKeep = 0x40000000;
 static constexpr int STUDIO_LOOPING = 0x0001;
 static constexpr int STUDIO_DELTA = 0x0004;
+static constexpr int STUDIO_AUTOPLAY = 0x0008;
 static constexpr int STUDIO_POST = 0x0010;
 static constexpr int STUDIO_ALLZEROS = 0x0020;
 static constexpr int STUDIO_HIDDEN = 0x0400;
@@ -56,6 +57,9 @@ static constexpr int STUDIO_BONE_FLEX_TX = 0;
 static constexpr int STUDIO_BONE_FLEX_TZ = 2;
 
 static constexpr double kPiD = 3.14159265358979323846;
+
+// The turn a non-delta animation gets: the script's rotation, or the one the up axis asks for.
+RadianEuler DefaultRotation(const CompileInput& input);
 
 // ---------------------------------------------------------------------------
 // small helpers

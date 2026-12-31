@@ -102,6 +102,7 @@ Band ScopeBand(PrefabScope scope)
     case PrefabScope::IkData: return Band::IkData;
     case PrefabScope::BoneMarkup: return Band::BoneMarkup;
     case PrefabScope::PhysicsShapes: return Band::PhysicsShapes;
+    case PrefabScope::GameData: return Band::GameData;
     }
     return Band::Prefabs;
 }
@@ -215,6 +216,7 @@ void ApplyOutline(Document& document)
     Reorder(document.softChains, order, RowType::SoftChain);
     Reorder(document.prefabs, order, RowType::Prefab);
     Reorder(document.lods, order, RowType::Lod);
+    Reorder(document.firstPersonLegs, order, RowType::FirstPersonLegs);
     Reorder(document.folders, order, RowType::Folder);
 
     const auto placeOf = [&](RowType type, Uid uid) -> const Place* {
@@ -238,6 +240,7 @@ void ApplyOutline(Document& document)
     follow(document.materials.directories, RowType::MaterialPath);
     follow(document.materials.replaces, RowType::MaterialReplace);
     follow(document.lods, RowType::Lod);
+    follow(document.firstPersonLegs, RowType::FirstPersonLegs);
     follow(document.bones, RowType::BoneDefinition);
     follow(document.setBindPoses, RowType::SetBindPose);
     follow(document.boneContents, RowType::BoneContents);

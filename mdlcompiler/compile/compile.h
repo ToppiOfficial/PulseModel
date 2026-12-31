@@ -1084,6 +1084,24 @@ struct CompiledModel {
 // $flexoptimize: Auto splits flexed materials only when the flex cache is over budget.
 enum class FlexOptimize { Auto, On, Off };
 
+// A scale other than the model's $scale: a factor of it, or a value in its place.
+struct OwnScale {
+    bool overwrite = false;
+    float value = 1.0f;
+};
+
+// A second model made from the finished one (MakeFirstPersonLegs): it loses the skin of the bones below `chest`, except the
+// `shoulders` themselves and jigglebones on either, and of every cull bone with the bones below it. `label` names the node in warnings.
+// With a `spine`, the last spine bone the animations still move, what is above it is held still.
+struct FirstPersonLegs {
+    std::string outname; // as CompiledModel::outname
+    std::string chest, spine;
+    std::vector<std::string> shoulders, culls;
+    std::string label;
+    std::optional<OwnScale> ownScale; // made from the model compiled again at this scale
+    bool crouchPoses = false;         // the held torso gets Valve's crouch and turn sequences
+};
+
 // Script-level inputs consumed by the compile stage.
 struct CompileInput {
     std::string outname;
@@ -1176,6 +1194,9 @@ struct CompileInput {
     std::vector<std::string> alwaysCollapse;
     // Lets alwaysCollapse remove a bone $definebone supplies, which otherwise always stays.
     bool alwaysCollapseDefined = false;
+    // A definition finds its parent anywhere in the finished bone table, not only among the bones inserted before it.
+    // Only the .mdlasm front end sets this.
+    bool definedParentsInAnyOrder = false;
     // Also warns about drawn vertices whose weight no bone takes and joints of one body that set the same axis. Only the
     // .mdlasm front end sets this.
     bool warnAuthoring = false;
@@ -1485,6 +1506,9 @@ struct CompileInput {
     std::vector<InAnim> anims;
     std::vector<InSequence> sequences;
 
+    // Each is written after the model. Only the .mdlasm front end fills this.
+    std::vector<FirstPersonLegs> firstPersonLegs;
+
     std::string mdlPath;
 };
 
@@ -1503,6 +1527,12 @@ std::string MeshSortMaterialName(const CompileInput& in, int matID);
 int MeshSortRank(const CompileInput& in, int matID);
 
 bool Compile(CompileInput& input, CompiledModel& out, std::string* err);
+
+// The root LOD of the model without head, arms, hitboxes, physics, eyes and morphs. Animations, bounds and materials are the
+// same; the skeleton only loses culled bones that are no part of the base one, such as the jigglebones of hair.
+CompiledModel MakeFirstPersonLegs(const CompiledModel& model, const CompileInput& input, const FirstPersonLegs& legs);
+// Whether two $modelname values write the same .mdl: case, slashes and the extension do not count.
+bool SameModelName(const std::string& a, const std::string& b);
 
 } // namespace pulse::compile
 

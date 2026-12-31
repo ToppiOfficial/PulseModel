@@ -141,8 +141,12 @@ bool Definition(Load& l) {
         c.in.cboxSet = true;
     }
     const auto* lighting = l.d.activeDefinitionNode(md::DefinitionNode::LightingOrigin);
-    if (lighting && !ApplyIllumPosition(c, line, lighting->illum, lighting->illumBone))
-        return false;
+    if (lighting) {
+        const pm::Vector3& illum = lighting->illum;
+        const pm::Vector3 scaled{illum.x * def.scale, illum.y * def.scale, illum.z * def.scale};
+        if (!ApplyIllumPosition(c, line, scaled, lighting->illumBone))
+            return false;
+    }
 
     // The eye position is already in model axes; the compile stage applies $scale. A deflection of 30
     // is the engine's own default, which a script leaves unwritten.
@@ -312,9 +316,10 @@ bool BoneDefinitions(Load& l) {
     // A .mdlasm realigns only through its skeleton edits, and Always Collapse also takes a defined bone.
     c.in.realignIkChains = false;
     c.in.alwaysCollapseDefined = true;
+    c.in.definedParentsInAnyOrder = true;
     c.in.warnAuthoring = true;
 
-    // $definebone finds a parent only among the bones already inserted, so a nested one follows its owner.
+    // A nested definition follows its owner in the bone table.
     const auto order = l.d.definitionOrder();
     if (order.size() != l.d.bones.size())
         return c.Fail(l.Node("Bone Definition"), "definitions are nested in a loop");
@@ -440,12 +445,14 @@ struct BandEdit {
     std::vector<char> reached;
 };
 
-void AppendBlock(MeshEdit& edit, const md::MeshEditBlock& block, int line, std::vector<char>* reach) {
+// `scale` is the model $scale, which the sizes of the steps are stored without.
+void AppendBlock(MeshEdit& edit, const md::MeshEditBlock& block, float scale, int line, std::vector<char>* reach) {
     if (block.skeleton) {
         auto& dst = edit.skeletonBlocks.emplace_back();
         for (const auto& op : block.skeletonOperations) {
             if (!op.enabled) continue;
             source::EditSkeletonOperation copy = op;
+            source::ScaleEdit(copy, scale);
             copy.line = line;
             dst.push_back(std::move(copy));
         }
@@ -455,6 +462,7 @@ void AppendBlock(MeshEdit& edit, const md::MeshEditBlock& block, int line, std::
         for (const auto& op : block.operations) {
             if (!op.enabled) continue;
             source::EditMeshOperation copy = op;
+            source::ScaleEdit(copy, scale);
             copy.line = line;
             dst.push_back(std::move(copy));
         }
@@ -565,7 +573,7 @@ bool Meshes(Load& l) {
             }
         }
         for (const md::MeshEditBlock& block : source.editBlocks)
-            if (block.enabled) AppendBlock(edit, block, line, nullptr);
+            if (block.enabled) AppendBlock(edit, block, c.in.scale, line, nullptr);
 
         const auto at = std::ranges::find(order, entry.uid);
         for (auto uid = at == order.end() ? order.end() : std::next(at); uid != order.end(); ++uid) {
@@ -573,7 +581,7 @@ bool Meshes(Load& l) {
             if (found == bandIndex.end()) continue;
 
             auto& band = bandEdits[found->second];
-            AppendBlock(edit, *band.node, band.line, &band.reached);
+            AppendBlock(edit, *band.node, c.in.scale, band.line, &band.reached);
         }
         RequestStreams(edit.filter, edit.editBlocks);
 
@@ -629,6 +637,7 @@ bool SourceSkeletonEdits(Load& l) {
         for (const auto& op : node->skeletonOperations) {
             if (!op.enabled) continue;
             source::EditSkeletonOperation copy = op;
+            source::ScaleEdit(copy, l.c.in.scale);
             copy.line = line;
             edit.operations.push_back(std::move(copy));
         }
@@ -1341,7 +1350,8 @@ bool PhysicsShapeOf(Load& l, int line, const md::PhysicsShape& shape) {
         return ApplyPhysShapeAdd(c, line, std::move(sh));
     }
 
-    sh.offsetOrigin = shape.offsetOrigin;
+    sh.offsetOrigin = {shape.offsetOrigin.x * c.in.scale, shape.offsetOrigin.y * c.in.scale,
+                       shape.offsetOrigin.z * c.in.scale};
     sh.offsetAngles = shape.offsetAngles;
     sh.offsetAnglesSet = shape.offsetAngles.x != 0 || shape.offsetAngles.y != 0 || shape.offsetAngles.z != 0;
     sh.importScale = shape.importScale;
@@ -1679,6 +1689,40 @@ bool Animations(Load& l) {
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// Game Data
+// ---------------------------------------------------------------------------
+
+// The compile makes each from the finished model. WarnInputs reports a repeated name, whose first node wins.
+bool FirstPersonLegs(Load& l) {
+    ScriptState& c = l.c;
+    for (const md::FirstPersonLegsNode& node : l.d.firstPersonLegs) {
+        if (!node.enabled) continue;
+
+        const int line = l.Node(node.model.empty() ? "First Person Legs" : "First Person Legs: " + Quoted(node.model));
+        const std::string name = StripExtension(node.model);
+        if (name.empty()) return c.Fail(line, "the model has no name");
+        if (cm::SameModelName(name, c.in.outname)) return c.Fail(line, "the model has the same name as the main model");
+        if (node.ownScale && node.scale == 0.0f) return c.Fail(line, "its own scale is 0");
+
+        const bool repeated = std::ranges::any_of(c.in.firstPersonLegs, [&](const cm::FirstPersonLegs& other) {
+            return cm::SameModelName(other.outname, name);
+        });
+        if (repeated) continue;
+
+        cm::FirstPersonLegs& legs = c.in.firstPersonLegs.emplace_back();
+        legs.outname = name;
+        legs.chest = node.chest;
+        legs.spine = node.spine;
+        legs.crouchPoses = node.crouchPoses;
+        legs.shoulders = node.shoulders;
+        legs.culls = node.culls;
+        legs.label = c.nodeLabels[static_cast<size_t>(line)];
+        if (node.ownScale) legs.ownScale = cm::OwnScale{node.scaleMode == md::LegsScaleMode::Overwrite, node.scale};
+    }
+    return true;
+}
+
 // The passes, in the order the commands need.
 constexpr Pass kPasses[] = {
     Definition,
@@ -1706,7 +1750,45 @@ constexpr Pass kPasses[] = {
     Prefabs,
     Flex,
     RenderDefinition,
+    FirstPersonLegs,
 };
+
+} // namespace
+
+namespace {
+
+// The boxes are stored in the size the model has at its own scale, so they change by the ratio of the two. Everything else
+// that follows a scale reads it from the definition.
+void ApplyOwnScale(md::Document& document, const cm::OwnScale& own) {
+    const float before = document.definition.scale;
+    const float after = own.overwrite ? own.value : before * own.value;
+    document.definition.scale = after;
+    if (before == 0.0f) return;
+
+    const float ratio = after / before;
+    const auto scaled = [ratio](const pm::Vector3& v) { return pm::Vector3{v.x * ratio, v.y * ratio, v.z * ratio}; };
+    for (md::DefinitionNodeEntry& node : document.definitionNodes) {
+        if (node.kind != md::DefinitionNode::BoundingBox && node.kind != md::DefinitionNode::ViewBox) continue;
+
+        node.box[0] = scaled(node.box[0]);
+        node.box[1] = scaled(node.box[1]);
+        if (ratio < 0.0f) std::swap(node.box[0], node.box[1]);
+    }
+}
+
+// A scale below 0 mirrors the model and swaps the corners of its hitboxes.
+void OrderHitboxCorners(cm::CompileInput& in) {
+    const auto order = [](float& low, float& high) {
+        if (low > high) std::swap(low, high);
+    };
+    for (cm::HitboxSet& set : in.hitboxsets) {
+        for (cm::HitBox& box : set.hitboxes) {
+            order(box.bmin.x, box.bmax.x);
+            order(box.bmin.y, box.bmax.y);
+            order(box.bmin.z, box.bmax.z);
+        }
+    }
+}
 
 } // namespace
 
@@ -1715,7 +1797,8 @@ bool IsMdlAsmPath(const char* path) {
     return _stricmp(file.extension().string().c_str(), ".mdlasm") == 0 || md::IsPrefabPath(file);
 }
 
-bool LoadMdlAsm(const char* rawPath, compile::CompileInput& out, std::string* err) {
+bool LoadMdlAsm(const char* rawPath, compile::CompileInput& out, std::string* err,
+                const std::optional<compile::OwnScale>& scale) {
     const std::filesystem::path path = std::filesystem::absolute(pulse::FilePath(rawPath)).lexically_normal();
 
     if (md::IsPrefabPath(path)) {
@@ -1743,6 +1826,7 @@ bool LoadMdlAsm(const char* rawPath, compile::CompileInput& out, std::string* er
         pulse::diag::WarnAt({}, "the model assembly has a section \"" + tag + "\" this compiler does not know; it was ignored");
     for (const std::string& text : prefabs.warnings) pulse::diag::WarnAt({}, text);
     md::WarnInputs(document);
+    if (scale) ApplyOwnScale(document, *scale);
 
     pulse::dependencies::Note(path.string(), pulse::dependencies::Kind::Script);
 
@@ -1765,7 +1849,10 @@ bool LoadMdlAsm(const char* rawPath, compile::CompileInput& out, std::string* er
         if (!ok)
             return false;
     }
-    return FinishScript(c, out, err);
+    if (!FinishScript(c, out, err)) return false;
+
+    if (scale) OrderHitboxCorners(out);
+    return true;
 }
 
 } // namespace pulse::loader

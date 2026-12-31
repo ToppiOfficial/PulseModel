@@ -41,7 +41,23 @@ inline void Record(const char* severity, const Location& at, const std::string& 
         ",\"text\":" + pulse::api::String(text) + "}");
 }
 
+// Drops the warnings while it lives, for a pass that repeats one whose warnings are already out.
+class Quiet {
+public:
+    Quiet() { ++Depth(); }
+    ~Quiet() { --Depth(); }
+    Quiet(const Quiet&) = delete;
+    Quiet& operator=(const Quiet&) = delete;
+
+    static int& Depth() {
+        static int depth = 0;
+        return depth;
+    }
+};
+
 inline void WarnAt(const Location& origin, const std::string& text) {
+    if (Quiet::Depth() > 0) return;
+
     const Location at = Resolve(origin);
     if (at.file.empty()) std::fprintf(stderr, "warning: %s\n", text.c_str());
     else std::fprintf(stderr, "warning: %s: %s\n", Where(at, at.file).c_str(), text.c_str());

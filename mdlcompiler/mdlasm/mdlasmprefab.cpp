@@ -277,6 +277,7 @@ std::optional<InheritCategory> InheritCategoryOf(PrefabScope scope)
     case PrefabScope::IkData: return InheritCategory::IkData;
     case PrefabScope::BoneMarkup: return InheritCategory::BoneMarkup;
     case PrefabScope::PhysicsShapes: return InheritCategory::PhysicsShapes;
+    case PrefabScope::GameData: return InheritCategory::GameData;
     default: return std::nullopt;
     }
 }
@@ -438,6 +439,9 @@ std::set<Uid> ImportOutliner(Document& merged, const Document& source, const Pre
             if (auto* shape = std::get_if<PhysicsShape>(&entry.value)) shape->source = importer.Mapped(shape->source);
         });
     }
+
+    if (has(PrefabScope::GameData))
+        importer.Nodes(merged.firstPersonLegs, source.firstPersonLegs, [](const FirstPersonLegsNode& node) { return node.model; });
 
     // The file's own Assembly prefabs are already merged into it; its DMX prefabs come along.
     if (scope == PrefabScope::All) {

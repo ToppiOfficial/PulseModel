@@ -140,19 +140,20 @@ static std::string CleanMaterialPath(const std::string& path) {
     return clean;
 }
 
+// g_defaultrotation: (0,0,pi/2), or (pi/2,0,pi/2) for Y-up DMX; an
+// explicit rotatemodel from the script wins over the up-axis default.
+RadianEuler detail::DefaultRotation(const CompileInput& input) {
+    if (input.rotationSet) return input.rotation;
+
+    constexpr float quarter = static_cast<float>(kPiD / 2.0);
+    return input.upAxisY ? RadianEuler{quarter, 0.0f, quarter} : RadianEuler{0.0f, 0.0f, quarter};
+}
+
 bool Compile(CompileInput& input, CompiledModel& out, std::string* err) {
     Ctx ctx;
     ctx.in = &input;
     ctx.out = &out;
-    // g_defaultrotation: (0,0,pi/2), or (pi/2,0,pi/2) for Y-up DMX; an
-    // explicit rotatemodel from the script wins over the up-axis default.
-    if (input.rotationSet)
-        ctx.defaultRotation = input.rotation;
-    else
-        ctx.defaultRotation = input.upAxisY
-                                  ? RadianEuler{static_cast<float>(kPiD / 2.0), 0.0f,
-                                                static_cast<float>(kPiD / 2.0)}
-                                  : RadianEuler{0.0f, 0.0f, static_cast<float>(kPiD / 2.0)};
+    ctx.defaultRotation = DefaultRotation(input);
 
     out.outname = input.outname;
     out.forceWriteVertexData = input.forceWriteVertexData;

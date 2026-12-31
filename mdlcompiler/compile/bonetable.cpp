@@ -497,12 +497,25 @@ void TagUsedBones(Ctx& ctx) {
     }
 }
 
+struct WaitingParent {
+    std::string bone, parent;
+};
+
+using SourcePoses = std::map<std::string, matrix3x4>; // bind pose in model space, by bone name
+
+static void WarnParentNotFound(const std::string& bone, const std::string& parent) {
+    pulse::diag::Warnf("Imported bone %s tried to access parent bone %s and failed!\n",
+                       bone.c_str(), parent.c_str());
+}
+
 // ---------------------------------------------------------------------------
 // InsertPredefinedBones: $definebone entries. Locked bones (pass
 // bUnlocked=false) run BEFORE the source union - they force bone order and
 // exist even when unused. Unlocked ones run after and only append if missing.
+//
+// With definedParentsInAnyOrder, a bone whose parent is not in the table yet goes to `waiting`.
 // ---------------------------------------------------------------------------
-static void InsertPredefinedBones(Ctx& ctx, bool bUnlocked) {
+static void InsertPredefinedBones(Ctx& ctx, bool bUnlocked, std::vector<WaitingParent>& waiting) {
     CompiledModel& m = *ctx.out;
 
     for (const ImportBone& ib : ctx.in->importbones) {
@@ -518,10 +531,10 @@ static void InsertPredefinedBones(Ctx& ctx, bool bUnlocked) {
             } else {
                 // a parent that is itself a later import bone is not found yet
                 b.parent = FindGlobalBone(m, ib.parent);
-                if (b.parent == -1) {
-                    pulse::diag::Warnf("Imported bone %s tried to access parent bone %s and failed!\n",
-                            ib.name.c_str(), ib.parent.c_str());
-                }
+                if (b.parent == -1 && ctx.in->definedParentsInAnyOrder)
+                    waiting.push_back({ib.name, ib.parent});
+                else if (b.parent == -1)
+                    WarnParentNotFound(ib.name, ib.parent);
             }
             b.bPreDefined = true;
             b.rawLocal = ib.rawLocal;
@@ -538,6 +551,89 @@ static void InsertPredefinedBones(Ctx& ctx, bool bUnlocked) {
         if (!(b.flags & BONE_USED_BY_BONE_MERGE) && BoneIsBonemerge(ctx, b.name.c_str()))
             b.flags |= BONE_USED_BY_BONE_MERGE;
     }
+}
+
+// Reorders the table so every parent precedes its child. A parent that comes too late moves to just before its first
+// child, and the other bones keep their order.
+static bool SortParentsFirst(CompiledModel& m, std::string* err) {
+    const int n = static_cast<int>(m.bones.size());
+    std::vector<int> order;
+    std::vector<int> newIndex(n, -1);
+
+    for (int i = 0; i < n; ++i) {
+        std::vector<int> chain;
+        for (int b = i; b != -1 && newIndex[b] == -1; b = m.bones[b].parent) {
+            if (static_cast<int>(chain.size()) == n) {
+                if (err) *err = "circular bone hierarchy at bone \"" + m.bones[i].name + "\"";
+                return false;
+            }
+            chain.push_back(b);
+        }
+
+        for (auto b = chain.rbegin(); b != chain.rend(); ++b) {
+            newIndex[*b] = static_cast<int>(order.size());
+            order.push_back(*b);
+        }
+    }
+
+    std::vector<Bone> sorted;
+    sorted.reserve(n);
+    for (const int b : order) {
+        sorted.push_back(std::move(m.bones[b]));
+        int& parent = sorted.back().parent;
+        if (parent != -1)
+            parent = newIndex[parent];
+    }
+    m.bones = std::move(sorted);
+    return true;
+}
+
+// Opens the loop `bone` closed when the sources order the bones the other way around. The source bones in it that
+// have a forced parent stay at their bind pose without one until EnforceHierarchy.
+static void OpenSourceLoop(Ctx& ctx, int bone, const SourcePoses& sourcePoses) {
+    CompiledModel& m = *ctx.out;
+
+    std::vector<int> loop;
+    int above = m.bones[bone].parent;
+    while (above != -1 && above != bone && loop.size() < m.bones.size()) {
+        loop.push_back(above);
+        above = m.bones[above].parent;
+    }
+    if (above != bone)
+        return;
+
+    for (const int i : loop) {
+        Bone& b = m.bones[i];
+        const auto pose = sourcePoses.find(b.name);
+        const bool forced = std::any_of(ctx.in->forcedHierarchy.begin(), ctx.in->forcedHierarchy.end(),
+                                        [&](const CompileInput::ForcedHierarchy& fh) {
+                                            return _stricmp(fh.child.c_str(), b.name.c_str()) == 0;
+                                        });
+        if (!forced || pose == sourcePoses.end())
+            continue;
+
+        b.parent = -1;
+        b.rawLocal = pose->second;
+    }
+}
+
+// Links the definitions InsertPredefinedBones left waiting, now that every bone is in the table.
+static bool LinkWaitingParents(Ctx& ctx, const std::vector<WaitingParent>& waiting, const SourcePoses& sourcePoses,
+                               std::string* err) {
+    CompiledModel& m = *ctx.out;
+    if (waiting.empty())
+        return true;
+
+    for (const WaitingParent& link : waiting) {
+        const int bone = FindGlobalBone(m, link.bone);
+        const int parent = FindGlobalBone(m, link.parent);
+        if (parent == -1)
+            WarnParentNotFound(link.bone, link.parent);
+
+        m.bones[bone].parent = parent;
+        OpenSourceLoop(ctx, bone, sourcePoses);
+    }
+    return SortParentsFirst(m, err);
 }
 
 // ---------------------------------------------------------------------------
@@ -593,7 +689,8 @@ static bool EnforceHierarchy(Ctx& ctx, std::string* err) {
     }
 
     // resort hierarchy - swap any bone that precedes its own parent, relinking from the swap point
-    // on
+    // on. An earlier bone can hang from a swapped one too, which only .mdlasm relinks.
+    const bool relinkAll = ctx.in->definedParentsInAnyOrder;
     const int n = static_cast<int>(m.bones.size());
     for (int count = 0, sorted = 0; !sorted;) {
         if (++count > 1000) {
@@ -606,7 +703,7 @@ static bool EnforceHierarchy(Ctx& ctx, std::string* err) {
             if (j <= i)
                 continue;
             std::swap(m.bones[i], m.bones[j]);
-            for (int k = i; k < n; k++) {
+            for (int k = relinkAll ? 0 : i; k < n; k++) {
                 if (m.bones[k].parent == i)
                     m.bones[k].parent = j;
                 else if (m.bones[k].parent == j)
@@ -737,7 +834,9 @@ bool ApplySourceSkeletonEdits(Ctx& ctx, std::string* err) {
 bool BuildGlobalBonetable(Ctx& ctx, std::string* err) {
     CompiledModel& m = *ctx.out;
 
-    InsertPredefinedBones(ctx, false);
+    std::vector<WaitingParent> waiting;
+    SourcePoses sourcePoses;
+    InsertPredefinedBones(ctx, false, waiting);
 
     // The first source to name a bone sets its bind pose, so the ones the model is built from go
     // before those only used for animation.
@@ -808,6 +907,8 @@ bool BuildGlobalBonetable(Ctx& ctx, std::string* err) {
                     if (_stricmp(b.name.c_str(), ib.name.c_str()) == 0)
                         b.bDontCollapse = DefinedBoneStays(ctx, ib.name.c_str());
                 }
+                if (!waiting.empty())
+                    sourcePoses.emplace(b.name, srcBoneToWorld[j]);
                 m.bones.push_back(b);
                 continue;
             }
@@ -821,7 +922,9 @@ bool BuildGlobalBonetable(Ctx& ctx, std::string* err) {
         }
     }
 
-    InsertPredefinedBones(ctx, true);
+    InsertPredefinedBones(ctx, true, waiting);
+    if (!LinkWaitingParents(ctx, waiting, sourcePoses, err))
+        return false;
 
     // BuildGlobalBoneToPose
     for (size_t k = 0; k < m.bones.size(); k++) {

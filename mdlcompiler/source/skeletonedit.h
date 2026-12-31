@@ -93,6 +93,9 @@ bool AimsAtChild(const math::matrix3x4& pose, const Vector3& child);
 // perpendicular, as for a child on the origin.
 bool TurnToChild(math::matrix3x4& pose, const Vector3& child);
 
+// Multiplies the sizes of an edit step, which a .mdlasm stores without the model scale (meshedit.h ScaleVolume).
+void ScaleEdit(EditSkeletonOperation& op, float scale);
+
 // Each block starts with nothing selected. Returns false with *err / *errorLine set on failure.
 // With `reached`, the block is a .mdlasm Meshes band edit applied to one of many meshes (ApplyEditMesh): a bone this
 // mesh lacks skips the step, nothing warns, and reached[i] is set for each step that matched or found its bones here.

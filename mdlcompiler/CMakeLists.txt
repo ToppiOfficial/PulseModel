@@ -11,7 +11,7 @@ add_executable(mdlcompiler
     compile/procedural.cpp compile/jigglechains.cpp compile/softchain.cpp compile/triggerfit.cpp
     compile/attachments.cpp compile/skinning.cpp compile/lods.cpp compile/outputmeshes.cpp compile/flex.cpp
     compile/animation.cpp compile/ikrules.cpp compile/sequences.cpp compile/animcompress.cpp
-    compile/physics.cpp
+    compile/physics.cpp compile/firstpersonlegs.cpp compile/firstpersontorso.cpp
     # output files
     write/writefiles.cpp write/mdlbuffer.cpp write/writemdl.cpp write/writeanim.cpp
     write/writevvd.cpp write/writevtx.cpp write/writephy.cpp
@@ -28,7 +28,7 @@ add_executable(mdlcompiler
 target_include_directories(mdlcompiler PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 # Each tool owns its own version; there is no project-wide one.
-set(TOOL_VERSION 1.109.1)
+set(TOOL_VERSION 1.113.0)
 string(REPLACE "." "," TOOL_VERSION_COMMA "${TOOL_VERSION}")
 target_compile_definitions(mdlcompiler PRIVATE PULSEMODEL_VERSION="${TOOL_VERSION}")
 
