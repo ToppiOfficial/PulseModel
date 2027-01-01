@@ -74,4 +74,5 @@ testsamples/
 # agent notes
 CLAUDE.md
 AGENTS.md
-/docs/
+/docs/*
+!/docs/changenotes.md

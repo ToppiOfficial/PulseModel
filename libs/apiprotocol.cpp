@@ -21,7 +21,7 @@ std::FILE* output = nullptr;
 
 bool Active() { return output != nullptr; }
 
-void Begin(const char* tool) {
+void Begin(const char* tool, const char* toolVersion) {
     std::fflush(stdout);
 #ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY);
@@ -46,8 +46,10 @@ void Begin(const char* tool) {
 #endif
 
     std::setvbuf(output, nullptr, _IOFBF, 1 << 16);
-    Record("api", tool ? "{\"version\":" + std::to_string(kVersion) + ",\"tool\":" + String(tool) + "}"
-                : "{\"version\":" + std::to_string(kVersion) + "}");
+    std::string header = "{\"version\":" + std::to_string(kVersion);
+    if (tool) header += ",\"tool\":" + String(tool);
+    if (toolVersion) header += ",\"toolVersion\":" + String(toolVersion);
+    Record("api", header + "}");
 }
 
 nlohmann::json ReadRequest(size_t maxBytes) {

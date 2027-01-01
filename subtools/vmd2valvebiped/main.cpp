@@ -27,8 +27,8 @@
 #include <vector>
 
 #include "apioutput.h"
-#include "dmxwrite.h"
-#include "mdlfile.h"
+#include "assets/dmxwrite.h"
+#include "read/mdlfile.h"
 #include "pathcompat.h"
 #include "pulselimits.h"
 #include "rigscript.h"

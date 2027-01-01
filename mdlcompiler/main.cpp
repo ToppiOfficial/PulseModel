@@ -1,7 +1,7 @@
 // mdlcompiler - Source engine model compiler (.mdl/.vvd/.vtx/.phy).
 //
 // Usage:
-//   mdlcompiler <file.pulseqc> [-game <dir>] [-pause]
+//   mdlcompiler <file.qc|file.mdlasm> [-game <dir>] [-pause]
 //   mdlcompiler -renamemdl <file.mdl> <new $modelname> [-game <dir>] [-move]
 
 #include <cctype>
@@ -18,23 +18,25 @@
 #include <system_error>
 #include <vector>
 
-#include "compile.h"
-#include "api.h"
+#include "compile/compile.h"
+#include "common/api.h"
 #include "fatalerror.h"
-#include "dependencies.h"
-#include "diagnostic.h"
+#include "common/dependencies.h"
+#include "common/diagnostic.h"
 #include "pathcompat.h"
 #include "perf.h"
 #include "pulselimits.h"
-#include "qcloader.h"
+#include "mdlasm/mdlasmdoc.h"
+#include "mdlasm/mdlasmload.h"
+#include "qc/qcloader.h"
 #include "rename.h"
-#include "writer.h"
+#include "write/writer.h"
 
 #include <nlohmann/json.hpp>
 
 // Defined by CMake from TOOL_VERSION, same value the .exe version resource gets.
 static constexpr const char* kAppVersion = PULSEMODEL_VERSION;
-static constexpr const char* kScriptFormats = ".qc";
+static constexpr const char* kScriptFormats = ".qc or .mdlasm";
 
 static int Fail(const char* what, const std::string& detail) {
     pulse::diag::RecordFatal(detail);
@@ -197,7 +199,7 @@ static int RunCompile(int argc, char** argv, const ApiCall* api = nullptr) {
                 return Fail("bad option", "-modelname needs a model path");
             modelname = argv[++i];
         } else if (std::strcmp(argv[i], "-defvar") == 0) {
-            // a .pulseqc $definevariable, set from the launch line and pinned
+            // a .qc $definevariable, set from the launch line and pinned
             if (i + 2 >= argc)
                 return Fail("bad option", "-defvar needs two arguments: <name> <value>");
             defvars.emplace_back(argv[i + 1], argv[i + 2]);
@@ -298,7 +300,8 @@ static int RunCompile(int argc, char** argv, const ApiCall* api = nullptr) {
         return std::chrono::duration<double, std::milli>(b - a).count();
     };
 
-    if (!pulse::loader::IsQcScriptPath(script))
+    const bool assembly = pulse::loader::IsMdlAsmPath(script);
+    if (!assembly && !pulse::loader::IsQcScriptPath(script))
         return Fail("unsupported script", std::string(script) +
                                               ": only " + kScriptFormats + " files are supported");
 
@@ -308,33 +311,57 @@ static int RunCompile(int argc, char** argv, const ApiCall* api = nullptr) {
     input.outname = modelname;
     input.stripLods = stripLods;
     g_stage = "script load";
-    const bool loaded = pulse::loader::LoadQcScript(script, input, &err, defvars, includeDirs, fileDirs,
-                                                    api ? &api->unsaved : nullptr);
+    bool loaded;
+    if (assembly && analyze) {
+        // A model assembly is binary, so analyze only checks that it decodes.
+        pulse::dependencies::Note(script, pulse::dependencies::Kind::Script);
+        try {
+            pulse::mdlasm::LoadDocument(script);
+            loaded = true;
+        } catch (const std::exception& error) {
+            err = std::string(script) + ": " + error.what();
+            loaded = false;
+        }
+    } else if (assembly) {
+        loaded = pulse::loader::LoadMdlAsm(script, input, &err);
+    } else {
+        loaded = pulse::loader::LoadQcScript(script, input, &err, defvars, includeDirs, fileDirs,
+                                             api ? &api->unsaved : nullptr);
+    }
     if (analyze) pulse::dependencies::Print(loaded);
     if (!loaded)
         return Fail("script error", err);
     if (analyze) return 0;
     auto tLoad = Clock::now();
-    input.legacySequenceBounds = legacySequenceBounds;
-    if (forceWriteVertexData)
-        input.forceWriteVertexData = true;
-    if (fitBoneWeights >= 0)
-        input.fitBoneWeightPoses = fitBoneWeights;
-    if (flexOpt >= 0)
-        input.flexOptimize = static_cast<pulse::compile::FlexOptimize>(flexOpt);
-    if (ignoreAlwaysCollapse)
-        input.alwaysCollapse.clear();
-    if (stripLods)
-        input.minLod = 0;
-    else if (launchMinLod >= 0)
-        input.minLod = launchMinLod;
+    // The launch options win over what the script set.
+    const auto applyOptions = [&](pulse::compile::CompileInput& in) {
+        in.legacySequenceBounds = legacySequenceBounds;
+        if (forceWriteVertexData)
+            in.forceWriteVertexData = true;
+        if (fitBoneWeights >= 0)
+            in.fitBoneWeightPoses = fitBoneWeights;
+        if (flexOpt >= 0)
+            in.flexOptimize = static_cast<pulse::compile::FlexOptimize>(flexOpt);
+        if (ignoreAlwaysCollapse)
+            in.alwaysCollapse.clear();
+        if (stripLods)
+            in.minLod = 0;
+        else if (launchMinLod >= 0)
+            in.minLod = launchMinLod;
+        if (!modelname.empty()) {
+            // -modelname wins over $modelname; extension stripped the same way
+            const size_t dot = modelname.find_last_of('.');
+            const size_t sep = modelname.find_last_of("/\\");
+            in.outname = (dot != std::string::npos && (sep == std::string::npos || dot > sep))
+                             ? modelname.substr(0, dot)
+                             : modelname;
+        }
+    };
+    applyOptions(input);
     if (!modelname.empty()) {
-        // -modelname wins over $modelname; extension stripped the same way
-        const size_t dot = modelname.find_last_of('.');
-        const size_t sep = modelname.find_last_of("/\\");
-        input.outname = (dot != std::string::npos && (sep == std::string::npos || dot > sep))
-                            ? modelname.substr(0, dot)
-                            : modelname;
+        for (const pulse::compile::FirstPersonLegs& legs : input.firstPersonLegs)
+            if (pulse::compile::SameModelName(legs.outname, input.outname))
+                return Fail("bad option", legs.label + ": the model has the same name as the main model");
     }
     if (vtxFormat >= 0)
         input.vtxArchetype = vtxFormat;
@@ -359,13 +386,37 @@ static int RunCompile(int argc, char** argv, const ApiCall* api = nullptr) {
         return 0;
     }
 
-    if (!verify) {
+    // dx80 is opt-in ($dx80 / -dx80) and only ships with the legacy archetype;
+    // Alien Swarm+ (archetype 1) dropped DirectX 8.
+    const bool legacyVtx = input.vtxArchetype == 0;
+    const bool writeDx80 = legacyVtx && input.dx80;
+    const auto write = [&](pulse::compile::CompiledModel& written) {
         g_stage = "write";
-        // dx80 is opt-in ($dx80 / -dx80) and only ships with the legacy archetype;
-        // Alien Swarm+ (archetype 1) dropped DirectX 8.
-        const bool legacyVtx = input.vtxArchetype == 0;
-        const bool writeDx80 = legacyVtx && input.dx80;
-        if (!pulse::writer::WriteModelFiles(model, outdir, legacyVtx, writeDx80, &err))
+        return verify || pulse::writer::WriteModelFiles(written, outdir, legacyVtx, writeDx80, &err);
+    };
+    if (!write(model))
+        return Fail("write error", err);
+    for (const pulse::compile::FirstPersonLegs& entry : input.firstPersonLegs) {
+        g_stage = "first person legs";
+        // A scale is baked in as the sources load, so legs with their own come from another compile of the model.
+        pulse::compile::CompileInput scaledInput;
+        pulse::compile::CompiledModel scaledModel;
+        if (entry.ownScale) {
+            std::printf("Compiling %s at its own scale\n", entry.label.c_str());
+            const pulse::diag::Quiet quiet;
+            scaledInput.outname = modelname;
+            scaledInput.stripLods = stripLods;
+            if (!pulse::loader::LoadMdlAsm(script, scaledInput, &err, entry.ownScale))
+                return Fail("script error", err);
+            applyOptions(scaledInput);
+            if (!pulse::compile::Compile(scaledInput, scaledModel, &err))
+                return Fail("compile error", err);
+        }
+
+        pulse::compile::CompiledModel legs =
+            entry.ownScale ? pulse::compile::MakeFirstPersonLegs(scaledModel, scaledInput, entry)
+                           : pulse::compile::MakeFirstPersonLegs(model, input, entry);
+        if (!write(legs))
             return Fail("write error", err);
     }
     if (dumpDependencies)
@@ -441,13 +492,13 @@ int main(int argc, char** argv) {
     int rc;
     try {
         if (api) {
-            pulse::api::Begin();
+            pulse::api::Begin(nullptr, kAppVersion);
             const nlohmann::json request = pulse::api::ReadRequest();
 
             if (request.at("method") == "catalog") {
                 pulse::api::CheckMembers(request, {});
                 pulse::api::Record("capability", "{\"api\":2,\"catalog\":1,\"analyze\":1,\"compile\":1,"
-                                                 "\"files\":1,\"diagnostics\":1,\"warnings\":1,\"branches\":1,\"dependencies\":1,"
+                                                 "\"files\":1,\"mdlasm\":1,\"diagnostics\":1,\"warnings\":1,\"branches\":1,\"dependencies\":1,"
                                                  "\"rename\":1}");
                 pulse::loader::PrintCommandNames();
                 rc = 0;

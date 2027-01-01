@@ -67,7 +67,7 @@ body:
     id: script
     attributes:
       label: Compile script
-      description: The `.pulseqc` script, plus any files it `$include`s.
+      description: The `.qc` script, plus any files it `$include`s.
       render: text
     validations:
       required: true

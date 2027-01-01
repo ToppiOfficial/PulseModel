@@ -317,7 +317,8 @@ static int WriteCompactLedge(char* dest, const Convex* h, int gameData,
     std::vector<int> pierceOf;
     AssignPierce(h->hull, pierceOf);
 
-    // Write ledge header
+    // Write ledge header. IVP_SurfaceBuilder_Ledge_Soup keeps is_compact_flag = 1 and
+    // size_div_16 = 1 + nTri + nPts on shared-point ledges, rewriting only c_point_offset.
     ivp_compact_ledge_t hdr;
     ivp_ledge_init(hdr, nTri, nPts);
     hdr.client_data = gameData;

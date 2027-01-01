@@ -24,7 +24,6 @@
 namespace pulse::format::vtx {
 
 inline constexpr int32_t kOptimizedModelFileVersion = 7;
-inline constexpr int kMaxBonesPerStrip = 512;
 
 // StripHeaderFlags_t
 inline constexpr uint8_t STRIP_IS_TRILIST = 0x01;

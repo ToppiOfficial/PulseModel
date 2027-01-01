@@ -32,10 +32,10 @@ if(NOT DEFINED CMAKE_RUNTIME_OUTPUT_DIRECTORY)
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/PulseModel")
 endif()
 
-# Layout (kept shallow):
-#   libs/           - C++ libraries (pulselimits.h lives here), vendored OSS
-#   mdlcompiler/    - the app: .pulseqc loader, compile stage, writers, main()
-#   mdldecompiler/  - the reverse tool: .mdl -> .pulseqc
+# Layout, one folder per job inside each tool:
+#   libs/           - C++ libraries (pulselimits.h and the .mdlasm document live here), vendored OSS
+#   mdlcompiler/    - the app: .qc and .mdlasm loaders, compile stage, writers, main()
+#   mdldecompiler/  - the reverse tool: .mdl -> .qc
 #   subtools/       - standalone helpers
 add_subdirectory(libs)
 add_subdirectory(subtools)

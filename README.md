@@ -17,6 +17,8 @@ CS:S, SFM), with `mdlcompiler` and `mdldecompiler` for Windows and Linux.
 > **Beta.** New commands may be experimental and can change or be removed between
 > versions as concepts are tested. Expect rough edges and script compatibility changes.
 
+> **AI-assisted.** This tool is developed with AI assistance.
+
 ## Download
 
 [Stable releases](https://github.com/ToppiOfficial/PulseModel/releases) or latest dev builds:
@@ -139,8 +141,20 @@ Both binaries land in `~/pulsemodel-build/PulseModel/`.
 libs/           C++ libraries: DMX reader, math, binary format headers,
                 collision, and vendored third-party code.
                 pulselimits.h holds every hard limit.
-mdlcompiler/    The app: script loader, compile stage, .mdl/.vtx/.phy writers.
+                mdlasm/ holds the .mdlasm document and its reader.
+mdlcompiler/    The app, one folder per job:
+  common/       API records, diagnostics and dependencies
+  source/       DMX, FBX and SMD readers, mesh and skeleton edits
+  compile/      the compile stage
+  write/        .mdl, .vvd, .vtx, .phy and .ani writers
+  script/       what the .qc and .mdlasm loaders share
+  qc/           the .qc loader
+  mdlasm/       the .mdlasm loader
 mdldecompiler/  The reverse tool: .mdl -> .qc + .dmx meshes + .smd anims.
+  read/         the loaded .mdl
+  assets/       mesh and clip files
+  qc/           the .qc writer
+subtools/       Standalone helpers.
 ```
 
 ## Third-party code and references

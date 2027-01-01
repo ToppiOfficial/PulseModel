@@ -10,7 +10,7 @@ FILETYPE       0x1L        // VFT_APP
     {
         BLOCK "040904B0"   // US English, Unicode
         {
-            VALUE "FileDescription",  "Source model decompiler (.mdl -> .pulseqc)"
+            VALUE "FileDescription",  "Source model decompiler (.mdl -> .qc)"
             VALUE "FileVersion",      "@TOOL_VERSION@"
             VALUE "InternalName",     "mdldecompiler"
             VALUE "LegalCopyright",   "Copyright (c) 2026 Toppi"
