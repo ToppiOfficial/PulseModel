@@ -226,7 +226,7 @@ source::EditMeshOperation readOperation(core::BinaryReader& in)
 source::EditSkeletonOperation readSkeletonOperation(core::BinaryReader& in)
 {
     source::EditSkeletonOperation op;
-    op.kind = readEnum<source::SkeletonOperation>(in, std::uint32_t(source::SkeletonOperation::SetParent));
+    op.kind = readEnum<source::SkeletonOperation>(in, std::uint32_t(source::SkeletonOperation::BakeToRig));
     op.combine = readEnum<source::SelectionCombine>(in, std::uint32_t(source::SelectionCombine::Intersect));
     op.name = in.text();
     op.parent = in.text();
@@ -248,6 +248,10 @@ source::EditSkeletonOperation readSkeletonOperation(core::BinaryReader& in)
     op.centerize = in.read<bool>();
     op.autoRealign = in.read<bool>();
     op.ignoreAnimation = in.read<bool>();
+    if (op.kind == source::SkeletonOperation::BakeToRig) {
+        op.reach = in.read<float>();
+        op.moveRemaining = in.read<bool>();
+    }
     return op;
 }
 

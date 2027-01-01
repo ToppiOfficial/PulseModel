@@ -1,9 +1,11 @@
 // skeletonedit.h - PulseMDL
 //
-// The `$skeletonedit { ... }` block of a `$rendermesh`: bone selection plus
-// realign, collapse, create and scale, applied to the render mesh's private
-// Source after `$meshedit`. See docs/skeletonedit.md. Box and sphere selection, merge to,
-// split linear to, merge to parent and set parent come only from .mdlasm documents.
+// The `$skeletonedit { ... }` block of a `$rendermesh`: bone selection plus realign, collapse,
+// create and scale, applied to the render mesh's private Source after `$meshedit`.
+// See docs/skeletonedit.md.
+//
+// Box and sphere selection, merge to, split linear to, merge to parent, set parent and bake to
+// rig come only from .mdlasm documents.
 
 #ifndef PULSEMDL_SKELETONEDIT_H
 #define PULSEMDL_SKELETONEDIT_H

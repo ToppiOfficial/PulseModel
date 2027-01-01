@@ -107,7 +107,7 @@ struct EditMeshOperation {
 enum class SkeletonOperation {
     SelectBone, SelectBoneTree, SelectBoneSubstring, InvertSelection, SelectUnskinned,
     RealignBone, CollapseBone, CreateBone, ScaleBone,
-    SelectBox, SelectSphere, MergeTo, SplitLinearTo, MergeToParent, SetParent
+    SelectBox, SelectSphere, MergeTo, SplitLinearTo, MergeToParent, SetParent, BakeToRig
 };
 
 struct EditSkeletonOperation {
@@ -118,8 +118,9 @@ struct EditSkeletonOperation {
     Vector3 origin{}, angles{};
     Vector3 scale{1.0f, 1.0f, 1.0f};
     SelectionVolume volume;           // select box / select sphere, tested against bone origins
-    std::vector<std::string> targets; // split targets
-    float smoothness = 0.6f;          // splits: 0 = hard cut, 1 = full blend
+    std::vector<std::string> targets; // split and bake targets
+    float smoothness = 0.6f;          // splits and bakes: 0 = hard cut, 1 = full blend
+    float reach = 1.5f;               // bake to rig: how far up a remaining bone blends, in bone lengths
     bool hasOrigin = false, hasAngles = false, worldAxes = false, absolute = false;
     bool affectChildren = false, affectMeshes = false;
     bool autoRealign = false;    // realign: aim X at the only child instead of using origin and angles
@@ -127,6 +128,7 @@ struct EditSkeletonOperation {
     bool keepParents = false;    // $selectunskinnedbones
     bool selectNew = false;      // $createbone
     bool centerize = false;      // merge to: move the target's origin between it and the merged bones
+    bool moveRemaining = true;   // bake to rig: raise a remaining bone to the middle of its blend
     bool ignoreSelectWarn = false;
     int line = 0;
 };

@@ -12,6 +12,7 @@
 
 #include "math/math.h"
 #include "pulselimits.h"
+#include "source/rigbake.h"
 
 namespace pulse::source {
 
@@ -413,8 +414,8 @@ void CenterizeBone(Source& src, int bone, const std::vector<int>& others) {
     RebindBones(src, pose, moved);
 }
 
-// Moves every selected bone under `parent`, keeping its world pose in each frame.
-void ReparentBones(Source& src, const std::vector<char>& selection, int parent) {
+// Gives every bone the parent listed for it, keeping its world pose in each frame.
+void ReparentBones(Source& src, const std::vector<int>& parents) {
     const int n = src.numbones;
 
     std::vector<pm::matrix3x4> global(n);
@@ -429,16 +430,22 @@ void ReparentBones(Source& src, const std::vector<char>& selection, int parent) 
             }
 
             for (int i = 0; i < n; ++i) {
-                if (!selection[i] || src.localBone[i].parent == parent)
+                if (src.localBone[i].parent == parents[i])
                     continue;
-                const pm::matrix3x4 local = pm::ConcatTransforms(pm::MatrixInvert(global[parent]), global[i]);
+                const pm::matrix3x4 local = pm::ConcatTransforms(pm::MatrixInvert(global[parents[i]]), global[i]);
                 pm::MatrixAngles(local, frame[i].rot, frame[i].pos);
             }
         }
 
     for (int i = 0; i < n; ++i)
-        if (selection[i])
-            src.localBone[i].parent = parent;
+        src.localBone[i].parent = parents[i];
+}
+
+std::vector<int> ParentsOf(const Source& src) {
+    std::vector<int> parents(src.numbones);
+    for (int i = 0; i < src.numbones; ++i)
+        parents[i] = src.localBone[i].parent;
+    return parents;
 }
 
 // The present bone order, except that a parent listed after its child moves up in front of it.
@@ -492,6 +499,55 @@ std::vector<int> ReorderBones(Source& src, const std::vector<int>& order) {
 
     MoveWeights(src, remap);
     return remap;
+}
+
+// Puts every parent in front of its children again; `selection` follows its bones.
+void ParentsFirst(Source& src, std::vector<char>& selection) {
+    const std::vector<int> remap = ReorderBones(src, ParentsFirstOrder(src));
+    std::vector<char> reordered(src.numbones, 0);
+    for (int i = 0; i < src.numbones; ++i)
+        reordered[remap[i]] = selection[i];
+    selection.swap(reordered);
+}
+
+// Rigs the vertices of the selected bones to `settings.targets`, hangs the bones left below them from there, then
+// removes the selected ones.
+void BakeToRig(Source& src, std::vector<char> selection, const RigBakeSettings& settings) {
+    std::vector<pm::matrix3x4> pose = src.boneToPose;
+    std::vector<char> moved(src.numbones, 0);
+    std::vector<int> parents = ParentsOf(src);
+    for (const RemainingBone& bone : BakeRigWeights(src, selection, settings)) {
+        SetTranslation(pose[bone.bone], bone.origin);
+        moved[bone.bone] = settings.moveRemaining;
+        parents[bone.bone] = bone.parent;
+    }
+
+    RebindBones(src, pose, moved);
+    ReparentBones(src, parents);
+    ParentsFirst(src, selection);
+
+    // Cannot fail: the removed bones hold no weights after the bake.
+    std::string failedBone;
+    RemoveBones(src, KeptBones(selection), &failedBone);
+}
+
+// The bones `op` names as targets. Empty with *error set when one cannot be used.
+std::vector<int> TargetBones(const Source& src, const EditSkeletonOperation& op, const std::vector<char>& selection,
+                             const std::string& step, std::string* error) {
+    std::vector<int> targets;
+    for (const std::string& name : op.targets) {
+        const int bone = FindBone(src, name);
+        if (bone < 0)
+            *error = step + ": no bone \"" + name + "\"";
+        else if (selection[bone])
+            *error = step + ": bone \"" + name + "\" is selected, so it would be removed";
+        else if (std::find(targets.begin(), targets.end(), bone) != targets.end())
+            *error = step + ": bone \"" + name + "\" is listed twice";
+        if (!error->empty())
+            return {};
+        targets.push_back(bone);
+    }
+    return targets;
 }
 
 // The global pose a manual realign gives a bone.
@@ -682,6 +738,7 @@ bool TargetMissing(const Source& src, const EditSkeletonOperation& op) {
     case SkeletonOperation::SetParent:
         return FindBone(src, op.name) < 0;
     case SkeletonOperation::SplitLinearTo:
+    case SkeletonOperation::BakeToRig:
         return std::ranges::any_of(op.targets, missing);
     case SkeletonOperation::CreateBone:
         return FindBone(src, op.name) >= 0 || (!op.parent.empty() && FindBone(src, op.parent) < 0);
@@ -847,6 +904,8 @@ std::string EditSkeletonMissWarning(const EditSkeletonOperation& op) {
         return "$skeletonedit: $scalebone: no edited mesh has bone \"" + op.name + "\"";
     case SkeletonOperation::SplitLinearTo:
         return "$skeletonedit: split linear to: no edited mesh has all of its target bones";
+    case SkeletonOperation::BakeToRig:
+        return "$skeletonedit: bake to rig: no edited mesh has all of its target bones";
     case SkeletonOperation::CreateBone:
         return op.parent.empty() ? std::string()
                                  : "$skeletonedit: $createbone: no edited mesh has parent bone \"" + op.parent + "\"";
@@ -1044,31 +1103,21 @@ bool ApplyEditSkeleton(Source& src, const std::vector<EditSkeletonOperation>& op
             if (std::find(selection.begin(), selection.end(), 1) == selection.end())
                 continue;
 
-            ReparentBones(src, selection, parent);
-
-            // The bones stay selected under their new indices.
-            const std::vector<int> remap = ReorderBones(src, ParentsFirstOrder(src));
-            std::vector<char> reordered(src.numbones, 0);
+            std::vector<int> parents = ParentsOf(src);
             for (int i = 0; i < src.numbones; ++i)
-                reordered[remap[i]] = selection[i];
-            selection.swap(reordered);
+                if (selection[i]) parents[i] = parent;
+            ReparentBones(src, parents);
+            ParentsFirst(src, selection);
         } else if (op.kind == Kind::SplitLinearTo) {
             if (!HasPose(src))
                 return fail("split linear to: the source has no bind pose");
             if (!std::isfinite(op.smoothness) || op.smoothness < 0.0f || op.smoothness > 1.0f)
                 return fail("split linear to: smoothness must be between 0 and 1");
 
-            std::vector<int> targets;
-            for (const std::string& name : op.targets) {
-                const int bone = FindBone(src, name);
-                if (bone < 0)
-                    return fail("split linear to: no bone \"" + name + "\"");
-                if (selection[bone])
-                    return fail("split linear to: bone \"" + name + "\" is selected, so it would be removed");
-                if (std::find(targets.begin(), targets.end(), bone) != targets.end())
-                    return fail("split linear to: bone \"" + name + "\" is listed twice");
-                targets.push_back(bone);
-            }
+            std::string problem;
+            const std::vector<int> targets = TargetBones(src, op, selection, "split linear to", &problem);
+            if (!problem.empty())
+                return fail(problem);
             if (targets.size() < 2)
                 return fail("split linear to: needs at least two target bones");
             if (std::find(selection.begin(), selection.end(), 1) == selection.end())
@@ -1080,6 +1129,25 @@ bool ApplyEditSkeleton(Source& src, const std::vector<EditSkeletonOperation>& op
             // Cannot fail: the removed bones hold no weights after the split.
             std::string failedBone;
             RemoveBones(src, KeptBones(selection), &failedBone);
+            selection.assign(src.numbones, 0);
+        } else if (op.kind == Kind::BakeToRig) {
+            if (!HasPose(src))
+                return fail("bake to rig: the source has no bind pose");
+            if (!std::isfinite(op.smoothness) || op.smoothness < 0.0f || op.smoothness > 1.0f)
+                return fail("bake to rig: smoothness must be between 0 and 1");
+            if (!std::isfinite(op.reach) || op.reach < 0.0f)
+                return fail("bake to rig: reach must be 0 or more");
+
+            std::string problem;
+            const std::vector<int> targets = TargetBones(src, op, selection, "bake to rig", &problem);
+            if (!problem.empty())
+                return fail(problem);
+            if (targets.empty())
+                return fail("bake to rig: needs at least one target bone");
+            if (std::find(selection.begin(), selection.end(), 1) == selection.end())
+                continue;
+
+            BakeToRig(src, selection, {targets, op.smoothness, op.reach, op.moveRemaining});
             selection.assign(src.numbones, 0);
         } else if (op.kind == Kind::CreateBone) {
             if (!HasPose(src))

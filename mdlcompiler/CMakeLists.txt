@@ -4,7 +4,7 @@ add_executable(mdlcompiler
     main.cpp rename.cpp
     # source files: readers and the edits made to what they hold
     source/dmxloader.cpp source/dmxvalidate.cpp source/fbxloader.cpp source/smdloader.cpp
-    source/meshedit.cpp source/simplify.cpp source/skeletonedit.cpp
+    source/meshedit.cpp source/simplify.cpp source/skeletonedit.cpp source/rigbake.cpp
     # compile stage
     compile/compile.cpp
     compile/bonetable.cpp compile/bindpose.cpp compile/realign.cpp
@@ -28,7 +28,7 @@ add_executable(mdlcompiler
 target_include_directories(mdlcompiler PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 # Each tool owns its own version; there is no project-wide one.
-set(TOOL_VERSION 1.113.0)
+set(TOOL_VERSION 1.114.1)
 string(REPLACE "." "," TOOL_VERSION_COMMA "${TOOL_VERSION}")
 target_compile_definitions(mdlcompiler PRIVATE PULSEMODEL_VERSION="${TOOL_VERSION}")
 

@@ -1099,26 +1099,18 @@ static bool BuildRagdollCollision(Ctx& ctx, const std::vector<GeneratedShape>& g
                 continue;
             }
 
-            // ConvertToBoneSpace: pose -> bone-local is the inverse of the
-            // bone's bind transform. The shape's own origin/angles apply first,
-            // in source space, exactly as on the single-body path.
-            const matrix3x4& boneToPose = ps->boneToPose[node];
+            // ConvertToBoneSpace: pose -> bone-local is the inverse of the bone's bind transform.
+            // srcRealign holds every turn made to the bone after loading. The shape's own
+            // origin/angles apply first, in source space, exactly as on the single-body path.
+            const matrix3x4 boneToPose =
+                pm::ConcatTransforms(ps->boneToPose[node], m.bones[globalBone].srcRealign);
             const ShapeFraming framing = MakeShapeFraming(shape);
-
-            // Keep the hull in place through bind-frame realignment.
-            matrix3x4 boneEditDeltaInv;
-            const bool compensate =
-                GetAccumulatedBoneEditDelta(ctx, globalBone, boneEditDeltaInv);
-            if (compensate)
-                boneEditDeltaInv = pm::MatrixInvert(boneEditDeltaInv);
 
             std::vector<phys::Vec3> boneVerts;
             boneVerts.reserve(ps->vertex.size());
             for (size_t i = 0; i < ps->vertex.size(); i++) {
                 Vector3 p = ApplyShapeFraming(framing, ps->vertex[i].position);
-                Vector3 local = pm::VectorITransform(p, boneToPose);
-                if (compensate)
-                    local = pm::VectorTransform(local, boneEditDeltaInv);
+                const Vector3 local = pm::VectorITransform(p, boneToPose);
                 boneVerts.push_back({local.x, local.y, local.z});
             }
 

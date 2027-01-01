@@ -28,8 +28,14 @@ constexpr double kTargetWeight = 1000;
 // Pulls each trigger toward the wanted pose at its own place, so a fit cannot swing between neighbors.
 constexpr double kStiffness = 3e-2;
 constexpr int kSpreadPasses = 8;
-// Tolerances tried, as multiples of the layout's reach. Below 1 the samples would have gaps.
+// Shared tolerances tried, as multiples of the layout's reach. Below 1 the samples would have gaps.
 constexpr double kReaches[] = {1.35, 1.5, 1.7, 1.9, 2.2};
+// The search for a tolerance per trigger: where it starts, as a multiple of the shared one, its rounds, and the first
+// and widest step of a tolerance, as a change of its logarithm.
+constexpr double kWiderStart = 1.4;
+constexpr int kBalanceRounds = 20;
+constexpr double kFirstStep = 0.15;
+constexpr double kWidestStep = 0.5;
 constexpr double kSmallestReach = 10 * kDegree;
 // Targets whose driver directions or poses are this close count as equal.
 constexpr double kSameTarget = 1 * kDegree;
@@ -257,9 +263,6 @@ TriggerFitter::Layout TriggerFitter::MakeLayout(std::vector<Quat> targets, const
                                                 double twistRange) {
     Layout layout;
     layout.targets = std::move(targets);
-    layout.bind = bind;
-    layout.axis = axis;
-    layout.twistRange = twistRange;
 
     std::vector<Vec> directions;
     for (const Quat& target : layout.targets) directions.push_back(Rotate(target, axis));
@@ -382,6 +385,176 @@ void TriggerFitter::PlaceTriggers(Layout& layout) {
     layout.reach = std::max(layout.reach, kSmallestReach);
 }
 
+// Fits the poses and tolerances of the generated triggers to the poses wanted at the samples.
+class TriggerFitter::Solver {
+public:
+    struct Result {
+        std::vector<Pose> poses;
+        std::vector<double> tolerances;
+        double miss = DBL_MAX;
+    };
+
+    // `goals` are the wanted poses at the samples and `rests` at the triggers. `spread` is the size of the helper's
+    // movement, which puts positions on one scale with rotations.
+    Solver(const Layout& layout, std::vector<Pose> goals, std::vector<Pose> rests, double spread)
+        : layout_(layout), goals_(std::move(goals)), rests_(std::move(rests)), count_(layout.triggers.size()),
+          positionScale_(spread > 1e-4 ? 1 / (spread * spread) : 0) {}
+
+    // The best tolerance shared by every trigger.
+    Result Shared() {
+        Result best;
+        for (const double factor : kReaches) KeepBetter(best, std::vector<double>(count_, layout_.reach * factor));
+        return best;
+    }
+
+    // Gives each trigger its own tolerance. None gets narrower than the shared one, so the entry covers at least the
+    // driver rotations it covers with that. Each step follows the sign of its slope, growing while the sign holds.
+    Result Balanced(Result best) {
+        const double narrowest = best.tolerances.front();
+        std::vector<double> tolerances(count_, std::min(narrowest * kWiderStart, kPi));
+        std::vector<double> steps(count_, kFirstStep), before(count_, 0.0);
+
+        for (int round = 0; round < kBalanceRounds; ++round) {
+            KeepBetter(best, tolerances);
+
+            for (std::size_t t = 0; t < count_; ++t) {
+                const double turn = slopes_[t] * before[t];
+                if (turn > 0) steps[t] = std::min(steps[t] * 1.2, kWidestStep);
+                if (turn < 0) steps[t] *= 0.5;
+                before[t] = turn < 0 ? 0 : slopes_[t];
+                if (before[t] == 0) continue;
+
+                const double change = std::exp(before[t] > 0 ? -steps[t] : steps[t]);
+                tolerances[t] = std::clamp(tolerances[t] * change, narrowest, kPi);
+            }
+        }
+        return best;
+    }
+
+private:
+    // A trigger in reach of a sample, with its engine weight.
+    struct Active {
+        std::size_t trigger;
+        double weight;
+    };
+
+    void KeepBetter(Result& best, const std::vector<double>& tolerances) {
+        Weigh(tolerances);
+        auto poses = FitPoses();
+        const double miss = Score(poses, tolerances);
+        if (!best.poses.empty() && miss >= best.miss) return;
+        best = {std::move(poses), tolerances, miss};
+    }
+
+    void Weigh(const std::vector<double>& tolerances) {
+        const std::size_t samples = layout_.samples.size();
+        active_.clear();
+        ends_.resize(samples);
+        totals_.resize(samples);
+
+        for (std::size_t i = 0; i < samples; ++i) {
+            const double* distances = &layout_.distances[i * count_];
+            const std::size_t begin = active_.size();
+            double total = 0;
+            for (std::size_t t = 0; t < count_; ++t) {
+                const double weight = 1 - distances[t] / tolerances[t];
+                if (weight <= 0) continue;
+                active_.push_back({t, weight});
+                total += weight;
+            }
+            for (std::size_t k = begin; k < active_.size(); ++k) active_[k].weight /= total;
+
+            ends_[i] = active_.size();
+            totals_[i] = total;
+        }
+    }
+
+    // The engine never normalizes its blend, and a rotation shorter than 1 squashes the bone. The fitted rotations keep
+    // the lengths the fit gives them, slightly off 1, so the blend comes out at 1.
+    std::vector<Pose> FitPoses() const {
+        const double stiffness = kStiffness * kStiffness * double(layout_.samples.size());
+        std::vector<double> system(count_ * count_, 0.0);
+        std::vector<Pose> poses(count_);
+        for (std::size_t t = 0; t < count_; ++t) {
+            system[t * count_ + t] = stiffness;
+            for (std::size_t c = 0; c < poses[t].size(); ++c) poses[t][c] = rests_[t][c] * stiffness;
+        }
+
+        // Only the half of the system below its diagonal is read.
+        std::size_t begin = 0;
+        for (std::size_t i = 0; i < goals_.size(); ++i) {
+            for (std::size_t r = begin; r < ends_[i]; ++r) {
+                const std::size_t row = active_[r].trigger;
+                const double scaled = active_[r].weight * layout_.samples[i].weight;
+                for (std::size_t k = begin; k <= r; ++k)
+                    system[row * count_ + active_[k].trigger] += scaled * active_[k].weight;
+                for (std::size_t c = 0; c < goals_[i].size(); ++c) poses[row][c] += scaled * goals_[i][c];
+            }
+            begin = ends_[i];
+        }
+        SolveSymmetric(system, poses);
+        return poses;
+    }
+
+    static double RotationDot(const Pose& a, const Pose& b) {
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+    }
+
+    static void FlipRotation(Pose& pose) {
+        for (std::size_t c = 0; c < 4; ++c) pose[c] = -pose[c];
+    }
+
+    // How far the engine's own blend of the fitted triggers stays from the wanted poses. Also finds how that changes
+    // with the logarithm of each tolerance.
+    double Score(const std::vector<Pose>& poses, const std::vector<double>& tolerances) {
+        slopes_.assign(count_, 0.0);
+        double sum = 0;
+        std::size_t begin = 0;
+        for (std::size_t i = 0; i < goals_.size(); ++i) {
+            Pose blend{};
+            for (std::size_t k = begin; k < ends_[i]; ++k) {
+                const Pose& pose = poses[active_[k].trigger];
+                if (RotationDot(blend, pose) < 0) FlipRotation(blend);
+                for (std::size_t c = 0; c < pose.size(); ++c) blend[c] += pose[c] * active_[k].weight;
+            }
+            if (RotationDot(blend, goals_[i]) < 0) FlipRotation(blend);
+
+            Pose off;
+            double miss = 0;
+            for (std::size_t c = 0; c < off.size(); ++c) {
+                const double apart = blend[c] - goals_[i][c];
+                off[c] = c < 4 ? apart : apart * positionScale_;
+                miss += apart * off[c];
+            }
+            sum += miss * layout_.samples[i].weight;
+
+            const double* distances = &layout_.distances[i * count_];
+            for (std::size_t k = begin; k < ends_[i]; ++k) {
+                const std::size_t t = active_[k].trigger;
+                Pose pose = poses[t];
+                if (RotationDot(blend, pose) < 0) FlipRotation(pose);
+
+                double toward = 0;
+                for (std::size_t c = 0; c < off.size(); ++c) toward += off[c] * (pose[c] - blend[c]);
+                slopes_[t] += layout_.samples[i].weight * toward * distances[t] / (tolerances[t] * totals_[i]);
+            }
+            begin = ends_[i];
+        }
+        return sum;
+    }
+
+    const Layout& layout_;
+    std::vector<Pose> goals_, rests_;
+    std::size_t count_;
+    double positionScale_;
+
+    // Per sample: where its entries in `active_` end, and the sum of their weights before they are scaled to 1.
+    std::vector<Active> active_;
+    std::vector<std::size_t> ends_;
+    std::vector<double> totals_;
+    std::vector<double> slopes_;
+};
+
 std::vector<std::pair<int, int>> TriggerFitter::Fit(ProceduralBone& pb, const Quaternion& driverBind,
                                                     const Vector3& twistAxis) {
     if (pb.triggers.empty()) return {};
@@ -393,18 +566,9 @@ std::vector<std::pair<int, int>> TriggerFitter::Fit(ProceduralBone& pb, const Qu
     const Quat bind = wide(driverBind);
     const Vec axis{twistAxis.x, twistAxis.y, twistAxis.z};
     const double twistRange = std::clamp(double(pb.twistRange), 0.0, kPi);
-    const auto sameRotation = [](const Quat& a, const Quat& b) {
-        return a.w == b.w && a.x == b.x && a.y == b.y && a.z == b.z;
-    };
-    const bool reused = layout_.twistRange == twistRange && sameRotation(layout_.bind, bind) &&
-                        layout_.axis.x == axis.x && layout_.axis.y == axis.y && layout_.axis.z == axis.z &&
-                        std::equal(targets.begin(), targets.end(), layout_.targets.begin(), layout_.targets.end(),
-                                   sameRotation);
-    if (!reused) layout_ = MakeLayout(std::move(targets), bind, axis, twistRange);
+    const Layout layout = MakeLayout(std::move(targets), bind, axis, twistRange);
 
     // The helper's rotation, as a turn from its first target, and its position are mixed by the same shares.
-    // A pose is the rotation's four values, then the position's three.
-    using Pose = std::array<double, 7>;
     const Quat first = wide(pb.triggers.front().quat);
     std::vector<Vec> turns;
     double spread = 0;
@@ -417,10 +581,10 @@ std::vector<std::pair<int, int>> TriggerFitter::Fit(ProceduralBone& pb, const Qu
     std::vector<std::pair<int, int>> averaged;
     for (std::size_t a = 0; a < turns.size(); ++a) {
         const ProceduralBoneTrigger& one = pb.triggers[a];
-        const Vec direction = Rotate(layout_.targets[a], axis);
+        const Vec direction = Rotate(layout.targets[a], axis);
         for (std::size_t b = a + 1; b < turns.size(); ++b) {
             const ProceduralBoneTrigger& other = pb.triggers[b];
-            if (AngleBetween(direction, Rotate(layout_.targets[b], axis)) > kSameTarget) continue;
+            if (AngleBetween(direction, Rotate(layout.targets[b], axis)) > kSameTarget) continue;
 
             const Vec shift{one.pos.x - other.pos.x, one.pos.y - other.pos.y, one.pos.z - other.pos.z};
             if (TurnBetween(wide(one.quat), wide(other.quat)) > kSameTarget || Length(shift) > kSamePosition)
@@ -439,94 +603,19 @@ std::vector<std::pair<int, int>> TriggerFitter::Fit(ProceduralBone& pb, const Qu
         return Pose{q.w, q.x, q.y, q.z, position.x, position.y, position.z};
     };
 
-    const auto& samples = layout_.samples;
-    const std::size_t count = layout_.triggers.size();
     std::vector<Pose> goals, rests;
-    for (const Sample& sample : samples) goals.push_back(wanted(sample.shares));
-    for (const auto& shares : layout_.triggerShares) rests.push_back(wanted(shares));
+    for (const Sample& sample : layout.samples) goals.push_back(wanted(sample.shares));
+    for (const auto& shares : layout.triggerShares) rests.push_back(wanted(shares));
 
-    // The triggers in reach of a sample and their engine weights.
-    std::vector<std::pair<std::size_t, double>> active;
-    const auto weigh = [&](std::size_t sample, double tolerance) {
-        active.clear();
-        double total = 0;
-        for (std::size_t t = 0; t < count; ++t) {
-            const double weight = 1 - layout_.distances[sample * count + t] / tolerance;
-            if (weight <= 0) continue;
-            active.emplace_back(t, weight);
-            total += weight;
-        }
-        for (auto& [trigger, weight] : active) weight /= total;
-    };
-
-    // The engine never normalizes its blend, and a rotation shorter than 1 squashes the bone. The fitted rotations keep
-    // the lengths the fit gives them, slightly off 1, so the blend comes out at 1.
-    const auto fit = [&](double tolerance) {
-        const double stiffness = kStiffness * kStiffness * double(samples.size());
-        std::vector<double> system(count * count, 0.0);
-        std::vector<Pose> poses(count);
-        for (std::size_t t = 0; t < count; ++t) {
-            system[t * count + t] = stiffness;
-            for (std::size_t c = 0; c < poses[t].size(); ++c) poses[t][c] = rests[t][c] * stiffness;
-        }
-
-        for (std::size_t i = 0; i < samples.size(); ++i) {
-            weigh(i, tolerance);
-            for (const auto& [row, rowWeight] : active) {
-                const double scaled = rowWeight * samples[i].weight;
-                for (const auto& [column, weight] : active) system[row * count + column] += scaled * weight;
-                for (std::size_t c = 0; c < goals[i].size(); ++c) poses[row][c] += scaled * goals[i][c];
-            }
-        }
-        SolveSymmetric(system, poses);
-        return poses;
-    };
-
-    // How far the engine's own blend of the fitted triggers stays from the wanted poses.
-    const auto error = [&](const std::vector<Pose>& poses, double tolerance) {
-        double sum = 0;
-        for (std::size_t i = 0; i < samples.size(); ++i) {
-            weigh(i, tolerance);
-            Pose blend{};
-            for (const auto& [trigger, weight] : active) {
-                const Pose& pose = poses[trigger];
-                double dot = 0;
-                for (std::size_t c = 0; c < 4; ++c) dot += blend[c] * pose[c];
-                for (std::size_t c = 0; c < 4; ++c) blend[c] = (dot < 0 ? -blend[c] : blend[c]) + pose[c] * weight;
-                for (std::size_t c = 4; c < 7; ++c) blend[c] += pose[c] * weight;
-            }
-
-            double dot = 0, rotation = 0, position = 0;
-            for (std::size_t c = 0; c < 4; ++c) dot += blend[c] * goals[i][c];
-            for (std::size_t c = 0; c < 4; ++c) {
-                const double miss = (dot < 0 ? -blend[c] : blend[c]) - goals[i][c];
-                rotation += miss * miss;
-            }
-            for (std::size_t c = 4; c < 7; ++c) position += (blend[c] - goals[i][c]) * (blend[c] - goals[i][c]);
-            if (spread > 1e-4) rotation += position / (spread * spread);
-            sum += rotation * samples[i].weight;
-        }
-        return sum;
-    };
-
-    std::vector<Pose> best;
-    double bestError = DBL_MAX, bestTolerance = 0;
-    for (const double factor : kReaches) {
-        const double tolerance = layout_.reach * factor;
-        auto poses = fit(tolerance);
-        const double miss = error(poses, tolerance);
-        if (!best.empty() && miss >= bestError) continue;
-        best = std::move(poses);
-        bestError = miss;
-        bestTolerance = tolerance;
-    }
+    Solver solver(layout, std::move(goals), std::move(rests), spread);
+    const Solver::Result best = solver.Balanced(solver.Shared());
 
     std::vector<ProceduralBoneTrigger> fitted;
-    for (std::size_t t = 0; t < count; ++t) {
-        const Quat& driver = layout_.triggers[t];
-        const Pose& pose = best[t];
+    for (std::size_t t = 0; t < layout.triggers.size(); ++t) {
+        const Quat& driver = layout.triggers[t];
+        const Pose& pose = best.poses[t];
         ProceduralBoneTrigger trigger;
-        trigger.tolerance = float(bestTolerance);
+        trigger.tolerance = float(best.tolerances[t]);
         trigger.trigger = {float(driver.x), float(driver.y), float(driver.z), float(driver.w)};
         trigger.quat = {float(pose[1]), float(pose[2]), float(pose[3]), float(pose[0])};
         trigger.pos = {float(pose[4]), float(pose[5]), float(pose[6])};

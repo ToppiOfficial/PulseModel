@@ -12,6 +12,7 @@
 #include "common/diagnostic.h"
 #include "compile/jigglechains.h"
 #include "compile/triggerfit.h"
+#include "parallel.h"
 
 namespace pulse::compile::detail {
 
@@ -612,10 +613,14 @@ static Vector3 BoneTwistAxis(const CompiledModel& m, int bone) {
 // RemapProceduralBones, because the fit measures the angles the engine will.
 void FitSmartBlends(Ctx& ctx) {
     CompiledModel& m = *ctx.out;
-    TriggerFitter fitter;
-    for (ProceduralBone& pb : m.proceduralbones) {
-        if (!pb.smartBlend) continue;
+    std::vector<ProceduralBone*> blended;
+    for (ProceduralBone& pb : m.proceduralbones)
+        if (pb.smartBlend) blended.push_back(&pb);
 
+    std::vector<size_t> targets(blended.size());
+    std::vector<std::vector<std::pair<int, int>>> averaged(blended.size());
+    ParallelFor(blended.size(), [&](size_t i) {
+        ProceduralBone& pb = *blended[i];
         const Bone& driver = m.bones[pb.driver];
         const matrix3x4 bind = driver.parent < 0
                                    ? driver.boneToPose
@@ -625,13 +630,18 @@ void FitSmartBlends(Ctx& ctx) {
         Vector3 bindPos;
         pm::MatrixAngles(bind, bindQuat, bindPos);
 
-        const size_t targets = pb.triggers.size();
-        for (const auto& [first, second] : fitter.Fit(pb, bindQuat, BoneTwistAxis(m, pb.driver)))
+        targets[i] = pb.triggers.size();
+        averaged[i] = TriggerFitter::Fit(pb, bindQuat, BoneTwistAxis(m, pb.driver));
+    });
+
+    for (size_t i = 0; i < blended.size(); ++i) {
+        const ProceduralBone& pb = *blended[i];
+        for (const auto& [first, second] : averaged[i])
             pulse::diag::WarnAt({}, "Procedural bone \"" + pb.helpername + "\": triggers " + std::to_string(first) + " and " +
                                         std::to_string(second) + " point the driver the same way with different poses; "
                                         "Smart Blend ignores the driver's twist and averages them.");
-        std::printf("Fitting bone \"%s\" to %zu pose(s) with %zu trigger(s)\n", m.bones[pb.helper].name.c_str(), targets,
-                    pb.triggers.size());
+        std::printf("Fitting bone \"%s\" to %zu pose(s) with %zu trigger(s)\n", m.bones[pb.helper].name.c_str(),
+                    targets[i], pb.triggers.size());
     }
 }
 
