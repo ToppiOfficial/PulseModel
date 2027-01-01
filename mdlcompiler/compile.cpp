@@ -5277,23 +5277,16 @@ bool BuildRagdollCollision(Ctx& ctx, const std::vector<GeneratedShape>& generate
             // ConvertToBoneSpace: pose -> bone-local is the inverse of the
             // bone's bind transform. The shape's own origin/angles apply first,
             // in source space, exactly as on the single-body path.
-            const matrix3x4& boneToPose = ps->boneToPose[node];
+            // srcRealign holds every turn made to the bone after loading, so the hull stays on it.
+            const matrix3x4 boneToPose =
+                pm::ConcatTransforms(ps->boneToPose[node], m.bones[globalBone].srcRealign);
             const ShapeFraming framing = MakeShapeFraming(shape);
-
-            // Keep the hull in place through bind-frame realignment.
-            matrix3x4 boneEditDeltaInv;
-            const bool compensate =
-                GetAccumulatedBoneEditDelta(ctx, globalBone, boneEditDeltaInv);
-            if (compensate)
-                boneEditDeltaInv = pm::MatrixInvert(boneEditDeltaInv);
 
             std::vector<phys::Vec3> boneVerts;
             boneVerts.reserve(ps->vertex.size());
             for (size_t i = 0; i < ps->vertex.size(); i++) {
                 Vector3 p = ApplyShapeFraming(framing, ps->vertex[i].position);
-                Vector3 local = pm::VectorITransform(p, boneToPose);
-                if (compensate)
-                    local = pm::VectorTransform(local, boneEditDeltaInv);
+                const Vector3 local = pm::VectorITransform(p, boneToPose);
                 boneVerts.push_back({local.x, local.y, local.z});
             }
 
@@ -6398,22 +6391,38 @@ matrix3x4 RotationBetween(const Vector3& from, const Vector3& to) {
     return r;
 }
 
-// Swing `bones` about `pivot` by the rotation taking `from` onto `to`.
-void SwingAbout(std::vector<matrix3x4>& boneToWorld, const Vector3& pivot, Vector3 from,
-                Vector3 to, std::initializer_list<int> bones) {
-    if (pm::VectorNormalize(from) < 1e-6f || pm::VectorNormalize(to) < 1e-6f)
-        return;
-    const matrix3x4 r = RotationBetween(from, to);
-    for (int b : bones) {
-        matrix3x4& mat = boneToWorld[b];
-        const Vector3 rel = pm::VectorRotate(VecSub(MatrixGetColumn(mat, 3), pivot), r);
-        mat = pm::ConcatTransforms(r, mat);
-        MatrixSetColumn({pivot.x + rel.x, pivot.y + rel.y, pivot.z + rel.z}, 3, mat);
-    }
+// A frame with X along `aim` and Z as close to `up` as that allows.
+matrix3x4 AimFrame(const Vector3& aim, const Vector3& up) {
+    Vector3 side = CrossProduct(up, aim);
+    pm::VectorNormalize(side);
+
+    matrix3x4 frame;
+    MatrixSetColumn(aim, 0, frame);
+    MatrixSetColumn(side, 1, frame);
+    MatrixSetColumn(CrossProduct(aim, side), 2, frame);
+    MatrixSetColumn({0, 0, 0}, 3, frame);
+    return frame;
 }
 
-// Two-bone analytic IK: rotate thigh + knee so the end bone lands on `target`,
-// keeping both segment lengths. The current knee offset picks the bend plane.
+// Turn a bone in place so that `from` points along `to`. The roll keeps its Z axis as close to
+// where it was as it can, like stock studiomdl.
+void AimBone(matrix3x4& boneToWorld, Vector3 from, Vector3 to) {
+    if (pm::VectorNormalize(from) < 1e-6f || pm::VectorNormalize(to) < 1e-6f)
+        return;
+
+    const Vector3 up = MatrixGetColumn(boneToWorld, 2);
+    const bool alongUp = std::max(fabsf(DotProduct(from, up)), fabsf(DotProduct(to, up))) > 0.9999f;
+    const matrix3x4 turn =
+        alongUp ? RotationBetween(from, to)
+                : pm::ConcatTransforms(AimFrame(to, up), pm::MatrixInvert(AimFrame(from, up)));
+
+    const Vector3 origin = MatrixGetColumn(boneToWorld, 3);
+    boneToWorld = pm::ConcatTransforms(turn, boneToWorld);
+    MatrixSetColumn(origin, 3, boneToWorld);
+}
+
+// Two-bone analytic IK: rotate thigh + knee so the end bone lands on `target`, keeping both
+// segment lengths and the direction the knee bends. The end bone keeps its own rotation.
 bool SolveTwoBoneIK(int iThigh, int iKnee, int iFoot, const Vector3& target,
                     std::vector<matrix3x4>& boneToWorld) {
     const Vector3 thigh = MatrixGetColumn(boneToWorld[iThigh], 3);
@@ -6432,10 +6441,16 @@ bool SolveTwoBoneIK(int iThigh, int iKnee, int iFoot, const Vector3& target,
     // hold the target inside the reachable annulus, backed off so the knee
     // never locks dead straight (a straight leg has no bend plane left)
     dist = std::max(dist, std::max(fabsf(l1 - l2) * 1.01f, 0.01f));
-    dist = std::min(dist, (l1 + l2) * 0.999f);
+    dist = std::min(dist, (l1 + l2) * 0.9998f);
 
-    // bend plane: the current knee's offset from the new thigh->target axis
-    Vector3 bend = VecSub(knee, thigh);
+    // bend direction: from where a straight leg would hold the knee to where it is. A straight
+    // leg has none and bends towards where the knee sits off the new leg.
+    Vector3 leg = VecSub(foot, thigh);
+    pm::VectorNormalize(leg);
+    Vector3 bend = VecSub(knee, {thigh.x + leg.x * l1, thigh.y + leg.y * l1, thigh.z + leg.z * l1});
+    if (VectorLength(bend) < l1 * 1e-3f)
+        bend = VecSub(knee, thigh);
+
     const float along = DotProduct(bend, dir);
     bend = {bend.x - dir.x * along, bend.y - dir.y * along, bend.z - dir.z * along};
     if (pm::VectorNormalize(bend) < 1e-4f) {
@@ -6452,11 +6467,10 @@ bool SolveTwoBoneIK(int iThigh, int iKnee, int iFoot, const Vector3& target,
     const Vector3 newFoot{thigh.x + dir.x * dist, thigh.y + dir.y * dist,
                           thigh.z + dir.z * dist};
 
-    SwingAbout(boneToWorld, thigh, VecSub(knee, thigh), VecSub(newKnee, thigh),
-               {iThigh, iKnee, iFoot});
-    const Vector3 movedFoot = MatrixGetColumn(boneToWorld[iFoot], 3);
-    SwingAbout(boneToWorld, newKnee, VecSub(movedFoot, newKnee), VecSub(newFoot, newKnee),
-               {iKnee, iFoot});
+    AimBone(boneToWorld[iThigh], VecSub(knee, thigh), VecSub(newKnee, thigh));
+    AimBone(boneToWorld[iKnee], VecSub(foot, knee), VecSub(newFoot, newKnee));
+    MatrixSetColumn(newKnee, 3, boneToWorld[iKnee]);
+    MatrixSetColumn(newFoot, 3, boneToWorld[iFoot]);
     return true;
 }
 
@@ -6528,17 +6542,12 @@ void FixupIkErrors(Ctx& ctx, Anim& panim, IkRule rule) {
                           (footfall.y + move.y) * s + orig.y * (1.0f - s),
                           (footfall.z + move.z) * s + orig.z * (1.0f - s)};
 
-        matrix3x4& footToWorld = boneToWorld[chain.link[2].bone];
-        const matrix3x4 footBefore = footToWorld;
         if (!SolveTwoBoneIK(chain.link[0].bone, chain.link[1].bone, chain.link[2].bone, pos,
                             boneToWorld))
             continue;
         // the solve clamps a target the leg cannot reach, so the foot lands
         // short - that is an authoring error (range longer than the stride)
-        const Vector3 got = MatrixGetColumn(footToWorld, 3);
-        // the foot moves with the leg but keeps the clip's own world rotation
-        footToWorld = footBefore;
-        MatrixSetColumn(got, 3, footToWorld);
+        const Vector3 got = MatrixGetColumn(boneToWorld[chain.link[2].bone], 3);
         const float miss = VectorLength(VecSub(got, pos));
         if (miss > worstMiss) {
             worstMiss = miss;
